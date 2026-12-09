@@ -8,6 +8,7 @@ to the best matching thread (or a new thread if allowed, or held unread if
 ambiguous/offline).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -18,44 +19,62 @@ import urllib.request
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from inbox import STORE_LOCK as INBOX_STORE_LOCK
 from inbox import UUID_RE, _known_users, _load_inbox, _save_inbox, deliver_inbox_message
-from team_share import (
-    display_guest_project_name,
-    effective_project_name,
-    is_guest_sandbox_project,
-    virtual_team_project_id,
-)
 
 ROUTER_SLOTS = threading.BoundedSemaphore(3)
 WATCH_WAKE = threading.Event()
+SUMMARY_LOCKS_GUARD = threading.Lock()
+SUMMARY_USER_LOCKS: dict[str, threading.Lock] = {}
 MAX_RULES_LEN = 600
 MAX_CANDIDATE_THREADS = 28
-MAX_CANDIDATE_PROJECTS = 16
+MAX_CANDIDATE_PROJECTS = 36
 WATCH_TTL_SECONDS = 7200
 WATCH_POLL_INTERVAL = 3.0
 WATCH_IDLE_INTERVAL = 15.0
+SUMMARY_BATCH_SIZE = 12
+REPO_DOC_CANDIDATES = ("README.md", "AGENTS.md", "CLAUDE.md", "pyproject.toml", "package.json")
 
-ROUTER_PROMPT = """你是用户的个人 Super Agent（消息托管、任务路由与完成自动转发助手）。
-当队友通过站内协作给用户转发消息时，你需要根据消息内容、附言、来源标题以及用户自定义的路由偏好，从用户当前的活跃会话列表中选出最合适接收并继续执行这条消息的目标对话。
+_ACK_WORD = (
+    r"(?:收到|好的|好滴|好哒|好嘞|好|行|可以|没问题|明白|明白了|了解|知道了|知道啦|"
+    r"已确认|确认|同意|赞|辛苦了|辛苦|谢谢|感谢|多谢|嗯|嗯嗯|哦|哦哦|"
+    r"ok|okay|k|roger|got\s*it|copy|ack|noted|done|thx|thanks|ty|lgtm|sure|yep|yes|great|cool|"
+    r"[👍👌✅🙏🤝🎉]+)"
+)
+TRIVIAL_ACK_RE = re.compile(
+    rf"^{_ACK_WORD}(?:[\s。！!~～.，,、]+{_ACK_WORD})*[\s。！!~～.，,、👍👌✅🙏🤝]*$",
+    re.IGNORECASE,
+)
 
-决策规则：
-1. 优先匹配【已有活跃会话】：
-   - 仔细对比消息主题、项目名、代码/功能关键词、语言/领域与各候选会话的项目名称和标题。
-   - 严格遵守用户的「自定义路由偏好」（如果非空）。
-   - 如果有明确匹配的已有会话，选择 `action: "route_thread"` 并返回该会话的整数编号 `target_index`（从 1 开始）。
-2. 如果所有已有会话都明显不相关：
-   - 当 `allow_new_thread` 为 true 时：如果有明确对应的项目，选择 `action: "new_thread"` 并返回「候选项目」的整数编号 `target_index`（1..M）；如果属于通用问题/无对应代码项目，可返回 `action: "new_thread"` 且 `target_index: 0`（新建普通对话）。
-   - 当 `allow_new_thread` 为 false，或消息极度模糊/缺少上下文/存在高风险需用户亲自判断时，选择 `action: "hold"`，`target_index: 0`。
-3. 完成后的自动转发对象 `reply_to`：
-   - 默认留空字符串 `""`（系统会自动回传给原发件人）。
-   - 仅当消息正文或用户的「自定义路由偏好」明确指定“完成后转发给某位队友”时，才填入【可转发队友列表】中完全匹配的用户名。
-4. 严禁编造不存在的编号或用户名。
+ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责托管收到的协作消息、自动派发给对应仓库执行，并在完成后自动转发回复。
+
+决策规则（按优先级严格判断）：
+1. 先判断是否为【确认/知会类消息（无需执行）】：
+   - 如果消息只是简单的确认、收到、致谢、赞同、寒暄或纯状态同步（如“收到”、“好的”、“没问题”、“已确认”、“辛苦了”、“这个方案可以，先这样”、“我已经部署好了同步一声”等），**没有**要求进一步写代码、查 bug、跑实验、分析或回答需要仓库上下文的问题：
+   - 必须选择 `action: "no_action"`，`target_index: 0`，切勿派发到任何仓库或会话。
+   - 注意：如果消息在“好的/收到”之后还附带了具体任务（如“好的，顺便帮我改下登录按钮”），则属于可执行指令，不能选 `no_action`。
+2. 如果是【可执行的 Agent 指令】，优先匹配用户自己仓库下的【已有活跃会话】：
+   - 结合【用户项目仓库摘要】和【候选已有活跃会话】中的仓库名、摘要、关键词、会话标题与用户自定义偏好。
+   - 如果已有活跃会话与该指令属于同一项目且主题高度匹配，选择 `action: "route_thread"` 并返回该会话编号 `target_index`（1..N）。
+3. 如果没有合适的已有会话，匹配【用户项目仓库列表】：
+   - 当 `allow_new_thread` 为 true 时：根据仓库摘要与关键词匹配最对应的项目仓库，选择 `action: "new_thread"` 并返回仓库编号 `target_index`（1..M）；仅当指令明显不属于任何代码/项目仓库且适合普通问答时才返回 `target_index: 0`。
+   - 当 `allow_new_thread` 为 false，或指令存在跨仓库严重歧义、缺少必要信息或涉及高风险破坏性操作需用户亲自确认时，选择 `action: "hold"`，`target_index: 0`。
+4. 完成后的自动转发对象 `reply_to`：
+   - 默认留空字符串 `""`（系统会在任务完成后自动回传给原发件人）。
+   - 仅当消息或用户自定义偏好明确要求“完成后转发给某位队友”时，才填入【可转发队友列表】中完全匹配的用户名。
+5. 严禁编造不存在的编号或用户名。
 
 输出格式：只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何多余文字：
-{"action": "route_thread" | "new_thread" | "hold", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
+{"action": "no_action" | "route_thread" | "new_thread" | "hold", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
+
+SUMMARY_PROMPT = """你是代码仓库与项目整理秘书。下面给出同一位用户自己拥有的若干个项目仓库的名称、路径、文档片段以及最近会话标题。
+请为每个编号的项目生成一句精炼、准确的中文摘要（说明该仓库是做什么的、核心领域/技术/用途，不超过 60 字），并提取 3~6 个检索关键词（用顿号 `、` 分隔）。
+
+要求：
+1. 只能依据提供的信息总结，不要凭空捏造不存在的功能；信息较少时如实根据目录名和会话标题概括。
+2. 输出严格为一个合法 JSON 对象，键为项目编号字符串（如 "1", "2"），值为 `{"summary": "...", "keywords": "..."}`。不要输出 Markdown 代码块或多余解释。"""
 
 
 class SuperAgentStore:
@@ -75,7 +94,7 @@ class SuperAgentStore:
                     """
                     CREATE TABLE IF NOT EXISTS agent_config (
                         user TEXT PRIMARY KEY,
-                        enabled INTEGER NOT NULL DEFAULT 0,
+                        enabled INTEGER NOT NULL DEFAULT 1,
                         auto_reply INTEGER NOT NULL DEFAULT 1,
                         allow_new_thread INTEGER NOT NULL DEFAULT 1,
                         rules TEXT NOT NULL DEFAULT '',
@@ -127,6 +146,22 @@ class SuperAgentStore:
                         ON agent_watches(status, created_at ASC);
                     CREATE INDEX IF NOT EXISTS idx_agent_watches_user_msg
                         ON agent_watches(user, msg_id);
+                    CREATE TABLE IF NOT EXISTS project_summaries (
+                        user TEXT NOT NULL,
+                        repo_key TEXT NOT NULL,
+                        machine_id TEXT NOT NULL DEFAULT '',
+                        machine_label TEXT NOT NULL DEFAULT '',
+                        project_name TEXT NOT NULL DEFAULT '',
+                        root_path TEXT NOT NULL DEFAULT '',
+                        summary TEXT NOT NULL DEFAULT '',
+                        keywords TEXT NOT NULL DEFAULT '',
+                        source_hash TEXT NOT NULL DEFAULT '',
+                        manual INTEGER NOT NULL DEFAULT 0,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY (user, repo_key)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_project_summaries_user
+                        ON project_summaries(user, updated_at DESC);
                     """
                 )
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_config)").fetchall()}
@@ -147,7 +182,7 @@ class SuperAgentStore:
             row = conn.execute("SELECT * FROM agent_config WHERE user=?", (user,)).fetchone()
             if not row:
                 return {
-                    "enabled": False,
+                    "enabled": True,
                     "auto_reply": True,
                     "allow_new_thread": True,
                     "rules": "",
@@ -355,6 +390,71 @@ class SuperAgentStore:
             ).fetchone()
             return dict(row) if row else None
 
+    def list_summaries(self, user: str) -> list[dict]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM project_summaries WHERE user=? ORDER BY project_name COLLATE NOCASE ASC",
+                (user,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_summaries_map(self, user: str) -> dict[str, dict]:
+        return {r["repo_key"]: r for r in self.list_summaries(user)}
+
+    def upsert_summary(
+        self,
+        user: str,
+        repo_key: str,
+        *,
+        machine_id: str = "",
+        machine_label: str = "",
+        project_name: str = "",
+        root_path: str = "",
+        summary: str = "",
+        keywords: str = "",
+        source_hash: str = "",
+        manual: bool = False,
+        overwrite_manual: bool = False,
+    ) -> dict:
+        now = int(time.time())
+        clean_sum = (summary or "").strip()[:240]
+        clean_kw = (keywords or "").strip()[:160]
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM project_summaries WHERE user=? AND repo_key=?",
+                (user, repo_key),
+            ).fetchone()
+            if existing and existing["manual"] and not manual and not overwrite_manual:
+                return dict(existing)
+            conn.execute(
+                "INSERT INTO project_summaries (user, repo_key, machine_id, machine_label, project_name, "
+                "root_path, summary, keywords, source_hash, manual, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user, repo_key) DO UPDATE SET "
+                "machine_id=excluded.machine_id, machine_label=excluded.machine_label, "
+                "project_name=excluded.project_name, root_path=excluded.root_path, "
+                "summary=excluded.summary, keywords=excluded.keywords, "
+                "source_hash=excluded.source_hash, manual=excluded.manual, updated_at=excluded.updated_at",
+                (
+                    user,
+                    repo_key,
+                    machine_id,
+                    machine_label,
+                    project_name,
+                    root_path,
+                    clean_sum,
+                    clean_kw,
+                    source_hash,
+                    1 if manual else 0,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM project_summaries WHERE user=? AND repo_key=?",
+                (user, repo_key),
+            ).fetchone()
+            return dict(row)
+
 
 def _extract_json_obj(raw: str) -> dict:
     text = (raw or "").strip()
@@ -374,7 +474,7 @@ def _extract_json_obj(raw: str) -> dict:
     raise ValueError("router returned non-JSON output")
 
 
-def call_router_llm(user_prompt: str) -> dict:
+def _call_llm_json(system_prompt: str, user_prompt: str, *, max_tokens: int = 500, timeout: int = 45) -> dict:
     cfg_path = Path(
         os.environ.get(
             "VOICEIDE_SUPER_AGENT_CONFIG",
@@ -389,11 +489,11 @@ def call_router_llm(user_prompt: str) -> dict:
     payload = {
         "model": config["model"],
         "messages": [
-            {"role": "system", "content": ROUTER_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.1,
-        "max_tokens": 400,
+        "max_tokens": max_tokens,
     }
     request = urllib.request.Request(
         endpoint,
@@ -405,10 +505,18 @@ def call_router_llm(user_prompt: str) -> dict:
         def redirect_request(self, *args):
             return None
 
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=35) as response:
-        data = json.loads(response.read(200000))
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+        data = json.loads(response.read(400000))
     content = data["choices"][0]["message"]["content"]
     return _extract_json_obj(content)
+
+
+def call_router_llm(user_prompt: str) -> dict:
+    return _call_llm_json(ROUTER_PROMPT, user_prompt, max_tokens=400, timeout=35)
+
+
+def call_summarizer_llm(user_prompt: str) -> dict:
+    return _call_llm_json(SUMMARY_PROMPT, user_prompt, max_tokens=1600, timeout=55)
 
 
 def _thread_activity_ts(thread: dict) -> float:
@@ -456,6 +564,38 @@ def _update_inbox_agent_state(
         return changed
 
 
+def _repo_key_for(machine_id: str, project_name: str, root_path: str = "") -> str:
+    root = (root_path or "").strip().rstrip("/\\").replace("\\", "/").lower()
+    if root:
+        return f"{machine_id}:root:{root}"
+    return f"{machine_id}:name:{(project_name or '').strip().lower()}"
+
+
+def _is_scratch_or_guest_project(pname: str, root_path: str = "", plain_chat: bool = False) -> bool:
+    low = (pname or "").strip().lower()
+    low_root = (root_path or "").strip().replace("\\", "/").lower()
+    if plain_chat:
+        return True
+    if low.startswith("wa-team-") or "/wa-team-" in low_root:
+        return True
+    if low in (".workanywhere-chat", "普通对话", "桌面版对话") or low_root.endswith("/.workanywhere-chat"):
+        return True
+    return False
+
+
+def _is_trivial_confirmation(msg: dict) -> bool:
+    note = (msg.get("note") or "").strip()
+    text = (msg.get("text") or "").strip()
+    if not text and not note:
+        return True
+    # Only fast-path when BOTH text and note (if present) are short trivial confirmations
+    if note and (len(note) > 20 or not TRIVIAL_ACK_RE.fullmatch(note)):
+        return False
+    if len(text) > 20:
+        return False
+    return bool(TRIVIAL_ACK_RE.fullmatch(text))
+
+
 def collect_user_targets(
     user: str,
     *,
@@ -466,7 +606,7 @@ def collect_user_targets(
     machine_names,
     archive_store,
 ) -> tuple[list[dict], list[dict]]:
-    """Gather online candidate threads and projects for `user` respecting all isolation rules."""
+    """Gather ONLY `user`'s own online repositories and threads (strict per-user isolation)."""
     entry = lookup_workspace(user)
     if not entry:
         return [], []
@@ -474,146 +614,87 @@ def collect_user_targets(
     custom_names = machine_names.get(user) if machine_names else {}
     archived_keys = set(archive_store.get(user)) if archive_store else set()
 
-    machines: list[dict] = []
-    for m in own:
-        machines.append({
-            **m,
-            "display_label": custom_names.get(m["id"], m["label"]),
-            "shared_share": None,
-        })
-    if team_store:
-        for share in team_store.list_incoming(user):
-            host_entry = lookup_workspace(share["host_user"])
-            if not host_entry:
-                continue
-            host_m = next((hm for hm in workspace_machines_fn(host_entry) if hm["id"] == share["host_machine"]), None)
-            if not host_m:
-                continue
-            machines.append({
-                **host_m,
-                "id": share["machine_id"],
-                "label": share["label"],
-                "display_label": custom_names.get(share["machine_id"], share["label"]),
-                "shared_share": share,
-            })
-
     threads: list[dict] = []
     projects: list[dict] = []
 
-    for m in machines:
+    for m in own:
+        m_info = {
+            **m,
+            "display_label": custom_names.get(m["id"], m["label"]),
+            "shared_share": None,
+        }
         code, data = bridge_request_fn("/projects", base=m["base"], token_file=m["token_file"])
         if code != 200 or not isinstance(data, dict) or not isinstance(data.get("projects"), list):
             continue
         orig_provider = data.get("provider") or "codex"
-        share = m.get("shared_share")
+        hidden_t = team_store.host_hidden_thread_ids(user, m["id"]) if team_store else set()
+        hidden_p = team_store.host_hidden_project_names(user, m["id"]) if team_store else set()
 
-        if share:
-            allowed_provs = set(share["providers"])
-            sandbox = effective_project_name(share, user)
-            owned = team_store.guest_thread_ids(user, share["id"])
-            raw_provs = data.get("providers") if isinstance(data.get("providers"), list) else []
-            ready_allowed = {
-                pid for pid in allowed_provs
-                if any(isinstance(p, dict) and p.get("id") == pid and p.get("ready") for p in raw_provs)
-                or (not raw_provs and orig_provider == pid)
-            }
-            seen_sandbox_provs = set()
-            for proj in data["projects"]:
-                if not isinstance(proj, dict):
+        for proj in data["projects"]:
+            if not isinstance(proj, dict):
+                continue
+            pname = (proj.get("name") or "").strip()
+            root_path = (proj.get("root") or "").strip()
+            if team_store and team_store.is_hidden_host_project(pname, hidden_p):
+                continue
+            if pname.lower().startswith("wa-team-") or "/wa-team-" in root_path.replace("\\", "/").lower():
+                continue
+
+            p_prov = proj.get("provider") or (orig_provider if orig_provider != "multi" else "codex")
+            pid = proj.get("id") or ""
+            is_archived = (
+                pid in archived_keys
+                or f"{m['id']}:{pid}" in archived_keys
+                or (root_path and f"folder:{root_path}" in archived_keys)
+            )
+            rkey = _repo_key_for(m["id"], pname or pid, root_path)
+
+            own_threads = []
+            for t in proj.get("threads") or []:
+                if not isinstance(t, dict) or not t.get("id") or t["id"] in hidden_t:
                     continue
-                p_prov = proj.get("provider") or (orig_provider if orig_provider != "multi" else "codex")
-                if p_prov not in allowed_provs:
-                    continue
-                is_sb = is_guest_sandbox_project(proj.get("name", ""), sandbox)
-                disp_name = display_guest_project_name(proj.get("name", ""), sandbox) if is_sb else "团队工作区"
-                if is_sb:
-                    seen_sandbox_provs.add(p_prov)
-                    projects.append({
-                        "machine": m,
-                        "machine_id": m["id"],
-                        "machine_label": m["display_label"],
-                        "project_id": proj.get("id", ""),
-                        "project_name": disp_name,
-                        "provider": p_prov,
-                        "virtual_team": False,
-                        "shared_share": share,
-                    })
-                for t in proj.get("threads") or []:
-                    if not isinstance(t, dict) or t.get("id") not in owned:
-                        continue
-                    threads.append({
-                        "machine": m,
-                        "machine_id": m["id"],
-                        "machine_label": m["display_label"],
-                        "project_id": proj.get("id", ""),
-                        "project_name": disp_name,
-                        "thread_id": t["id"],
-                        "title": (t.get("title") or "未命名会话")[:120],
-                        "provider": t.get("provider") or p_prov,
-                        "running": _thread_is_running(t),
-                        "updated_at": _thread_activity_ts(t),
-                        "shared_share": share,
-                    })
-            for p_prov in share["providers"]:
-                if p_prov in ready_allowed and p_prov not in seen_sandbox_provs:
-                    projects.append({
-                        "machine": m,
-                        "machine_id": m["id"],
-                        "machine_label": m["display_label"],
-                        "project_id": virtual_team_project_id(share["id"], p_prov),
-                        "project_name": "团队工作区",
-                        "provider": p_prov,
-                        "virtual_team": True,
-                        "shared_share": share,
-                    })
-        else:
-            hidden_t = team_store.host_hidden_thread_ids(user, m["id"]) if team_store else set()
-            hidden_p = team_store.host_hidden_project_names(user, m["id"]) if team_store else set()
-            for proj in data["projects"]:
-                if not isinstance(proj, dict):
-                    continue
-                pname = proj.get("name") or ""
-                if team_store and team_store.is_hidden_host_project(pname, hidden_p):
-                    continue
-                p_prov = proj.get("provider") or (orig_provider if orig_provider != "multi" else "codex")
-                pid = proj.get("id") or ""
-                is_archived = (
-                    pid in archived_keys
-                    or f"{m['id']}:{pid}" in archived_keys
-                    or (proj.get("root") and f"folder:{proj['root']}" in archived_keys)
-                )
-                if pid and not is_archived and not proj.get("plain_chat"):
-                    projects.append({
-                        "machine": m,
-                        "machine_id": m["id"],
-                        "machine_label": m["display_label"],
-                        "project_id": pid,
-                        "project_name": pname or "未命名项目",
-                        "provider": p_prov,
-                        "virtual_team": False,
-                        "shared_share": None,
-                    })
-                for t in proj.get("threads") or []:
-                    if not isinstance(t, dict) or not t.get("id") or t["id"] in hidden_t:
-                        continue
-                    threads.append({
-                        "machine": m,
-                        "machine_id": m["id"],
-                        "machine_label": m["display_label"],
-                        "project_id": pid,
-                        "project_name": "普通对话" if proj.get("plain_chat") else (pname or "未命名项目"),
-                        "thread_id": t["id"],
-                        "title": (t.get("title") or "未命名会话")[:120],
-                        "provider": t.get("provider") or p_prov,
-                        "running": _thread_is_running(t),
-                        "updated_at": _thread_activity_ts(t),
-                        "archived": bool(is_archived),
-                        "shared_share": None,
-                    })
+                t_obj = {
+                    "machine": m_info,
+                    "machine_id": m["id"],
+                    "machine_label": m_info["display_label"],
+                    "project_id": pid,
+                    "project_name": "普通对话" if proj.get("plain_chat") else (pname or "未命名项目"),
+                    "root_path": root_path,
+                    "repo_key": rkey,
+                    "thread_id": t["id"],
+                    "title": (t.get("title") or "未命名会话")[:120],
+                    "provider": t.get("provider") or p_prov,
+                    "running": _thread_is_running(t),
+                    "updated_at": _thread_activity_ts(t),
+                    "archived": bool(is_archived),
+                    "shared_share": None,
+                }
+                own_threads.append(t_obj)
+                threads.append(t_obj)
+
+            own_threads.sort(key=lambda x: -x["updated_at"])
+            is_scratch = _is_scratch_or_guest_project(pname, root_path, bool(proj.get("plain_chat")))
+            if pid and not is_archived and not is_scratch:
+                projects.append({
+                    "machine": m_info,
+                    "machine_id": m["id"],
+                    "machine_label": m_info["display_label"],
+                    "project_id": pid,
+                    "project_name": pname or "未命名项目",
+                    "root_path": root_path,
+                    "repo_key": rkey,
+                    "provider": p_prov,
+                    "recent_titles": [t["title"] for t in own_threads[:12]],
+                    "sample_thread_id": own_threads[0]["thread_id"] if own_threads else "",
+                    "thread_count": len(own_threads),
+                    "latest_updated_at": own_threads[0]["updated_at"] if own_threads else 0.0,
+                    "virtual_team": False,
+                    "shared_share": None,
+                })
 
     # Prioritize non-archived, most recently active threads
     threads.sort(key=lambda t: (0 if not t.get("archived") else 1, -t["updated_at"]))
-    # Deduplicate projects by (machine_id, provider, project_name)
+    # Deduplicate projects by (machine_id, provider, project_id) and rank active repos first
     dedup_projects = []
     seen_p = set()
     for p in projects:
@@ -621,7 +702,205 @@ def collect_user_targets(
         if key not in seen_p:
             seen_p.add(key)
             dedup_projects.append(p)
+    dedup_projects.sort(key=lambda p: (-p["latest_updated_at"], -p["thread_count"], p["project_name"].lower()))
     return threads[:MAX_CANDIDATE_THREADS], dedup_projects[:MAX_CANDIDATE_PROJECTS]
+
+
+def _user_summary_lock(user: str) -> threading.Lock:
+    with SUMMARY_LOCKS_GUARD:
+        lock = SUMMARY_USER_LOCKS.get(user)
+        if lock is None:
+            lock = threading.Lock()
+            SUMMARY_USER_LOCKS[user] = lock
+        return lock
+
+
+def _peek_repo_doc(machine: dict, thread_id: str, bridge_request_fn) -> str:
+    if not thread_id:
+        return ""
+    for fname in REPO_DOC_CANDIDATES:
+        code, data = bridge_request_fn(
+            f"/threads/{thread_id}/file?{urlencode({'path': fname})}",
+            base=machine["base"],
+            token_file=machine["token_file"],
+        )
+        if code == 200 and isinstance(data, dict):
+            txt = (data.get("text") or data.get("content") or "").strip()
+            if txt:
+                return f"[{fname}]\n{txt[:900]}"
+    return ""
+
+
+def _peek_latest_user_prompt(machine: dict, thread_id: str, bridge_request_fn) -> str:
+    if not thread_id:
+        return ""
+    code, data = bridge_request_fn(
+        f"/threads/{thread_id}?limit=4",
+        base=machine["base"],
+        token_file=machine["token_file"],
+    )
+    if code == 200 and isinstance(data, dict) and isinstance(data.get("messages"), list):
+        for m in data["messages"]:
+            if isinstance(m, dict) and m.get("role") == "user" and (m.get("text") or "").strip():
+                return m["text"].strip()[:400]
+    return ""
+
+
+def refresh_user_project_summaries(
+    user: str,
+    *,
+    store: SuperAgentStore,
+    lookup_workspace,
+    workspace_machines_fn,
+    bridge_request_fn,
+    team_store,
+    machine_names,
+    archive_store,
+    projects: list[dict] | None = None,
+    force: bool = False,
+    summarizer_fn=None,
+) -> list[dict]:
+    """Generate/update cached repository summaries strictly for `user`'s own online projects."""
+    summarizer = summarizer_fn or call_summarizer_llm
+    with _user_summary_lock(user):
+        if projects is None:
+            _, projects = collect_user_targets(
+                user,
+                lookup_workspace=lookup_workspace,
+                workspace_machines_fn=workspace_machines_fn,
+                bridge_request_fn=bridge_request_fn,
+                team_store=team_store,
+                machine_names=machine_names,
+                archive_store=archive_store,
+            )
+
+        # Group by logical repo_key (so e.g. same folder under codex & claude shares 1 summary)
+        grouped: dict[str, dict] = {}
+        for p in projects:
+            rkey = p["repo_key"]
+            g = grouped.get(rkey)
+            if g is None:
+                grouped[rkey] = {
+                    "repo_key": rkey,
+                    "machine": p["machine"],
+                    "machine_id": p["machine_id"],
+                    "machine_label": p["machine_label"],
+                    "project_name": p["project_name"],
+                    "root_path": p.get("root_path", ""),
+                    "providers": [p["provider"]],
+                    "titles": list(p.get("recent_titles") or []),
+                    "sample_thread_id": p.get("sample_thread_id", ""),
+                }
+            else:
+                if p["provider"] not in g["providers"]:
+                    g["providers"].append(p["provider"])
+                for t in p.get("recent_titles") or []:
+                    if t not in g["titles"] and len(g["titles"]) < 14:
+                        g["titles"].append(t)
+                if not g["sample_thread_id"] and p.get("sample_thread_id"):
+                    g["sample_thread_id"] = p["sample_thread_id"]
+
+        existing = store.get_summaries_map(user)
+        pending: list[dict] = []
+        for rkey, g in grouped.items():
+            cur = existing.get(rkey)
+            if cur and cur.get("manual") and not force:
+                continue
+            sig_base = json.dumps(
+                [g["project_name"], g["root_path"], g["titles"][:10]],
+                ensure_ascii=False,
+            )
+            shash = hashlib.sha256(sig_base.encode("utf-8")).hexdigest()[:16]
+            if cur and cur.get("summary") and cur.get("source_hash") == shash and not force:
+                continue
+            doc = _peek_repo_doc(g["machine"], g["sample_thread_id"], bridge_request_fn)
+            if not doc and len(g["titles"]) < 3 and g["sample_thread_id"]:
+                sample_q = _peek_latest_user_prompt(g["machine"], g["sample_thread_id"], bridge_request_fn)
+                if sample_q:
+                    doc = f"[最近提问]\n{sample_q}"
+            g["doc_snippet"] = doc
+            g["source_hash"] = shash
+            pending.append(g)
+
+        for start in range(0, len(pending), SUMMARY_BATCH_SIZE):
+            batch = pending[start:start + SUMMARY_BATCH_SIZE]
+            lines = [f"以下属于用户 {user} 自己的项目仓库："]
+            for i, g in enumerate(batch, 1):
+                lines.append(f"\n[{i}] 仓库名：{g['project_name']}")
+                if g["root_path"]:
+                    lines.append(f"路径：{g['root_path']}")
+                lines.append(f"工具：{', '.join(g['providers'])} | 设备：{g['machine_label']}")
+                if g["titles"]:
+                    lines.append("最近会话标题：" + " / ".join(g["titles"][:10]))
+                if g.get("doc_snippet"):
+                    lines.append("仓库资料片段：\n" + g["doc_snippet"])
+            try:
+                parsed = summarizer("\n".join(lines))
+            except Exception:
+                parsed = {}
+
+            for i, g in enumerate(batch, 1):
+                entry = parsed.get(str(i)) if isinstance(parsed, dict) else None
+                if isinstance(entry, dict) and (entry.get("summary") or "").strip():
+                    summary_text = str(entry.get("summary")).strip()
+                    kw_text = str(entry.get("keywords") or "").strip()
+                else:
+                    # Deterministic fallback if LLM batch missed an item
+                    if g["titles"]:
+                        summary_text = f"{g['project_name']} 仓库，近期涉及：" + "、".join(g["titles"][:3])
+                    else:
+                        summary_text = f"{g['project_name']} 项目仓库"
+                    kw_text = g["project_name"]
+                store.upsert_summary(
+                    user,
+                    g["repo_key"],
+                    machine_id=g["machine_id"],
+                    machine_label=g["machine_label"],
+                    project_name=g["project_name"],
+                    root_path=g["root_path"],
+                    summary=summary_text,
+                    keywords=kw_text,
+                    source_hash=g["source_hash"],
+                    manual=False,
+                    overwrite_manual=False,
+                )
+
+        return store.list_summaries(user)
+
+
+def prewarm_all_user_summaries(
+    *,
+    store: SuperAgentStore,
+    lookup_workspace,
+    workspace_machines_fn,
+    bridge_request_fn,
+    team_store,
+    machine_names,
+    archive_store,
+) -> None:
+    """Background startup pre-warmer: generate missing repo summaries per user, strictly isolated."""
+    def _run():
+        time.sleep(3.0)
+        for user in sorted(_known_users()):
+            try:
+                cfg = store.get_config(user)
+                if not cfg.get("enabled", True):
+                    continue
+                refresh_user_project_summaries(
+                    user,
+                    store=store,
+                    lookup_workspace=lookup_workspace,
+                    workspace_machines_fn=workspace_machines_fn,
+                    bridge_request_fn=bridge_request_fn,
+                    team_store=team_store,
+                    machine_names=machine_names,
+                    archive_store=archive_store,
+                    force=False,
+                )
+            except Exception:
+                pass
+
+    threading.Thread(target=_run, name="super-agent-prewarm", daemon=True).start()
 
 
 def _build_router_prompt(
@@ -630,7 +909,9 @@ def _build_router_prompt(
     threads: list[dict],
     projects: list[dict],
     teammates: list[str] | None = None,
+    summaries_map: dict[str, dict] | None = None,
 ) -> str:
+    smap = summaries_map or {}
     lines = [
         "【收到队友转发消息】",
         f"- 发送人：{msg.get('from', '')}",
@@ -650,22 +931,30 @@ def _build_router_prompt(
     if config.get("rules"):
         lines.append(f"【用户自定义路由与转发偏好】\n{config['rules']}")
     lines.append("")
-    lines.append("【候选已有活跃会话（按最近活跃排序）】")
+    lines.append("【用户自己的项目仓库摘要与新建候选（1..M；0 仅用于非项目通用问答）】")
+    if projects:
+        for i, p in enumerate(projects, 1):
+            s = smap.get(p.get("repo_key") or "") or {}
+            sum_txt = (s.get("summary") or "").strip()
+            kw_txt = (s.get("keywords") or "").strip()
+            parts = [f"{i}. [{p['provider']}] 仓库={p['project_name']}", f"设备={p['machine_label']}"]
+            if sum_txt:
+                parts.append(f"摘要={sum_txt}")
+            if kw_txt:
+                parts.append(f"关键词={kw_txt}")
+            lines.append(" | ".join(parts))
+    else:
+        lines.append("（暂无在线项目仓库，仅支持 0: 普通对话）")
+    lines.append("")
+    lines.append("【候选已有活跃会话（按最近活跃排序，1..N）】")
     if threads:
         for i, t in enumerate(threads, 1):
             st = "运行中" if t.get("running") else "空闲"
             lines.append(
-                f"{i}. [{t['provider']}] 项目={t['project_name']} | 会话={t['title']} | 设备={t['machine_label']} | 状态={st}"
+                f"{i}. [{t['provider']}] 仓库={t['project_name']} | 会话={t['title']} | 设备={t['machine_label']} | 状态={st}"
             )
     else:
         lines.append("（暂无在线已有会话）")
-    lines.append("")
-    lines.append("【候选新建会话项目（仅在无合适已有会话且 allow_new_thread=true 时选用；0 表示普通对话）】")
-    if projects:
-        for i, p in enumerate(projects, 1):
-            lines.append(f"{i}. [{p['provider']}] 项目={p['project_name']} | 设备={p['machine_label']}")
-    else:
-        lines.append("（仅支持 0: 普通对话）")
     return "\n".join(lines)
 
 
@@ -690,16 +979,6 @@ def _resolve_machine_endpoint(
         for m in workspace_machines_fn(entry):
             if m["id"] == machine_id:
                 return m
-    if team_store:
-        for share in team_store.list_incoming(user):
-            if share["machine_id"] != machine_id:
-                continue
-            host_entry = lookup_workspace(share["host_user"])
-            if not host_entry:
-                continue
-            host_m = next((hm for hm in workspace_machines_fn(host_entry) if hm["id"] == share["host_machine"]), None)
-            if host_m:
-                return {**host_m, "id": share["machine_id"], "shared_share": share}
     return None
 
 
@@ -1154,6 +1433,10 @@ def route_inbox_message(
         return finish("held", "托管队列繁忙，已保留在收件箱待手动处理")
 
     try:
+        # 0. Zero-token fast path for pure confirmation / acknowledgement messages
+        if _is_trivial_confirmation(msg):
+            return finish("no_action", "确认/知会类消息，无需转发执行")
+
         threads, projects = collect_user_targets(
             user,
             lookup_workspace=lookup_workspace,
@@ -1169,9 +1452,36 @@ def route_inbox_message(
             if not own:
                 return finish("held", "当前无在线设备，已保留在收件箱")
 
+        # Ensure every online own repository has a cached summary for this user
+        summaries_map = store.get_summaries_map(user)
+        if projects and any(p["repo_key"] not in summaries_map for p in projects):
+            try:
+                refresh_user_project_summaries(
+                    user,
+                    store=store,
+                    lookup_workspace=lookup_workspace,
+                    workspace_machines_fn=workspace_machines_fn,
+                    bridge_request_fn=bridge_request_fn,
+                    team_store=team_store,
+                    machine_names=machine_names,
+                    archive_store=archive_store,
+                    projects=projects,
+                    force=False,
+                )
+                summaries_map = store.get_summaries_map(user)
+            except Exception:
+                pass
+
         known_users = _known_users()
         teammates = [u for u in sorted(known_users) if u != user]
-        prompt = _build_router_prompt(msg, config, threads, projects, teammates=teammates)
+        prompt = _build_router_prompt(
+            msg,
+            config,
+            threads,
+            projects,
+            teammates=teammates,
+            summaries_map=summaries_map,
+        )
         try:
             decision = router(prompt)
         except Exception:
@@ -1179,6 +1489,8 @@ def route_inbox_message(
 
         action = str(decision.get("action") or "hold").strip().lower()
         reason = str(decision.get("reason") or "").strip()[:120] or "智能匹配目标会话"
+        if action in ("no_action", "ack", "ignore", "none"):
+            return finish("no_action", reason or "确认/知会类消息，无需转发执行")
         try:
             idx = int(decision.get("target_index") or 0)
         except (ValueError, TypeError):
@@ -1363,6 +1675,7 @@ class SuperAgentMixin:
             self.send_json(200, {
                 "config": self.super_agent_store.get_config(me),
                 "routes": self.super_agent_store.list_routes(me, limit=25),
+                "summaries": self.super_agent_store.list_summaries(me),
             })
             return True
         return False
@@ -1388,7 +1701,59 @@ class SuperAgentMixin:
             self.send_json(200, {
                 "config": cfg,
                 "routes": self.super_agent_store.list_routes(me, limit=25),
+                "summaries": self.super_agent_store.list_summaries(me),
             })
+            return True
+
+        if path == "/api/super-agent/summaries/refresh":
+            body = self._agent_post_json(max_len=1024)
+            if body is None:
+                return True
+            me = self.workspace()[0]
+            force = bool(body.get("force"))
+            summaries = refresh_user_project_summaries(
+                me,
+                store=self.super_agent_store,
+                lookup_workspace=self.lookup_workspace,
+                workspace_machines_fn=self.super_agent_workspace_machines,
+                bridge_request_fn=self.super_agent_bridge_request,
+                team_store=self.team_store,
+                machine_names=self.machine_names,
+                archive_store=self.archive_store,
+                force=force,
+            )
+            self.send_json(200, {"ok": True, "summaries": summaries})
+            return True
+
+        if path == "/api/super-agent/summaries/update":
+            body = self._agent_post_json(max_len=4096)
+            if body is None:
+                return True
+            me = self.workspace()[0]
+            repo_key = str(body.get("repo_key") or "").strip()
+            summary = str(body.get("summary") or "").strip()
+            keywords = str(body.get("keywords") or "").strip()
+            if not repo_key or not summary:
+                self.send_json(400, {"error": "请提供仓库标识和摘要内容"})
+                return True
+            cur = self.super_agent_store.get_summaries_map(me).get(repo_key)
+            if not cur:
+                self.send_json(404, {"error": "未找到该仓库摘要"})
+                return True
+            self.super_agent_store.upsert_summary(
+                me,
+                repo_key,
+                machine_id=cur["machine_id"],
+                machine_label=cur["machine_label"],
+                project_name=cur["project_name"],
+                root_path=cur["root_path"],
+                summary=summary,
+                keywords=keywords or cur.get("keywords", ""),
+                source_hash=cur.get("source_hash", ""),
+                manual=True,
+                overwrite_manual=True,
+            )
+            self.send_json(200, {"ok": True, "summaries": self.super_agent_store.list_summaries(me)})
             return True
 
         route_match = re.fullmatch(r"/api/super-agent/route/([0-9a-f-]{36})", path)

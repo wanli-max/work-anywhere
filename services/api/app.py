@@ -23,7 +23,7 @@ from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin
-from super_agent import SuperAgentMixin, SuperAgentStore, start_watch_loop
+from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from team_share import (
     SHARED_MACHINE_PREFIX,
     TeamShareMixin,
@@ -1330,5 +1330,14 @@ if __name__ == "__main__":
         workspace_machines_fn=workspace_machines,
         bridge_request_fn=bridge_request,
         team_store=Handler.team_store,
+    )
+    prewarm_all_user_summaries(
+        store=Handler.super_agent_store,
+        lookup_workspace=Handler.lookup_workspace,
+        workspace_machines_fn=workspace_machines,
+        bridge_request_fn=bridge_request,
+        team_store=Handler.team_store,
+        machine_names=Handler.machine_names,
+        archive_store=Handler.archive_store,
     )
     ApiHTTPServer((HOST, PORT), Handler).serve_forever()

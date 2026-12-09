@@ -19,14 +19,21 @@ class SuperAgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = super_agent.SuperAgentStore(Path(tmp) / "sa.sqlite3")
             cfg0 = store.get_config("wanli")
-            self.assertFalse(cfg0["enabled"])
+            # Default personal secretary is ON for every user
+            self.assertTrue(cfg0["enabled"])
+            self.assertTrue(cfg0["auto_reply"])
             self.assertTrue(cfg0["allow_new_thread"])
 
-            cfg1 = store.set_config("wanli", enabled=True, allow_new_thread=False, rules="UI 问题发给 work-anywhere")
-            self.assertTrue(cfg1["enabled"])
+            cfg1 = store.set_config("wanli", enabled=False, allow_new_thread=False, rules="UI 问题发给 work-anywhere")
+            self.assertFalse(cfg1["enabled"])
             self.assertFalse(cfg1["allow_new_thread"])
             self.assertEqual(cfg1["rules"], "UI 问题发给 work-anywhere")
             self.assertEqual(store.get_config("wanli")["rules"], "UI 问题发给 work-anywhere")
+
+            store.upsert_summary("wanli", "default:name:knowyou", project_name="knowyou", summary="知识库仓库", keywords="知识库、笔记")
+            store.upsert_summary("yuhao", "cbcr:name:atrec", project_name="atrec", summary="推荐系统实验", keywords="推荐、实验")
+            self.assertEqual([s["project_name"] for s in store.list_summaries("wanli")], ["knowyou"])
+            self.assertEqual([s["project_name"] for s in store.list_summaries("yuhao")], ["atrec"])
 
             store.record_route("wanli", "m1", "yuhao", "routed", thread_id="t1", project_name="knowyou", reason="匹配项目")
             routes = store.list_routes("wanli")
@@ -87,6 +94,10 @@ class SuperAgentTests(unittest.TestCase):
                             },
                         ],
                     })
+                if self.path.startswith(f"/threads/{t_work}/file"):
+                    if "README.md" in self.path:
+                        return self._send(200, {"name": "README.md", "text": "# Work Anywhere\n手机端远程控制 Codex/Claude/Gemini 网页工作台。"})
+                    return self._send(404, {"error": "No file"})
                 if self.path.startswith(f"/threads/{t_work}"):
                     return self._send(200, {"messages": list(thread_history)})
                 if self.path.startswith(f"/jobs/{'a' * 32}"):
@@ -119,9 +130,20 @@ class SuperAgentTests(unittest.TestCase):
             # Verify guest hidden thread & sandbox folder were NEVER exposed to host's router!
             self.assertNotIn("yuhao secret guest thread", prompt)
             self.assertNotIn("wa-team-yuhao", prompt)
-            if "猫头鹰" in prompt:
+            # Verify project summaries are injected into the router prompt!
+            self.assertIn("手机端远程控制网页工作台", prompt)
+            if "按钮对齐" in prompt:
                 return {"action": "route_thread", "target_index": 1, "reason": "匹配网页主题会话"}
+            if "先这样吧" in prompt:
+                return {"action": "no_action", "target_index": 0, "reason": "确认结果，无需继续执行"}
             return {"action": "hold", "target_index": 0, "reason": "意图不明确"}
+
+        def fake_summarizer(prompt: str) -> dict:
+            self.assertNotIn("wa-team-yuhao", prompt)
+            return {
+                "1": {"summary": "手机端远程控制网页工作台（含主题、收件箱与多设备桥接）", "keywords": "网页、主题、猫头鹰、收件箱"},
+                "2": {"summary": "科研实验分析与论文写作知识库", "keywords": "实验、论文、知识库"},
+            }
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -144,7 +166,8 @@ class SuperAgentTests(unittest.TestCase):
                  patch.object(inbox_mod, "INBOX_DIR", inbox_dir), \
                  patch.object(api_app.Handler, "team_store", t_store), \
                  patch.object(api_app.Handler, "super_agent_store", sa_store), \
-                 patch.object(super_agent, "call_router_llm", side_effect=fake_router):
+                 patch.object(super_agent, "call_router_llm", side_effect=fake_router), \
+                 patch.object(super_agent, "call_summarizer_llm", side_effect=fake_summarizer):
                 api_srv = api_app.ApiHTTPServer(("127.0.0.1", 0), api_app.Handler)
                 a_port = api_srv.server_address[1]
                 threading.Thread(target=api_srv.serve_forever, daemon=True).start()
@@ -253,7 +276,35 @@ class SuperAgentTests(unittest.TestCase):
                     self.assertEqual(len(yuhao_ib2["messages"]), 2)
                     self.assertEqual(yuhao_ib2["messages"][0]["text"], "补充：手机端也已验证通过")
 
-                    # 3. Ambiguous message -> held unread in inbox
+                    # 3. Trivial confirmation message -> zero-token no_action, NOT dispatched!
+                    prompts_before_ack = len(seen_prompts)
+                    turns_before_ack = len(received_turns)
+                    _, sent_ack = req_json("yuhao", "/api/inbox/send", {"to": "wanli", "text": "收到，谢谢！"})
+                    ack_msg = None
+                    for _ in range(40):
+                        _, ib_ack = req_json("wanli", "/api/inbox")
+                        ack_msg = next((m for m in ib_ack["messages"] if m["id"] == sent_ack["id"]), None)
+                        if ack_msg and ack_msg.get("agent", {}).get("status") == "no_action":
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(ack_msg["agent"]["status"], "no_action")
+                    self.assertFalse(ack_msg["read"])
+                    self.assertEqual(len(seen_prompts), prompts_before_ack)
+                    self.assertEqual(len(received_turns), turns_before_ack)
+
+                    # 3b. Nuanced confirmation -> LLM decides no_action, NOT dispatched!
+                    _, sent_ack2 = req_json("yuhao", "/api/inbox/send", {"to": "wanli", "text": "这个方案我觉得可以，先这样吧"})
+                    ack_msg2 = None
+                    for _ in range(40):
+                        _, ib_ack2 = req_json("wanli", "/api/inbox")
+                        ack_msg2 = next((m for m in ib_ack2["messages"] if m["id"] == sent_ack2["id"]), None)
+                        if ack_msg2 and ack_msg2.get("agent", {}).get("status") == "no_action":
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(ack_msg2["agent"]["status"], "no_action")
+                    self.assertEqual(len(received_turns), turns_before_ack)
+
+                    # 4. Ambiguous message -> held unread in inbox
                     _, sent2 = req_json("yuhao", "/api/inbox/send", {"to": "wanli", "text": "在吗"})
                     held_msg = None
                     for _ in range(40):
@@ -265,9 +316,18 @@ class SuperAgentTests(unittest.TestCase):
                     self.assertEqual(held_msg["agent"]["status"], "held")
                     self.assertFalse(held_msg["read"])
 
-                    # 4. Route history logged cleanly
+                    # 5. Route history & per-user summaries strictly isolated
                     _, sa_state = req_json("wanli", "/api/super-agent")
-                    self.assertEqual(len(sa_state["routes"]), 2)
+                    self.assertEqual(len(sa_state["routes"]), 4)
+                    self.assertEqual(len(sa_state["summaries"]), 2)
+                    self.assertTrue(any(s["project_name"] == "work-anywhere" for s in sa_state["summaries"]))
+                    # yuhao MUST NOT see wanli's project summaries
+                    _, yuhao_sa = req_json("yuhao", "/api/super-agent")
+                    self.assertEqual(yuhao_sa["summaries"], [])
+                    # Also verify refresh endpoint works for wanli
+                    st_ref, ref_res = req_json("wanli", "/api/super-agent/summaries/refresh", {"force": False})
+                    self.assertEqual(st_ref, 200)
+                    self.assertEqual(len(ref_res["summaries"]), 2)
                 finally:
                     api_srv.shutdown()
                     api_srv.server_close()

@@ -1046,7 +1046,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .super-agent-status:empty{display:none}
 .inbox-agent-tag{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:500;width:fit-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-strong);color:var(--ink-2)}
 .inbox-agent-tag[data-st="routed"],.inbox-agent-tag[data-st="new_thread"]{background:var(--ok-soft);color:var(--ok)}
+.inbox-agent-tag[data-st="no_action"]{background:var(--surface-strong);color:var(--muted)}
 .inbox-agent-tag[data-st="held"],.inbox-agent-tag[data-st="failed"]{background:var(--warn-soft);color:var(--warn)}
+.super-agent-repos{margin-top:2px;border-top:1px solid var(--line);padding-top:8px}
+.super-agent-repos-head{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;font-weight:600;color:var(--ink-2);list-style:none}
+.super-agent-repos-head::-webkit-details-marker{display:none}
+.super-agent-repos-head button{margin-left:auto;padding:3px 9px;min-height:26px;border-radius:999px;font-size:11px}
+.super-agent-repo-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:190px;overflow:auto}
+.super-agent-repo-item{padding:7px 9px;border-radius:10px;background:var(--field-bg);border:1px solid var(--line);font-size:11.5px;line-height:1.45}
+.super-agent-repo-name{font-weight:600;color:var(--ink);display:flex;align-items:center;gap:6px}
+.super-agent-repo-dev{font-weight:400;font-size:10.5px;color:var(--muted)}
+.super-agent-repo-sum{color:var(--ink-2);margin-top:2px}
+.super-agent-repo-kw{color:var(--muted);font-size:10.5px;margin-top:2px}
 .inbox-agent-banner{display:flex;flex-direction:column;gap:6px;margin:0 0 10px;padding:9px 12px;border-radius:12px;font-size:12px;background:var(--surface);border:1px solid var(--line);color:var(--ink-2)}
 .inbox-agent-banner[data-st="routed"],.inbox-agent-banner[data-st="new_thread"]{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
 .inbox-agent-banner[data-st="held"],.inbox-agent-banner[data-st="failed"]{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
@@ -1336,7 +1347,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
 <dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5"></textarea><div id="forwardError" class="compose-error" role="alert"></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
-<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="Super Agent 消息托管"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox"><span class="super-agent-head-text"><span class="super-agent-head-title">Super Agent 消息托管<span id="superAgentPill" class="super-agent-pill">未开启</span></span><span class="super-agent-sub">自动接收队友消息丢给对应项目，执行完成后自动把回复转发给对方</span></span></label><div id="superAgentOpts" class="super-agent-opts hidden"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="路由与转发偏好（可选），如：网页端发给 work-anywhere；完成后转给 yuhao" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
+<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：指令自动派发并回传，纯确认消息自动跳过</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
     <div class="settings-head"><h2 id="goalDialogTitle">设置原生 Codex 目标 (/goal)</h2><button id="goalClose" type="button" aria-label="关闭目标窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -4820,30 +4831,53 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('quickReply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('quickReply').value.trim())void sendQuickChat()}});
   // Cross-user forwarding & homepage inbox.
   let inboxMessages=[],inboxUnread=0,activeInboxMsg=null,inboxUsersCache=null;
-  let superAgentCfg={enabled:false,auto_reply:true,allow_new_thread:true,rules:''},inboxPollTimer=null;
+  let superAgentCfg={enabled:true,auto_reply:true,allow_new_thread:true,rules:''},superAgentSummaries=[],inboxPollTimer=null;
   function renderInboxBadge(){
     $('inboxBadge').textContent=inboxUnread>99?'99+':String(inboxUnread);
     $('inboxBadge').classList.toggle('hidden',!inboxUnread);
     $('inboxButton').classList.toggle('has-unread',inboxUnread>0);
-    const hostNote=superAgentCfg.enabled?'（Super Agent 托管中）':'';
+    const hostNote=superAgentCfg.enabled?'（专属 Super Agent 托管中）':'';
     $('inboxButton').title=(inboxUnread?'收到 '+inboxUnread+' 条未读转发消息':'收到的转发消息')+hostNote;
   }
+  function renderSuperAgentSummaries(){
+    const ttl=$('superAgentReposTitle'),list=$('superAgentRepoList');
+    if(ttl)ttl.textContent='我的项目仓库摘要 ('+superAgentSummaries.length+')';
+    if(!list)return;
+    list.replaceChildren();
+    if(!superAgentSummaries.length){
+      const em=document.createElement('div');em.className='super-agent-status';em.textContent='暂无仓库摘要，点击右侧「刷新摘要」自动生成（仅统计你自己的项目仓库）';
+      list.append(em);return;
+    }
+    for(const s of superAgentSummaries){
+      const card=document.createElement('div');card.className='super-agent-repo-item';
+      const nm=document.createElement('div');nm.className='super-agent-repo-name';
+      nm.textContent=s.project_name||'未命名仓库';
+      if(s.machine_label){const dv=document.createElement('span');dv.className='super-agent-repo-dev';dv.textContent='· '+s.machine_label;nm.append(dv)}
+      const sm=document.createElement('div');sm.className='super-agent-repo-sum';sm.textContent=s.summary||'';
+      card.append(nm,sm);
+      if(s.keywords){const kw=document.createElement('div');kw.className='super-agent-repo-kw';kw.textContent='关键词：'+s.keywords;card.append(kw)}
+      list.append(card);
+    }
+  }
   function renderSuperAgentPanel(){
-    const on=Boolean(superAgentCfg.enabled);
+    const on=superAgentCfg.enabled!==false;
     const en=$('superAgentEnabled'),ar=$('superAgentAutoReply'),an=$('superAgentAllowNew'),ru=$('superAgentRules'),pill=$('superAgentPill'),opts=$('superAgentOpts');
     if(!en)return;
     en.checked=on;
     if(ar)ar.checked=superAgentCfg.auto_reply!==false;
     if(an)an.checked=superAgentCfg.allow_new_thread!==false;
     if(ru&&document.activeElement!==ru)ru.value=superAgentCfg.rules||'';
-    if(pill){pill.textContent=on?'托管中':'未开启';pill.dataset.on=on?'1':'0'}
+    if(pill){pill.textContent=on?'托管中':'已暂停';pill.dataset.on=on?'1':'0'}
     if(opts)opts.classList.toggle('hidden',!on);
+    renderSuperAgentSummaries();
     renderInboxBadge();
   }
   async function loadSuperAgent(){
     try{
       const d=await api('/api/super-agent');
-      if(d&&d.config){superAgentCfg=d.config;renderSuperAgentPanel()}
+      if(d&&d.config)superAgentCfg=d.config;
+      if(d&&Array.isArray(d.summaries))superAgentSummaries=d.summaries;
+      renderSuperAgentPanel();
     }catch{}
   }
   async function saveSuperAgent(patch,statusText){
@@ -4851,14 +4885,30 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(st)st.textContent='保存中…';
     try{
       const d=await api('/api/super-agent/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
-      if(d&&d.config){superAgentCfg=d.config;renderSuperAgentPanel()}
+      if(d&&d.config)superAgentCfg=d.config;
+      if(d&&Array.isArray(d.summaries))superAgentSummaries=d.summaries;
+      renderSuperAgentPanel();
       if(st)st.textContent=statusText||'已保存';
     }catch(err){if(st)st.textContent='保存失败：'+(err.message||'请重试')}
   }
-  $('superAgentEnabled')?.addEventListener?.('change',e=>{const on=e.target.checked;superAgentCfg={...superAgentCfg,enabled:on};renderSuperAgentPanel();void saveSuperAgent({enabled:on},on?'已开启自动消息托管':'已关闭自动消息托管')});
+  $('superAgentEnabled')?.addEventListener?.('change',e=>{const on=e.target.checked;superAgentCfg={...superAgentCfg,enabled:on};renderSuperAgentPanel();void saveSuperAgent({enabled:on},on?'已开启专属私人秘书托管':'已暂停私人秘书托管')});
   $('superAgentAutoReply')?.addEventListener?.('change',e=>{void saveSuperAgent({auto_reply:e.target.checked},e.target.checked?'已开启完成后自动转发':'已关闭完成后自动转发')});
   $('superAgentAllowNew')?.addEventListener?.('change',e=>{void saveSuperAgent({allow_new_thread:e.target.checked},'已更新偏好')});
   $('superAgentSave')?.addEventListener?.('click',()=>{void saveSuperAgent({rules:$('superAgentRules')?.value||''},'偏好已保存')});
+  $('superAgentRefreshSum')?.addEventListener?.('click',async e=>{
+    e.preventDefault();e.stopPropagation();
+    const btn=$('superAgentRefreshSum'),st=$('superAgentStatus');
+    if(!btn)return;
+    btn.disabled=true;btn.textContent='生成中…';
+    if(st)st.textContent='正在扫描并生成你自己的项目仓库摘要…';
+    try{
+      const d=await api('/api/super-agent/summaries/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({force:true})});
+      if(d&&Array.isArray(d.summaries)){superAgentSummaries=d.summaries;renderSuperAgentSummaries()}
+      if($('superAgentRepos'))$('superAgentRepos').open=true;
+      if(st)st.textContent='已更新 '+superAgentSummaries.length+' 个仓库摘要';
+    }catch(err){if(st)st.textContent='刷新摘要失败：'+(err.message||'请重试')}
+    finally{btn.disabled=false;btn.textContent='刷新摘要'}
+  });
   function agentReplySuffix(ag){
     if(!ag||!ag.reply_status)return '';
     const to=ag.reply_to||'对方';
@@ -4871,7 +4921,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function agentStatusText(ag){
     if(!ag||!ag.status)return '';
-    if(ag.status==='routing')return 'Super Agent 正在匹配会话…';
+    if(ag.status==='routing')return 'Super Agent 正在分析消息并匹配仓库…';
+    if(ag.status==='no_action')return '无需执行'+(ag.reason?'：'+ag.reason:'：确认/知会类消息');
     if(ag.status==='routed'||ag.status==='new_thread'){
       const prov=providerNames[ag.provider]||'';
       const where=[prov?'['+prov+']':'',ag.project_name||'',ag.thread_title||''].filter(Boolean).join(' ');
