@@ -2,11 +2,11 @@ const fs=require('fs'),assert=require('assert'),path=require('path');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const jid=n=>String(n).padStart(32,'0'),now=Math.floor(Date.now()/1000);
-const out=path.resolve('artifacts/cli-controls');fs.mkdirSync(out,{recursive:true});
+const out=path.resolve(process.env.CONTROLS_ARTIFACT_DIR||'artifacts/cli-controls');fs.mkdirSync(out,{recursive:true});
 const providers=['codex','claude','gemini'];
 const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 4.6'],gemini:['gemini-3-pro','Gemini 3 Pro']};
 (async()=>{
- const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});const errors=[];
+ const browser=process.env.PREVIEW_CDP_URL?await chromium.connectOverCDP(process.env.PREVIEW_CDP_URL):await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});const errors=[];
  try{
  async function start({provider='codex',desktop=false,capable=true,width=390,height=844,touch=true,theme='gemini-light'}={}){
   const ctx=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch});const page=await ctx.newPage();page.setDefaultTimeout(6000);
@@ -19,7 +19,7 @@ const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 
   await page.route('**/*',async route=>{
    const req=route.request(),url=new URL(req.url()),p=url.pathname;
    const pending=()=>[...state.jobs.values()].filter(j=>j.status==='waiting');
-   if(p==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html','utf8')});
+   if(p==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync(process.env.TEST_INDEX||'apps/mobile/index.html','utf8')});
    if(p==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js','utf8')});
    if(p==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:desktop,device:'217',machine:url.searchParams.get('machine')||'217',machines:[{id:'217',label:'217'},{id:'218',label:'218'}],providers:providers.map(id=>({id,ready:true})),projects:state.projects.map(project=>({...project,threads:project.threads.map(t=>({...t,queued_count:pending().length}))}))}});
    if(p==='/api/codex/models')return route.fulfill({json:{models:providers.map(provider=>({id:model[provider][0],name:model[provider][1],provider}))}});
@@ -60,37 +60,29 @@ const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 
   const row=document.querySelector('#reply').nextElementSibling,model=document.querySelector('#modelButtonLabel');
   const visible=[...row.children].filter(e=>e.getClientRects().length).map(e=>({id:e.id||e.className,r:e.getBoundingClientRect()}));
   const overlaps=[];for(const [i,a] of visible.entries())for(const b of visible.slice(i+1))if(a.r.right>b.r.left+.5&&b.r.right>a.r.left+.5&&a.r.bottom>b.r.top+.5&&b.r.bottom>a.r.top+.5)overlaps.push(a.id+'/'+b.id);
-  return {compact:row.hasAttribute('data-compact'),cut:model.scrollWidth>model.clientWidth+1,overlaps,overflow:document.documentElement.scrollWidth>innerWidth,
+  return {rects:visible.map(({id,r})=>({id,left:r.left,right:r.right,top:r.top,bottom:r.bottom})),compact:row.hasAttribute('data-compact'),titleWidth:document.querySelector('#threadTitle').clientWidth,cut:model.scrollWidth>model.clientWidth+1,overlaps,overflow:document.documentElement.scrollWidth>innerWidth,
    inside:visible.every(({r})=>r.left>=row.getBoundingClientRect().left-.5&&r.right<=row.getBoundingClientRect().right+.5),
    hits:['draftActionsButton','stop','send','renameThread'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,w:r.width,h:r.height}}).filter(r=>r.w>0)};
  });
  // All three tools, both workspace styles and small phones keep model identity readable.
- for(const provider of providers)for(const desktop of [false,true]){
+ for(const provider of providers)for(const desktop of (process.env.CONTROLS_LAYOUT==='cli'?[false]:[false,true])){
   const {page,ctx}=await start({provider,desktop});
   for(const width of [320,390]){
    await page.setViewportSize({width,height:844});await page.fill('#reply','这是我还没有发送的草稿');
-   // The desktop workspace keeps the admin's own one-row composer on a phone (his 15424c7 scopes the compact rows to CLI).
-   if(desktop){
-    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    const r=await layout(page);
-    assert.deepEqual([r.compact,r.overlaps,r.inside,r.overflow],[false,[],true,false],JSON.stringify({provider,desktop,width,r}));
-    assert.equal(await page.locator('#draftActionsButton').isVisible(),false,'no draft actions button on the desktop page');
-    assert.equal(await page.inputValue('#reply'),'这是我还没有发送的草稿');
-    continue;
-   }
    await page.waitForFunction(()=>document.querySelector('#reply').nextElementSibling.hasAttribute('data-compact'));
    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-   const r=await layout(page);assert.equal(r.compact,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.cut,false,provider+' model at '+width);assert.deepEqual(r.overlaps,[]);assert.equal(r.inside,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.overflow,false);
+   const r=await layout(page);assert.equal(r.compact,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.cut,false,provider+' model at '+width);assert(r.titleWidth>=60,JSON.stringify({provider,desktop,width,r}));assert.deepEqual(r.overlaps,[],JSON.stringify({provider,desktop,width,r}));assert.equal(r.inside,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.overflow,false);
    assert(r.hits.every(h=>h.w>=43.5&&h.h>=43.5),JSON.stringify(r.hits));
    assert.equal(await page.locator('#clear').isVisible(),false);
    assert.equal(await page.locator('#rewriteDraft').isVisible(),false);
    await page.click('#draftActionsButton');assert.equal(await page.locator('#draftActionsDialog').evaluate(e=>e.open),true);
    await page.keyboard.press('Escape');assert.equal(await page.locator('#draftActionsButton').evaluate(e=>e===document.activeElement),true);
    assert.equal(await page.inputValue('#reply'),'这是我还没有发送的草稿');
-   if(width===390)await page.screenshot({path:path.join(out,provider+'-'+(desktop?'desktop':'cli')+'-mobile.png'),animations:'disabled'});
+   await page.screenshot({path:path.join(out,provider+'-'+(desktop?'desktop':'cli')+'-'+width+'.png'),animations:'disabled'});
   }
   await ctx.close();
  }
+ if(process.env.CONTROLS_LAYOUT==='cli'){assert.deepEqual(errors,[]);console.log('PASS: CLI compact layouts at 320/390 for Codex, Claude and Gemini; no overlap or overflow, readable model, reachable controls');return}
  // Draft actions reuse rewrite/undo, never send, and clear restores the correct stop button.
  {
   const {page,ctx,state}=await start({provider:'claude',width:320});await page.fill('#reply','三个改一下');

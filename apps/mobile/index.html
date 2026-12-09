@@ -365,6 +365,9 @@
     .provider-switch [data-provider="claude"] svg{color:var(--prov-claude)}
     .provider-switch [data-provider="gemini"] svg{color:var(--prov-gemini)}
     .session-search{position:relative;margin:0 16px 8px}
+    .image-attachments{display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap}.image-attachment{position:relative}.image-attachment img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.image-attachment button{position:absolute;right:0;top:0;border:0;border-radius:50%;background:#222;color:white;width:24px;height:24px;padding:0}
+    .attachment-picker{flex:none}.attachment-picker #attachmentAdd{width:36px;height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:26px;line-height:1;touch-action:manipulation}.attachment-menu{position:fixed;z-index:200;width:210px;padding:6px;border:1px solid var(--line-strong);border-radius:14px;background:var(--card);box-shadow:0 8px 28px #0003}.attachment-menu button{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font-size:14px}.attachment-menu button:focus-visible{outline:2px solid var(--accent)}.attachment-menu button:hover{background:var(--field-bg)}.attachment-menu button:disabled{opacity:.55}.attachment-menu small{display:block;padding:0 12px 7px;color:var(--muted);font-size:11px}
+    .image-attachments{max-height:180px;overflow-y:auto;align-items:flex-start;scrollbar-gutter:stable;overscroll-behavior:contain;border-bottom:1px solid var(--line-strong);margin-bottom:8px}.file-attachment{display:flex;align-items:center;gap:8px;max-width:100%;width:280px;box-sizing:border-box;padding:10px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field-bg)}.file-info{min-width:0;flex:1}.file-info strong,.file-info small{display:block;overflow-wrap:anywhere;font-size:12px}.file-info small{color:var(--muted);margin-top:4px}.file-attachment>button{flex:none;min-width:32px;min-height:32px;border:0;background:transparent;color:var(--ink)}.image-attachment .attachment-retry{position:static;width:auto;padding:4px;height:auto;border-radius:6px}.attachment-menu{max-height:calc(100dvh - 24px);overflow-y:auto}
     .session-search:before{content:"";position:absolute;left:15px;top:50%;width:16px;height:16px;margin-top:-8px;background:var(--muted);pointer-events:none;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat}
     #sessionSearch{width:100%;height:42px;padding:0 16px 0 40px;border:1px solid var(--search-border);border-radius:999px;background:var(--search-bg);color:var(--ink);font-size:14px;outline:0;appearance:none;-webkit-appearance:none;transition:border-color .15s,box-shadow .15s,background .15s}
     #sessionSearch::placeholder{color:var(--muted)}
@@ -526,7 +529,7 @@
     @media(prefers-reduced-motion:reduce){.model-menu,.model-backdrop,.project-menu{animation:none}.project.swiping>summary{transition:none}}
     .compose-error.send-failure{display:block;width:calc(100% - 32px);margin:0 16px 10px;text-align:left}
     .compose-error{font-size:12px;color:var(--warn);background:var(--warn-soft);border:1px solid var(--warn-line);border-radius:16px;padding:10px 14px;margin:0 0 8px;line-height:1.55}.new-tool{margin:0}#newError{margin:14px 0 0}.cli-mode:not(.desktop-multi) #refresh,.cli-mode:not(.desktop-multi) .side-foot{display:none!important}.status.retry{cursor:pointer;text-decoration:underline;text-underline-offset:3px}.thread-title>.thread-provider{margin-right:6px;vertical-align:-2px}
-  
+
     .brand-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.brand-row .brand{min-width:0;white-space:nowrap}.brand-row .settings-button{display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;min-height:44px;padding:10px;margin-left:auto}.brand-row .settings-button span{display:none}
 
     .sidebar-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;padding:12px 16px max(16px,env(safe-area-inset-bottom))}.sidebar-bottom #connection{margin:0;padding:0;flex:none;font-size:11px}
@@ -996,16 +999,24 @@ html[data-theme="orange"] #recentTasks .thread.active{background:#f0d8c8;color:#
 .compose-actions[data-compact] #send,.compose-actions[data-compact] #quickSend{grid-column:4;grid-row:2;min-height:44px;height:44px;padding:0 18px;justify-self:end}
 .compose-actions[data-compact] #quickClear{grid-column:2/4;grid-row:2;min-width:44px;min-height:44px;padding:0 8px;justify-self:end}
 .compose-actions[data-compact] .model-caret{display:block!important}
+#composerWrap .compose-actions[data-compact]{grid-template-columns:auto minmax(0,1fr) auto auto auto;column-gap:4px}
+#composerWrap .compose-actions[data-compact] .attachment-picker{grid-column:1;grid-row:2}
+#composerWrap .compose-actions[data-compact] #attachmentAdd{width:44px;height:44px}
+#composerWrap .compose-actions[data-compact] .usage-inline,#composerWrap .compose-actions[data-compact] .quota-inline{grid-column:2;padding-left:0;padding-right:0}
+#composerWrap .compose-actions[data-compact] .draft-actions-button{grid-column:3}
+#composerWrap .compose-actions[data-compact] #stop{grid-column:4}
+#composerWrap .compose-actions[data-compact] #send{grid-column:5;width:70px;max-width:70px;min-width:0;padding:0 8px;white-space:normal;line-height:16px}
 #draftActionsDialog .draft-action-list{display:grid;gap:8px}
 #draftActionsDialog .draft-action-list button{border:0;box-shadow:none;font-family:inherit;min-height:48px;text-align:left;padding:12px 16px;border-radius:14px;background:var(--surface);color:var(--ink);font-size:15px}
 #draftActionsDialog .draft-action-list button:hover{background:var(--surface-hover)}
 #draftActionsClose{display:grid;place-items:center;min-width:44px;min-height:44px;padding:10px;border:0;border-radius:12px;background:transparent;color:var(--ink-2)}#draftActionsClose svg{width:20px;height:20px}
 .cli-mode:not(.desktop-multi) .queue-actions button{min-width:40px;min-height:40px;width:40px;height:40px;padding:10px}
-@media(pointer:coarse){.cli-mode:not(.desktop-multi) .queue-actions button{min-width:44px;min-height:44px;width:44px;height:44px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread svg{width:20px;height:20px}}
+@media(pointer:coarse){.cli-mode:not(.desktop-multi) .queue-actions button{min-width:44px;min-height:44px;width:44px;height:44px}.cli-mode .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode .chat-title-line .fork-thread svg{width:20px;height:20px}}
 @media(max-width:700px){
-  .cli-mode:not(.desktop-multi) .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread svg{width:20px;height:20px}
-  .cli-mode:not(.desktop-multi) .chat-head{height:auto;min-height:72px;padding-top:6px;padding-bottom:6px}
-  .cli-mode:not(.desktop-multi) #runningSummary{min-width:44px;min-height:44px;justify-content:center}.cli-mode:not(.desktop-multi) #runningLabel{display:none}
+  .cli-mode .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode .chat-title-line .fork-thread svg{width:20px;height:20px}
+  .cli-mode .chat-head{height:auto;min-height:72px;padding-top:6px;padding-bottom:6px}
+  .cli-mode .chat-title-line{flex-wrap:wrap;gap:4px}.cli-mode .chat-title-line .chat-title{flex:1 0 100%;width:100%}
+  .cli-mode #runningSummary{width:44px;min-width:44px;max-width:44px;min-height:44px;padding:8px;justify-content:center}.cli-mode #runningLabel{display:none}
   #draftActionsDialog{position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;border-radius:24px 24px 0 0;padding:20px 20px max(20px,env(safe-area-inset-bottom))}
 }
 /* Forward button beside copy button & homepage inbox alert / dialogs. */
@@ -1227,8 +1238,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   <aside class="sidebar">
     <div class="side-top">
       <div class="brand-row"><div class="brand">Work <span>Anywhere</span></div><div class="brand-actions"><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button></div></div>
-      
-      
+
+
     </div>
     <div aria-live="assertive"><button id="sendFailure" class="compose-error send-failure hidden" type="button"></button><div id="archiveFailure" class="compose-error send-failure hidden"></div></div>
     <div id="machineRow" class="machine-row"><div id="machineSwitch" class="provider-switch machine-switch" role="group" aria-label="设备"></div><button id="teamShareQuick" class="machine-share-btn" type="button" aria-haspopup="dialog" aria-controls="teamShareDialog" title="团队共享（Team）" aria-label="团队共享（Team）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51 15.42 17.49M15.41 6.51 8.59 10.49"/></svg></button></div>
@@ -1258,8 +1269,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       </div>
     </div>
     <div class="sidebar-bottom"><a class="phone-discussion-entry" href="/meetings"><span>和好友电话讨论</span></a><div class="status" id="connection">正在连接电脑…</div>
-      
-      
+
+
     </div>
   </aside>
   <main class="chat">
@@ -1272,14 +1283,14 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
     <button id="jumpBottom" class="jump-bottom hidden" type="button" aria-label="回到底部查看最新消息">↓ 回到最新</button>
     <div id="composerWrap" class="composer-wrap hidden">
-      
+
       <div id="modelStatus" class="model-status hidden" role="status"></div>
       <div id="handoffNote" class="handoff-note hidden" role="note"><span id="handoffText"></span><button id="openContinuation" class="hidden" type="button">打开接续的会话</button><button id="importFullContinuation" class="hidden" type="button">完整导入原会话并发送</button></div>
       <div id="terminalNote" class="handoff-note hidden" role="note">这条会话正在电脑上的终端或编辑器里运行，等它结束后才能从网页续聊。输入框里的内容会保留。</div><div id="localNote" class="handoff-note hidden" role="note">这条会话在电脑上的终端或 VS Code 里也开着。在网页上继续聊没问题；回到电脑后请重新打开它，才能看到网页上的对话。</div>
       <div id="composeError" class="compose-error hidden" role="alert"></div><div id="queuedInstructions" class="queued-instructions hidden" aria-label="排队中的指令" aria-live="polite"></div>
       <div id="slashMenu" class="slash-menu hidden" role="listbox" aria-label="会话快捷指令"></div>
       <div id="attachedMentions" class="attached-mentions hidden" aria-label="已引用的插件"></div>
-      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
+      <div id="imageAttachments" class="image-attachments hidden" aria-label="待发送附件"></div><div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
       <select id="modelSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="" disabled>读取模型…</option></select>
       <div class="hint" id="jobStatus">可以用手机输入法的语音输入；发送前会显示确认。</div>
     </div>
@@ -1294,7 +1305,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div class="machine-name-edit"><input id="machineNameInput" maxlength="32" placeholder="例如：训练服务器" autocomplete="off"><button id="machineNameSave" class="primary" type="submit">保存</button></div>
     <div class="machine-name-note"><span id="machineNameStatus" role="status">名称会同步到你的其他设备。</span><button id="machineNameReset" type="button" class="secondary hidden">恢复默认名称</button></div>
   </form>
-</section><section id="pushSettings" class="relay-settings cli-only" aria-labelledby="pushTitle"><h3 id="pushTitle">手机通知</h3><p class="relay-hint">AI 等你批准、任务跑完时，这台设备会收到通知，点一下就打开那条会话。</p><div class="push-row"><span id="pushStatus" class="push-status" role="status">未开启</span><button id="pushToggle" class="primary" type="button">开启通知</button></div></section><section id="relaySettings" class="relay-settings cli-only" aria-labelledby="relayTitle"><h3 id="relayTitle">内网设备</h3><p class="relay-hint">只有某台电脑能访问的机器（比如实验室内网的服务器）可以经它中转。要求：那台电脑能免密 SSH 登录它，它上面已装好 Work Anywhere 桥接。地址写成 用户名@IP。</p><ul id="relayList" class="relay-list"></ul><form id="relayForm" class="relay-form"><input id="relayLabel" maxlength="20" placeholder="名称，如 130" aria-label="名称" required><input id="relayAddress" placeholder="SSH 地址，如 jianguo@10.96.184.130" aria-label="SSH 地址" autocomplete="off" autocapitalize="off" spellcheck="false" required><select id="relayVia" aria-label="中转电脑"></select><button id="relayAdd" class="primary" type="submit">添加</button></form><p id="relayStatus" class="settings-note" role="status"></p></section><button id="signOut" class="secondary" type="button" hidden>退出登录</button><p id="settingsAuthStatus" class="settings-note" role="alert"></p></div></dialog>
+</section><p id="preferenceSyncStatus" class="settings-note" role="status">正在读取账号设置…</p><section id="pushSettings" class="relay-settings cli-only" aria-labelledby="pushTitle"><h3 id="pushTitle">手机通知</h3><p class="relay-hint">AI 等你批准、任务跑完时，这台设备会收到通知，点一下就打开那条会话。</p><div class="push-row"><span id="pushStatus" class="push-status" role="status">未开启</span><button id="pushToggle" class="primary" type="button">开启通知</button></div></section><section id="relaySettings" class="relay-settings cli-only" aria-labelledby="relayTitle"><h3 id="relayTitle">内网设备</h3><p class="relay-hint">只有某台电脑能访问的机器（比如实验室内网的服务器）可以经它中转。要求：那台电脑能免密 SSH 登录它，它上面已装好 Work Anywhere 桥接。地址写成 用户名@IP。</p><ul id="relayList" class="relay-list"></ul><form id="relayForm" class="relay-form"><input id="relayLabel" maxlength="20" placeholder="名称，如 130" aria-label="名称" required><input id="relayAddress" placeholder="SSH 地址，如 jianguo@10.96.184.130" aria-label="SSH 地址" autocomplete="off" autocapitalize="off" spellcheck="false" required><select id="relayVia" aria-label="中转电脑"></select><button id="relayAdd" class="primary" type="submit">添加</button></form><p id="relayStatus" class="settings-note" role="status"></p></section><button id="signOut" class="secondary" type="button" hidden>退出登录</button><p id="settingsAuthStatus" class="settings-note" role="alert"></p></div></dialog>
 <dialog id="teamShareDialog" tabindex="-1" aria-labelledby="teamShareTitle">
   <div class="settings-head"><h2 id="teamShareTitle">团队共享（Team）</h2><button id="teamShareClose" type="button" aria-label="关闭团队共享"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
   <p class="relay-hint">把你电脑的 AI 通道授权给所有用户或指定队友使用。对方的会话只出现在对方列表，你这边彻底不显示。</p>
@@ -1319,8 +1330,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div class="team-incoming-title">已获授权的团队通道</div>
     <ul id="teamIncomingList" class="relay-list"></ul>
   </div>
-</dialog>
-<dialog id="accountsDialog" tabindex="-1" aria-labelledby="accountsTitle">
+</dialog><dialog id="accountsDialog" tabindex="-1" aria-labelledby="accountsTitle">
   <div class="settings-head"><h2 id="accountsTitle">账号与订阅 <span class="account-experiment">实验</span></h2><button id="accountsClose" class="secondary" type="button" aria-label="关闭账号与订阅">关闭</button></div>
   <p class="account-note">查看这台机器上各编程工具的默认登录账号和订阅。</p>
   <div class="account-device"><label for="accountMachine">机器</label><select id="accountMachine"></select><button id="accountsRefresh" class="secondary" type="button">刷新</button></div>
@@ -1394,8 +1404,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function localTextPath(url){
     if(!url||url.startsWith('#')||/^(https?:|mailto:|javascript:|data:|codex:)/i.test(url))return null;
-    let path;try{path=decodeURIComponent(url)}catch{return null}
-    if(/^file:/i.test(path)){try{const u=new URL(path);if(u.hostname&&u.hostname!=='localhost')return null;path=decodeURIComponent(u.pathname).replace(/^\/([a-z]:)/i,'$1')}catch{return null}}
+    let path;
+    try{if(/^file:/i.test(url)){const u=new URL(url);if(u.hostname&&u.hostname!=='localhost')return null;path=decodeURIComponent(u.pathname).replace(/^\/([a-z]:)/i,'$1')}else path=decodeURIComponent(url)}catch{return null}
     if(/^[a-z][a-z0-9+.-]*:/i.test(path)&&! /^[a-z]:[\\/]/i.test(path))return null;
     return path.replace(/#L\d+(?:C\d+)?$/,'');
   }
@@ -1407,8 +1417,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const version=++filePreviewVersion,path=link.dataset.previewPath;
     title.textContent=path.split(/[\\/]/).pop();body.textContent='正在读取文件…';if(!dialog.open)dialog.showModal();
     if(!selectedThread){body.textContent='请先打开对应会话';return}
-    try{const data=await api('/api/codex/threads/'+selectedThread.id+'/file?path='+encodeURIComponent(path));
+    const source={thread:selectedThread.id,machine:currentMachine};
+    try{const data=await api('/api/codex/threads/'+source.thread+'/file?path='+encodeURIComponent(path),{machine:source.machine});
       if(version!==filePreviewVersion||!dialog.open)return;
+      if(selectedThread?.id!==source.thread||currentMachine!==source.machine){body.textContent='已切换会话或机器，请关闭后重新打开链接';return}
       title.textContent=data.name;
       // File previews disable links and images so relative paths and remote resources cannot escape this context.
       if(data.markdown&&window.markdownit){const parser=window.markdownit({html:false,breaks:true});parser.renderer.rules.image=()=>'';parser.renderer.rules.link_open=()=>'<span>';parser.renderer.rules.link_close=()=>'</span>';body.innerHTML=parser.render(data.text)}
@@ -1726,7 +1738,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function newField(){return $(cliBridge()?'newTitle':'newTask')}
   const providerNames={codex:'Codex',gemini:'Gemini',claude:'Claude Code'};
   const providerIcons={codex:'<path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/>',gemini:'<path d="M12 2c1.2 6 4 8.8 10 10-6 1.2-8.8 4-10 10-1.2-6-4-8.8-10-10 6-1.2 8.8-4 10-10Z"/>',claude:'<path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M8 3l8 18M3 8l18 8M3 16l18-8M8 21 16 3"/>'};
-  let workspaceFingerprint='',workspaceTools=[],workspaceConfigured=false;
+  let workspaceFingerprint='',workspaceTools=[],workspaceConfigured=false,imagePasteSupported=false,fileAttachmentsSupported=false;
   function setWorkspaceMode(provider){workspaceProvider=provider;document.documentElement.classList.toggle('cli-mode',cliMode());refreshHint()}
   function mergedProviderInfo(primaryData,only=false){
     const ids=only?[]:activeMachineIds();
@@ -1751,6 +1763,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function configureWorkspace(data){
     workspaceConfigured=true;
     const single=cliData(data),primary=single?data:machinePayloads.get(currentMachine)?.data||data||{};
+    imagePasteSupported=primary.image_paste===true;fileAttachmentsSupported=primary.file_attachments===true;
     const available=mergedProviderInfo(primary,single);
     workspaceTools=available.filter(p=>p.ready).map(p=>p.id);
     const anyMulti=single||activeMachineIds().some(id=>machinePayloads.get(id)?.data?.provider==='multi')||primary.provider==='multi'||workspaceTools.length>1;
@@ -2587,9 +2600,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // 运行中发送 (Settings, CLI workspaces): 排队 (the default) keeps a message sent while a turn runs until the turn ends;
   // 直接插入 puts it into that turn, as the official CLIs do. agy runs every message as a turn of its own, so Gemini always queues.
   const runningSendKey='workanywhere-running-send',sendModeKey='workanywhere-send-mode',fastDeliveryKey='workanywhere-fast-delivery';
-  function runningSend(){try{return localStorage.getItem(runningSendKey)==='steer'?'steer':'queued'}catch{return 'queued'}}
-  function sendMode(){try{const v=localStorage.getItem(sendModeKey);return v==='fast'||v==='confirm'?v:(cliBridge()?'fast':'confirm')}catch{return cliBridge()?'fast':'confirm'}}
-  function fastDelivery(){try{return localStorage.getItem(fastDeliveryKey)==='immediate'?'immediate':'queue'}catch{return 'queue'}}
+  let accountPreferences=null,accountPreferencesUser='',preferenceBusy=false;const pendingPreferences={};
+  function runningSend(){if(accountPreferences)return accountPreferences.runningSend;try{return localStorage.getItem(runningSendKey)==='steer'?'steer':'queued'}catch{return 'queued'}}
+  function sendMode(){if(accountPreferences)return accountPreferences.sendMode;try{const v=localStorage.getItem(sendModeKey);return v==='fast'||v==='confirm'?v:(cliBridge()?'fast':'confirm')}catch{return cliBridge()?'fast':'confirm'}}
+  function fastDelivery(){if(accountPreferences)return accountPreferences.fastDelivery;try{return localStorage.getItem(fastDeliveryKey)==='immediate'?'immediate':'queue'}catch{return 'queue'}}
   function fastMode(){return cliMode()&&sendMode()==='fast'}
   function steersInto(thread){return runningSend()==='steer'&&thread?.provider!=='gemini'}
   // A web task runs or waits in the open CLI session, so what is typed goes into it or queues behind it.
@@ -2622,8 +2636,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     // Windows Codex Desktop does not expose a remote interrupt API over its tool pipe, so only stop-capable sessions offer 停止.
     const desktopUi=document.documentElement.classList.contains('desktop-multi');
     const desktopCodex=desktopUi&&(selectedThread?.provider||'codex')==='codex'&&selectedThread?.can_stop!==true;
-    const busy=composerBusy(),canStop=busy&&!desktopCodex,stop=canStop&&!$('reply').value.trim();
-    $('send').disabled=terminal||desktopBusy||directBusy||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
+    const busy=composerBusy(),canStop=busy&&!desktopCodex,stop=canStop&&!$('reply').value.trim()&&!composerAttachments().length;
+    $('send').disabled=terminal||desktopBusy||directBusy||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
     $('send').title=desktopBusy?desktopBusyReason:'';
     $('stop').classList.toggle('hidden',desktopUi||!canStop||stop);$('stop').disabled=stopBusy;
     $('send').textContent=handoff?(continuation?'继续会话':'在网页继续'):terminal?'终端运行中':stop?'■ 停止':busy&&!desktopUi&&!steersInto(selectedThread)?'排队发送':'发送';
@@ -2638,7 +2652,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function fitComposerRow(){
     const row=$('reply').nextElementSibling,label=$('modelButtonLabel');
     for(const controls of [row,document.querySelector('.quick-compose-actions')]){
-      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliBridge()&&width>0&&width<=480);
+      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliMode()&&width>0&&width<=480);
     }
     if(row.hasAttribute('data-compact')){delete row.dataset.fit;return}
     if($('draftActionsDialog').open)$('draftActionsDialog').close();
@@ -3483,7 +3497,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     composeError('');if(clearDraft){$('reply').value='';resizeReply()}
     const failed=clearDraft&&failedSends.get(selectedThread.id);
     if(failed){failedSends.delete(selectedThread.id);$('reply').value=failed.text;resizeReply();composeError(failed.error)}
-    refreshComposerMode();// the box was just cleared or refilled, and an empty box on a running session offers 停止
+    renderImageAttachments();refreshComposerMode();// the box was just cleared or refilled, and an empty box on a running session offers 停止
     if(listFailureThread===selectedThread.id)showListFailure(null,'');
     $('messages').replaceChildren();$('live').replaceChildren();
     dirtyStreamNodes.clear();stickToBottom=true;updateJumpButton();
@@ -3651,7 +3665,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!items.length){const empty=document.createElement('div');empty.className='activity-empty';empty.textContent='暂无近期会话';list.append(empty)}
   }
   function showActivityPopup(){renderActivityPopup();$('activityDialog').showModal();$('activityDialog').focus({preventScroll:true})}
-  
+
   let renameSource=null,renameBusy=false;
   $('renameThread').onclick=()=>{if(!selectedThread||renameBusy)return;renameSource={id:selectedThread.id,machine:currentMachine};$('renameInput').value=selectedThread.title||'';$('renameError').textContent='';$('renameDialog').showModal();$('renameDialog').focus({preventScroll:true})};
   $('renameCancel').onclick=()=>{$('renameDialog').close();renameSource=null};
@@ -3741,6 +3755,63 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(save)try{localStorage.setItem('workanywhere-business-mode',on?'1':'0')}catch{}
   }
 
+  const preferenceChoices={theme:themeSettings,sendMode:['fast','confirm'],runningSend:['queued','steer'],fastDelivery:['queue','immediate']};
+  function localPreferences(){return {theme:document.documentElement.dataset.themeSetting||'gemini-light',sendMode:sendMode(),runningSend:runningSend(),fastDelivery:fastDelivery()}}
+  function validPreferences(data){return typeof data?.user==='string'&&data.user.length>0&&Number.isInteger(data.revision)&&data.revision>=0&&Object.entries(preferenceChoices).every(([key,choices])=>choices.includes(data.settings?.[key]))}
+  function persistPendingPreferences(){
+    if(!accountPreferencesUser)return;
+    try{if(Object.keys(pendingPreferences).length)localStorage.setItem('workanywhere-preferences-pending',JSON.stringify({user:accountPreferencesUser,settings:pendingPreferences}));else localStorage.removeItem('workanywhere-preferences-pending')}catch{}
+  }
+  function restorePendingPreferences(user){
+    try{const saved=JSON.parse(localStorage.getItem('workanywhere-preferences-pending')||'null');if(saved?.user===user){for(const [name,value] of Object.entries(saved.settings||{}))if(preferenceChoices[name]?.includes(value)&&!(name in pendingPreferences))pendingPreferences[name]=value}else if(saved)localStorage.removeItem('workanywhere-preferences-pending')}catch{}
+  }
+  function renderAccountPreferences(settings){
+    const previousMode=sendMode();accountPreferences={...settings};applyTheme(settings.theme,false);
+    try{for(const [name,key] of Object.entries({theme:'workanywhere-theme',sendMode:sendModeKey,runningSend:runningSendKey,fastDelivery:fastDeliveryKey}))localStorage.setItem(key,settings[name]);localStorage.setItem('workanywhere-preferences-user',accountPreferencesUser)}catch{}
+    for(const name of Object.keys(preferenceChoices))for(const input of $('settingsDialog').querySelectorAll('input[name="'+name+'"]'))input.checked=input.value===settings[name];
+    $('fastDeliveryOptions').classList.toggle('hidden',settings.sendMode!=='fast');$('runningSendOptions').classList.toggle('hidden',settings.sendMode!=='fast');
+    if(previousMode!==settings.sendMode)cancelRewrite();refreshDraftTool();refreshComposerMode();refreshHint();
+  }
+  async function syncAccountPreferences(){
+    if(preferenceBusy||authRedirecting)return;preferenceBusy=true;let succeeded=false;
+    try{
+      let data=await api('/api/preferences',{machine:null});
+      if(!validPreferences(data))throw new Error('当前服务尚未支持账号设置');
+      let owner='';try{owner=localStorage.getItem('workanywhere-preferences-user')||''}catch{}
+      if((accountPreferencesUser&&accountPreferencesUser!==data.user)||(!accountPreferencesUser&&owner&&owner!==data.user))for(const key of Object.keys(pendingPreferences))delete pendingPreferences[key];
+      accountPreferencesUser=data.user;restorePendingPreferences(data.user);
+      // Only the first device initializes an account. The server atomically keeps the winner.
+      if(data.revision===0){
+        const settings=owner&&owner!==data.user?{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}:localPreferences();
+        data=await api('/api/preferences',{machine:null,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings,initialize:true})});
+        if(!validPreferences(data)||data.user!==accountPreferencesUser)throw new Error('账号设置响应不匹配');
+      }
+      const changes={...pendingPreferences};
+      if(Object.keys(changes).length){
+        data=await api('/api/preferences',{machine:null,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:changes})});
+        if(!validPreferences(data)||data.user!==accountPreferencesUser)throw new Error('账号设置响应不匹配');
+        for(const [key,value] of Object.entries(changes))if(pendingPreferences[key]===value)delete pendingPreferences[key];
+        persistPendingPreferences();
+      }
+      if(authRedirecting)return;
+      renderAccountPreferences({...data.settings,...pendingPreferences});succeeded=true;
+      $('preferenceSyncStatus').textContent=Object.keys(pendingPreferences).length?'设置已在本机生效，正在同步…':'已保存到当前账号，手机与电脑自动同步。';
+    }catch(error){if(!authRedirecting)$('preferenceSyncStatus').textContent='设置暂存在此设备，账号同步失败；恢复连接后会自动重试。'}
+    finally{preferenceBusy=false}
+    if(succeeded&&Object.keys(pendingPreferences).length)setTimeout(()=>void syncAccountPreferences(),1000);
+  }
+  function queuePreference(name,value){
+    if(!preferenceChoices[name]?.includes(value))return;
+    accountPreferences={...localPreferences(),[name]:value};pendingPreferences[name]=value;persistPendingPreferences();
+    $('preferenceSyncStatus').textContent='设置已在本机生效，正在同步…';void syncAccountPreferences();
+  }
+  $('settingsDialog').addEventListener('change',event=>{if(event.target.checked&&preferenceChoices[event.target.name])queuePreference(event.target.name,event.target.value)});
+  window.addEventListener('focus',()=>void syncAccountPreferences());
+  window.addEventListener('online',()=>void syncAccountPreferences());
+  window.addEventListener('pageshow',()=>void syncAccountPreferences());
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void syncAccountPreferences()});
+  setInterval(()=>{if(!document.hidden)void syncAccountPreferences()},10000);
+
   $('runningSummary').onclick=()=>showActivityPopup();
   let machineNamesBusy=false, machineNamesVersion=0;
   function nameStatus(text,error=false){
@@ -3801,7 +3872,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     try{
       await api('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       eventStream?.close();authRedirecting=true;
-      try{for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(/^(workanywhere-|working996-)/.test(key)&&key!=='workanywhere-theme'&&key!=='workanywhere-business-mode'&&key!==runningSendKey&&key!==sendModeKey&&key!==fastDeliveryKey)storage.removeItem(key)}catch{}
+      try{for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(/^(workanywhere-|working996-)/.test(key)&&(accountPreferencesUser||key!=='workanywhere-theme')&&key!=='workanywhere-business-mode'&&(accountPreferencesUser||key!==runningSendKey)&&(accountPreferencesUser||key!==sendModeKey)&&(accountPreferencesUser||key!==fastDeliveryKey))storage.removeItem(key)}catch{}
       await dropThreadDb();
       location.replace('/login');
     }catch(error){$('settingsAuthStatus').textContent='退出失败：'+error.message;button.disabled=false}
@@ -4210,13 +4281,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('rewrite').onclick=()=>void rewriteDraft('confirmText');
   $('undoRewrite').onclick=()=>undoRewrite('confirmText');
   $('rewriteDraft').onclick=()=>draftToolState==='undo'?undoRewrite('reply'):void rewriteDraft('reply');
-  $('clear').onclick=()=>{cancelRewrite();$('reply').value='';resizeReply();refreshComposerMode();$('reply').focus()};
+  $('clear').onclick=()=>{imageDrafts.delete(imageDraftKey());fileDrafts.delete(imageDraftKey());renderImageAttachments();cancelRewrite();$('reply').value='';resizeReply();refreshComposerMode();$('reply').focus()};
   function refreshDraftActions(){
     $('draftActionsCommands').hidden=!isClaudeCommandThread();
     const source=$('rewriteDraft'),button=$('draftActionsRewrite');
     button.hidden=source.classList.contains('hidden');button.disabled=source.disabled;
     button.textContent=source.getAttribute('aria-label')||'整理表达';
-    $('draftActionsClear').disabled=!$('reply').value;
+    $('draftActionsClear').disabled=!$('reply').value&&!composerAttachments().length;
   }
   $('draftActionsButton').onclick=()=>{closeModelMenu(false);refreshDraftActions();$('draftActionsDialog').showModal()};
   $('draftActionsClose').onclick=()=>$('draftActionsDialog').close();
@@ -4224,6 +4295,91 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('draftActionsDialog').addEventListener('click',event=>{if(event.target===$('draftActionsDialog')){const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()}});
   for(const [button,source] of [['draftActionsRewrite','rewriteDraft'],['draftActionsClear','clear']])$(button).onclick=()=>{$('draftActionsDialog').close();$(source).click()};
 
+  const imageDrafts=new Map(),fileDrafts=new Map();let imageSequence=0,screenshotBusy=false;
+  function imageDraftKey(){return currentMachine+':'+(selectedThread?.id||'')}
+  function composerImages(){return imageDrafts.get(imageDraftKey())||[]}
+  function composerFiles(){return fileDrafts.get(imageDraftKey())||[]}
+  function composerAttachments(){return [...composerImages(),...composerFiles()]}
+  function attachmentFallbackText(){return composerFiles().length?'请查看附件。':composerImages().length?'请查看附图。':''}
+  function renderImageAttachments(){
+    const key=imageDraftKey(),box=$('imageAttachments');box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
+    for(const entry of entries){const isFile=entry.kind==='file',item=document.createElement('div');item.className=isFile?'file-attachment':'image-attachment';
+      if(isFile){const info=document.createElement('div');info.className='file-info';const name=document.createElement('strong');name.textContent=entry.name;
+        const meta=document.createElement('small');meta.textContent=(entry.type||'普通文件')+' · '+(entry.size<1024?entry.size+' B':(entry.size/1024).toFixed(1)+' KiB')+' · '+(entry.error?'读取失败':entry.data?'已就绪':'读取中…');info.append(name,meta);item.append(info)}
+      else if(entry.data){const preview=document.createElement('img');preview.src=entry.data;preview.alt='待发送图片';item.append(preview)}else item.append(document.createTextNode(entry.error?'图片读取失败':entry.capture?'等待截图…':'读取图片…'));
+      if(entry.error){const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试读取';retry.onclick=()=>readDraftAttachment(entry,key,isFile?fileDrafts:imageDrafts);item.append(retry)}
+      const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',isFile?'移除文件':'删除图片');
+      remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
+  }
+  function readDraftAttachment(entry,key,drafts){
+    if(!entry.file||!(drafts.get(key)||[]).includes(entry))return;
+    entry.data=null;entry.error=false;const reader=new FileReader();entry.reader=reader;
+    const refresh=()=>{if(imageDraftKey()===key){renderImageAttachments();refreshComposerMode()}};
+    reader.onload=()=>{entry.data=reader.result;entry.reader=null;refresh()};
+    reader.onerror=reader.onabort=()=>{entry.error=true;entry.reader=null;if(imageDraftKey()===key&&(drafts.get(key)||[]).includes(entry))composeError('附件读取失败，可重试读取或移除');refresh()};
+    reader.readAsDataURL(entry.file);refresh();
+  }
+  function clearSentImages(request){
+    for(const [items,drafts] of [[request.images,imageDrafts],[request.files,fileDrafts]]){if(!items?.length)continue;const ids=new Set(items.map(item=>item.id));drafts.set(request.imageKey,(drafts.get(request.imageKey)||[]).filter(item=>!ids.has(item.id)))}
+    renderImageAttachments();
+  }
+  function closeAttachmentMenu(focus=false){$('attachmentMenu').classList.add('hidden');$('attachmentAdd').setAttribute('aria-expanded','false');if(focus)$('attachmentAdd').focus()}
+  $('attachmentAdd').onclick=()=>{
+    if(!$('attachmentMenu').classList.contains('hidden')){closeAttachmentMenu();return}
+    const supported=!!navigator.mediaDevices?.getDisplayMedia;$('attachmentScreenshot').disabled=!supported||screenshotBusy;
+    $('attachmentScreenshotHint').textContent=supported?'选择屏幕、窗口或标签页；仅截一张':'此浏览器不支持截图，可用系统截图后粘贴或上传照片';
+    closeModelMenu(false);const menu=$('attachmentMenu');menu.classList.remove('hidden');$('attachmentAdd').setAttribute('aria-expanded','true');
+    const anchor=$('imageAttachments').classList.contains('hidden')?$('reply').closest('.composer'):$('imageAttachments');const rect=anchor.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,rect.top-menu.offsetHeight-8)+'px';$('attachmentPhoto').focus();
+  };
+  document.addEventListener('click',event=>{if(!event.target.closest('.attachment-picker'))closeAttachmentMenu()});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!$('attachmentMenu').classList.contains('hidden')){event.preventDefault();closeAttachmentMenu(true)}});
+  window.addEventListener('resize',()=>closeAttachmentMenu());
+  let photoDraftKey=null,filePickerKey=null;
+  $('attachmentPhoto').onclick=()=>{photoDraftKey=imageDraftKey();closeAttachmentMenu();$('attachmentPhotoInput').value='';$('attachmentPhotoInput').click()};
+  $('attachmentPhotoInput').onchange=()=>{const key=photoDraftKey,files=[...$('attachmentPhotoInput').files];$('attachmentPhotoInput').value='';if(key!==null)addComposerImages(files,key)};
+  $('attachmentFile').onclick=()=>{filePickerKey=imageDraftKey();closeAttachmentMenu();$('attachmentFileInput').value='';$('attachmentFileInput').click()};
+  $('attachmentFileInput').onchange=()=>{const key=filePickerKey,files=[...$('attachmentFileInput').files];$('attachmentFileInput').value='';if(key!==null)addComposerFiles(files,key)};
+  function addComposerImages(files,key=imageDraftKey()){
+    if(!files.length)return;const images=imageDrafts.get(key)||[];
+    if(images.length+files.length>4){composeError('最多粘贴 4 张图片');return}
+    if(files.some(file=>!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))){composeError('支持 PNG、JPEG、GIF 和 WebP 图片');return}
+    if(images.reduce((sum,image)=>sum+image.size,0)+files.reduce((sum,file)=>sum+file.size,0)>1024*1024){composeError('图片总大小不能超过 1 MB');return}
+    composeError('');imageDrafts.set(key,images);
+    for(const file of files){const image={id:String(++imageSequence),size:file.size,data:null,file};images.push(image);readDraftAttachment(image,key,imageDrafts)}
+    renderImageAttachments();refreshComposerMode();
+  }
+  function addComposerFiles(files,key=imageDraftKey()){
+    if(!files.length)return;const items=fileDrafts.get(key)||[];
+    if(items.reduce((sum,item)=>sum+item.size,0)+files.reduce((sum,file)=>sum+file.size,0)>20*1024*1024){composeError('普通文件总大小不能超过 20 MiB');return}
+    composeError('');fileDrafts.set(key,items);
+    for(const file of files){const item={id:String(++imageSequence),kind:'file',name:file.name,type:file.type,size:file.size,data:null,file};items.push(item);readDraftAttachment(item,key,fileDrafts)}
+    renderImageAttachments();refreshComposerMode();
+  }
+  $('attachmentScreenshot').onclick=async()=>{
+    if(screenshotBusy||!navigator.mediaDevices?.getDisplayMedia)return;
+    const key=imageDraftKey(),items=imageDrafts.get(key)||[];
+    if(items.length>=4){closeAttachmentMenu();composeError('最多粘贴 4 张图片');return}
+    const pendingImage={id:String(++imageSequence),size:0,data:null,capture:true};items.push(pendingImage);imageDrafts.set(key,items);
+    screenshotBusy=true;closeAttachmentMenu();renderImageAttachments();refreshComposerMode();let stream=null,video=null,timer;
+    const removePending=()=>imageDrafts.set(key,(imageDrafts.get(key)||[]).filter(item=>item!==pendingImage));
+    try{
+      stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+      if(!(imageDrafts.get(key)||[]).includes(pendingImage))return;
+      video=document.createElement('video');video.muted=true;video.playsInline=true;
+      await new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(new Error('截图画面读取超时，请重试')),10000);video.onloadeddata=resolve;video.onerror=()=>reject(new Error('无法读取截图画面'));video.srcObject=stream;video.play().catch(reject)});clearTimeout(timer);
+      const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;if(!canvas.width||!canvas.height)throw new Error('截图画面不可用');
+      canvas.getContext('2d').drawImage(video,0,0);stream.getTracks().forEach(track=>track.stop());stream=null;video.pause();video.srcObject=null;
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('截图生成失败');
+      if(!(imageDrafts.get(key)||[]).includes(pendingImage))return;removePending();addComposerImages([new File([blob],'screenshot.png',{type:'image/png'})],key);
+    }catch(error){removePending();if(imageDraftKey()===key)composeError(error.name==='NotAllowedError'?'已取消截图或未获得权限，草稿保持不变':error.message||'截图失败，请重试')}
+    finally{clearTimeout(timer);stream?.getTracks().forEach(track=>track.stop());if(video){video.pause();video.srcObject=null}removePending();screenshotBusy=false;renderImageAttachments();refreshComposerMode()}
+  };
+  $('reply').addEventListener('paste',event=>{
+    const files=[...(event.clipboardData?.items||[])].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);
+    if(!files.length)return;event.preventDefault();
+    const plain=event.clipboardData.getData('text/plain');if(plain){const input=$('reply');input.setRangeText(plain,input.selectionStart,input.selectionEnd,'end');input.dispatchEvent(new Event('input'))}
+    addComposerImages(files);
+  });
   $('reply').addEventListener('input',()=>{cancelRewrite();resizeReply();composeError('');refreshComposerMode()});$('newTask').addEventListener('input',()=>newError(''));$('newTitle').addEventListener('input',()=>newError(''));$('newProject').addEventListener('change',()=>{if(cliMode())newRoot=findProjectByOption($('newProject').value)?.root||null});
   // On a computer plain Enter sends and Shift+Enter adds a line; phone keyboards keep Enter as a newline. So do touch tablets
   // (an iPad): a page cannot tell a keyboard case from the on-screen keyboard, and a stray Enter would send half an
@@ -4240,7 +4396,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('jobStatus').textContent=enterSends()?(direct?'Enter 发送，Shift+Enter 换行。':'Enter 发送，Shift+Enter 换行；发送前会显示确认。'):cliBridge()?(direct?'Ctrl/⌘+Enter 发送，Enter 换行。':'Ctrl/⌘+Enter 发送，Enter 换行；发送前会显示确认。'):(direct?'可以用手机输入法的语音输入。':'可以用手机输入法的语音输入；发送前会显示确认。');
   }
   refreshHint();
-  $('reply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('reply').value.trim())$('send').click()}});
+  $('reply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('reply').value.trim()||composerAttachments().length)$('send').click()}});
   $('newTask').addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'){event.preventDefault();$('newReview').click()}});
   $('newTitle').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();$('newReview').click()}});
   $('confirmText').addEventListener('keydown',event=>{if(isSendKey(event)&&!$('confirmSend').disabled){event.preventDefault();$('confirmSend').click()}});
@@ -4278,13 +4434,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   };
   $('importFullContinuation').onclick=()=>{
     if(!cliBridge()||!selectedThread?.native_import_available||selectedThread.external_active)return;
-    if(!$('reply').value.trim()){composeError('请先在输入框写下要继续做的事。');$('reply').focus();return}
+    if(!$('reply').value.trim()&&!composerAttachments().length){composeError('请先在输入框写下要继续做的事。');$('reply').focus();return}
     cancelRewrite();pending={kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,
-      continueFrom:selectedThread.id,nativeImport:true,text:$('reply').value.trim(),model:$('modelSelect').value};
+      continueFrom:selectedThread.id,nativeImport:true,text:$('reply').value.trim()||attachmentFallbackText(),images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value};
     void submitDirect($('importFullContinuation'),composeError,'immediate');
   };
   $('openContinuation').onclick=()=>{const found=selectedThread&&latestContinuation(selectedThread.id);if(found)void openThread(found.project,found.thread)};
-  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(handleSlashSubmit())return;if(!selectedThread||!$('reply').value.trim()){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value.trim(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value.trim(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':composerBusy()&&steersInto(selectedThread)?'steer':'queue'):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
+  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value.trim()||attachmentFallbackText(),images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value.trim()||attachmentFallbackText(),images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':composerBusy()&&steersInto(selectedThread)?'steer':'queue'):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
   function showConfirmation(){cancelRewrite();rewriteError('');$('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;$('confirmText').value=pending.text;$('confirmText').setCustomValidity('');$('deliveryModes').classList.toggle('hidden',pending.kind==='new');if(pending.kind==='reply'&&workspaceProvider==='multi')document.querySelector('input[name=deliveryMode][value="'+(isRunning(selectedThread)?'queue':'immediate')+'"]').checked=true;$('confirmDialog').showModal()}
   $('confirmText').oninput=()=>{cancelRewrite();rewriteError('');
     $('confirmText').setCustomValidity('');
@@ -4296,9 +4452,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('confirmSend').onclick=async()=>{if(!pending||$('confirmSend').disabled)return;cancelRewrite();rewriteError('');const editor=$('confirmText');pending.text=editor.value.trim();if(!pending.text){editor.setCustomValidity('请输入任务内容');editor.reportValidity();editor.focus();return}const button=$('confirmSend'),origLabel=button.textContent;button.disabled=true;button.textContent='发送中…';editor.disabled=true;$('confirmBack').disabled=true;$('rewrite').disabled=true;try{const data=await submitTurn(pending,pending.kind==='new'?'immediate':document.querySelector('input[name=deliveryMode]:checked').value);$('confirmDialog').close();$('newDialog').close();await afterSubmit(data)}catch(error){rewriteError('发送失败：'+error.message)}finally{button.disabled=false;button.textContent=origLabel;editor.disabled=false;$('confirmBack').disabled=false;$('rewrite').disabled=false;refreshComposerMode()}}
   function submitPath(request=pending){return request.kind==='new'?'/api/codex/projects/'+request.projectId+'/threads':'/api/codex/threads/'+request.threadId+'/turns'}
   function submitBody(mode,request=pending){
+    if(request.files?.some(file=>!file.data))throw new Error('文件仍在读取，请稍候再发送');if(request.files?.length&&!fileAttachmentsSupported)throw new Error('当前电脑的桥接尚不支持文件附件，请先更新桥接后重试');if(request.images?.some(image=>!image.data))throw new Error('图片仍在读取，请稍候再发送');if(request.images?.length&&!imagePasteSupported)throw new Error('当前电脑的桥接尚不支持图片，请先更新桥接后重试');
     const target=request.kind==='new'?{provider:projects.find(p=>p.id===request.projectId)?.provider}:findThread(request.threadId)?.thread||(selectedThread?.id===request.threadId?selectedThread:{id:request.threadId});
     const permission=cliBridge()?currentPermission(target):'full',assumed=target?.permission||'full';
     return JSON.stringify({text:request.text,confirmed:true,mode,
+      ...(request.images?.length?{images:request.images.map(({data})=>({data}))}:{}),
+      ...(request.files?.length?{files:request.files.map(({name,type,data})=>({name,type,data}))}:{}),
       ...(permission!==assumed?{permission}:{}),
       ...(request.speedChoice??speedPayload(target?.provider,request.model||target?.model)),
       ...(request.model?{model:request.model}:{}),
@@ -4321,6 +4480,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!cliBridge()||inQueue)trackJob(jobId,{threadId:jobThreadId,status:data.status,text:request.text,priorUserIds:request.priorUserIds,queuedAt:Date.now()});
     sessionStorage.setItem('working996-job',jobId);sessionStorage.setItem('working996-job-new',String(jobIsNew));
     sessionStorage.setItem('working996-job-thread',jobThreadId||'');sessionStorage.setItem('working996-job-project',jobProjectId||'');
+    clearSentImages(request);
     if(request.continueFrom||!jobIsNew){$('reply').value='';resizeReply();clearAttachedMentions()}
     if(jobIsNew){
       selectedThread=null;sessionStorage.removeItem(machineKey('working996-thread'));
@@ -4346,7 +4506,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(directBusy||!request)return;directBusy=true;showError('');button.disabled=true;
     const source=request.threadId||request.continueFrom||null,movedAway=()=>!!source&&selectedThread?.id!==source;
     const seen=new Set((threadCache.get(source)?.messages||[]).map(item=>item.id));
-    try{const data=await submitTurn(request,mode);if(movedAway())followInBackground(data,request);else if(data.status==='steered')afterSteer(data,request,seen);else{onAccepted();await afterSubmit(data,request)}}
+    try{const data=await submitTurn(request,mode);if(movedAway()){clearSentImages(request);followInBackground(data,request)}else if(data.status==='steered')afterSteer(data,request,seen);else{onAccepted();await afterSubmit(data,request)}}
     catch(error){
       const reason='发送失败：'+error.message;
       if(!movedAway())showError(reason);
@@ -4372,6 +4532,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // brought it in already: seen holds the session's messages from before the send.
   function afterSteer(data,request,seen=new Set()){
     const threadId=data.thread_id||request.threadId;
+    clearSentImages(request);
     $('reply').value='';resizeReply();clearAttachedMentions();stickToBottom=true;
     const arrived=(threadCache.get(threadId)?.messages||[]).some(item=>item.role==='user'&&!item.pending&&!seen.has(item.id)&&item.text===request.text);
     if(!arrived)rememberSent(threadId,request.text,'steer:'+data.message_id);

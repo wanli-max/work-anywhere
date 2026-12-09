@@ -45,7 +45,7 @@ class ModelTests(unittest.TestCase):
 
     def test_catalog_filters_hidden_and_caches(self):
         with patch.object(bridge,'MODEL_CACHE',None),patch.object(bridge,'rpc',return_value={'data':[{'model':'a','displayName':'A'},{'model':'hidden','hidden':True}],'nextCursor':None}) as rpc:
-            self.assertEqual(bridge.model_catalog(),{'models':[{'id':'a','name':'A'}]})
+            self.assertEqual(bridge.model_catalog(),{'models':[{'id':'a','name':'A','provider':'codex'}]})
             bridge.model_catalog();self.assertEqual(rpc.call_count,1)
 
     def test_model_only_change_notifies_mobile(self):

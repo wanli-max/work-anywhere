@@ -23,3 +23,6 @@ voiceide-judge.json
 # Server-only draft rewrite configuration
 voiceide-rewrite.json
 voiceide-rewrite.key
+
+# Local-only plans and notes
+/ignore_docs/

@@ -21,10 +21,11 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
 from gemini_provider import GeminiProvider, is_ready as gemini_ready
-from text_preview import read_preview
 
 HOME = Path.home()
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", HOME / ".codex"))
@@ -109,19 +110,39 @@ def job_revisions():
 MONITOR = ChangeMonitor(CODEX_HOME, watched_thread_ids, job_revisions)
 
 
+def _claim_queued_job_locked(job_id, action):
+    job = JOBS.get(job_id)
+    if not job or job['status'] != 'waiting':
+        return False
+    path = QUEUE_DIR / (job_id + '.json')
+    if action == 'cancel':
+        path.unlink(missing_ok=True)
+        job.update(status='cancelled', finished_at=time.time())
+    else:
+        path.replace(QUEUE_DIR / (job_id + '.sending.json'))
+        job['status'] = 'queued'
+    return True
+
+
 def claim_queued_job(job_id, action):
     with JOBS_LOCK:
+        return _claim_queued_job_locked(job_id, action)
+
+
+def cancel_waiting_job(job_id):
+    with JOBS_LOCK:
         job = JOBS.get(job_id)
-        if not job or job['status'] != 'waiting':
-            return False
-        path = QUEUE_DIR / (job_id + '.json')
-        if action == 'cancel':
-            path.unlink(missing_ok=True)
-            job.update(status='cancelled', finished_at=time.time())
-        else:
-            path.replace(QUEUE_DIR / (job_id + '.sending.json'))
-            job['status'] = 'queued'
-        return True
+        if not job:
+            return 404, {'error': '排队指令不存在或跟踪记录已失效'}
+        if job['status'] not in ('waiting', 'cancelled'):
+            return 409, {'error': '指令已开始投递或执行，未取消'}
+        if job['status'] == 'waiting':
+            _claim_queued_job_locked(job_id, 'cancel')
+        return 200, {'job_id': job_id, 'thread_id': job['thread_id'], 'status': 'cancelled'}
+
+
+def claim_waiting_job(job_id):
+    return QUEUE_DIR / (job_id + '.sending.json') if claim_queued_job(job_id, 'run') else None
 
 
 def send_claimed_job(job_id):
@@ -156,7 +177,7 @@ def queue_worker(thread_id):
                     previous_signature, last_check = signature, time.monotonic()
                     result = subprocess.run([sys.executable, str(Path(__file__).with_name('desktop_send.py'))],
                         input=json.dumps({'action': 'statuses', 'thread_id': thread_id}).encode(),
-                        capture_output=True, timeout=7, creationflags=subprocess.CREATE_NO_WINDOW)
+                        capture_output=True, timeout=7, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                     state = next((t['status'] for t in json.loads(result.stdout).get('threads', []) if t['id'] == thread_id), None)
                     if state in (None, 'notLoaded') and signature:
                         state = recorded_runtime(signature[1], signature[2])
@@ -191,7 +212,7 @@ def rpc(method: str, params: dict) -> dict:
     process = subprocess.Popen([CODEX, "app-server", "--stdio"],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                               errors="replace", bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW)
+                               errors="replace", bufsize=1, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     output: queue.Queue[dict] = queue.Queue()
 
     def read() -> None:
@@ -308,7 +329,7 @@ def list_project_directories(rel_path: str) -> dict:
 
 
 def manage_project(action: str, value: str) -> tuple[int, dict]:
-    global PROJECTS_SNAP_AT
+    global PROJECTS_SNAPSHOT_AT
     home = Path.home().resolve()
     if action == "create":
         name = (value or "").strip()
@@ -340,7 +361,7 @@ def manage_project(action: str, value: str) -> tuple[int, dict]:
     if not any(p["root"].lower() == resolved.lower() for p in custom):
         custom.append({"id": pid, "name": target.name, "root": resolved})
         _save_custom_projects(custom)
-    PROJECTS_SNAP_AT = 0.0
+    PROJECTS_SNAPSHOT_AT = 0.0
     rows = [{"id": pid, "name": target.name, "root": resolved, "provider": "codex", "threads": []}]
     if gemini_ready():
         gpid = str(uuid.uuid5(uuid.NAMESPACE_URL, "gemini-project:" + resolved.lower()))
@@ -394,7 +415,7 @@ def match_project(cwd: str, projects: list[dict]) -> dict | None:
     try:
         common = subprocess.run([GIT, "-C", str(path), "rev-parse", "--git-common-dir"],
                                 capture_output=True, text=True, timeout=3, check=True,
-                                creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout.strip()
         possible.append((path / common).resolve().parent)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         pass
@@ -417,6 +438,13 @@ def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
     with closing(sqlite3.connect(f"file:{CODEX_HOME / 'thread_history_1.sqlite'}?mode=ro", uri=True, timeout=2)) as db:
         for project in projects:
             for entry in project['threads']:
+                try:
+                    message = db.execute("SELECT MAX(created_at_ms) FROM thread_items WHERE thread_id=? AND item_type IN ('userMessage','agentMessage')", (entry['id'],)).fetchone()
+                except sqlite3.OperationalError:
+                    message = None  # Older history schemas may have turn records only.
+                if message and message[0] is not None:
+                    entry['last_message_at'] = message[0] / 1000
+                    private_threads[entry['id']]['last_message_at'] = entry['last_message_at']
                 # The owning desktop's loaded state is authoritative.
                 if entry.get('status', {}).get('type') not in (None, 'notLoaded'):
                     continue
@@ -460,10 +488,10 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             if not project:
                 continue
             title = thread.get("name") or thread.get("preview") or "未命名任务"
-            if "## My request:" in title:
+            if not thread.get("name") and "## My request:" in title:
                 title = title.split("## My request:")[-1].strip()
             entry = {
-                "id": thread["id"], "title": title.strip()[:140],
+                "id": thread["id"], "title": title.strip() if thread.get("name") else title.strip()[:140],
                 "updated_at": thread.get("updatedAt"), "status": thread.get("status"),
                 "can_accept_input": thread.get("canAcceptDirectInput", True),
                 "model": thread.get("model"), "provider": "codex",
@@ -477,10 +505,13 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             break
     # Newly created desktop chats can be absent from thread/list until indexed.
     # Supplement only explicit user-facing, unarchived local records in known roots.
-    with closing(sqlite3.connect(f"file:{CODEX_HOME / 'state_5.sqlite'}?mode=ro", uri=True, timeout=5)) as db:
-        rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
-                          "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
-                          "ORDER BY updated_at DESC").fetchall()
+    try:
+        with closing(sqlite3.connect(f"file:{CODEX_HOME / 'state_5.sqlite'}?mode=ro", uri=True, timeout=5)) as db:
+            rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
+                              "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
+                              "ORDER BY updated_at DESC").fetchall()
+    except sqlite3.OperationalError:
+        rows = []  # Older profiles can rely on thread/list before the local index exists.
     for tid, name, title, cwd, updated, model in rows:
         if tid in private_threads:
             continue
@@ -503,7 +534,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             result = subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("desktop_send.py"))],
                 input=json.dumps({"action": "statuses", "thread_id": next(iter(private_threads))}).encode(),
-                capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+                capture_output=True, timeout=5, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             states = {t["id"]: t for t in json.loads(result.stdout).get("threads", [])}
             for project in public:
                 for entry in project["threads"]:
@@ -538,6 +569,9 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     gemini_on = gemini_ready()
     if gemini_on:
         public.extend(GEMINI.projects(projects))
+    for project in public:
+        for thread in project.get("threads", []):
+            thread["can_cancel_queued"] = True
     return {
         "provider": "multi" if gemini_on else "codex",
         "desktop_ui": True,
@@ -549,7 +583,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             {"id": "claude", "name": "Claude Code", "ready": False},
         ],
         "projects": public,
-        "online": True,
+        "online": True, "image_paste": True, "file_attachments": True,
     }
 
 
@@ -643,14 +677,14 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
         GOAL_RUNNERS[thread_id] = runner
 
     def _run():
-        global PROJECTS_SNAP_AT
+        global PROJECTS_SNAPSHOT_AT
         proc = None
         try:
             proc = subprocess.Popen(
                 [CODEX, "app-server", "--stdio"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             runner["proc"] = proc
             out_q: queue.Queue[str | None] = queue.Queue()
@@ -739,11 +773,11 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                 params = ev.get("params") or {}
                 if method == "thread/goal/updated":
                     g = codex_native.normalize_goal(params.get("goal"))
-                    PROJECTS_SNAP_AT = 0.0
+                    PROJECTS_SNAPSHOT_AT = 0.0
                     if g and g.get("status") != "active":
                         goal_active = False
                 elif method == "thread/goal/cleared":
-                    PROJECTS_SNAP_AT = 0.0
+                    PROJECTS_SNAPSHOT_AT = 0.0
                     goal_active = False
                 elif method == "turn/started":
                     t = params.get("turn") or {}
@@ -752,7 +786,7 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                     waiting_next_until = None
                 elif method == "turn/completed":
                     runner["turn_id"] = None
-                    PROJECTS_SNAP_AT = 0.0
+                    PROJECTS_SNAPSHOT_AT = 0.0
                     t_status = (params.get("turn") or {}).get("status")
                     if not goal_active or t_status in ("failed", "interrupted"):
                         break
@@ -767,7 +801,7 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
             with GOAL_RUNNERS_LOCK:
                 if GOAL_RUNNERS.get(thread_id) is runner:
                     GOAL_RUNNERS.pop(thread_id, None)
-            PROJECTS_SNAP_AT = 0.0
+            PROJECTS_SNAPSHOT_AT = 0.0
 
     threading.Thread(target=_run, daemon=True).start()
     return True
@@ -791,7 +825,7 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name('desktop_send.py'))],
             input=json.dumps(request).encode('utf-8'),
-            capture_output=True, timeout=25, creationflags=subprocess.CREATE_NO_WINDOW)
+            capture_output=True, timeout=25, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         response = json.loads(result.stdout.decode('utf-8'))
         if not response.get('delivered'):
             raise RuntimeError(response.get('error') or 'Codex 桌面未确认接收')
@@ -812,7 +846,7 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(expected, supplied)
 
     def send_json(self, code: int, data: dict) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(normalize_message_links(data), ensure_ascii=False).encode("utf-8")
         compressed = len(body) >= 512 and "gzip" in self.headers.get("Accept-Encoding", "").lower()
         if compressed:
             body = gzip.compress(body, compresslevel=4)
@@ -912,22 +946,24 @@ class Handler(BaseHTTPRequestHandler):
                     if not cwd or not Path(cwd).is_dir():
                         return self.send_json(403, {'error': '会话目录不可用'})
                     try:
-                        data = read_preview(parse_qs(url.query).get('path', [''])[0], cwd, [cwd])
+                        data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd)
                         return self.send_json(200, data)
-                    except (ValueError, OSError) as error:
-                        return self.send_json(400, {'error': str(error) if isinstance(error, ValueError) else '文件不存在或无法读取'})
+                    except PreviewError as error:
+                        return self.send_json(error.status, {'error': str(error)})
                 thread = visible_thread(file_match.group(1))
                 if not thread:
                     return self.send_json(404, {'error': '会话不存在'})
                 cwd = thread.get('cwd') or ''
+                if not cwd or not Path(cwd).is_dir():
+                    return self.send_json(409, {'error': '会话缺少有效的项目工作目录'})
                 project = match_project(cwd, project_roots())
                 if not project:
                     return self.send_json(403, {'error': '会话目录不可用'})
                 try:
-                    data = read_preview(parse_qs(url.query).get('path', [''])[0], cwd, [project['root'], cwd])
+                    data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd, project['root'])
                     return self.send_json(200, data)
-                except (ValueError, OSError) as error:
-                    return self.send_json(400, {'error': str(error) if isinstance(error, ValueError) else '文件不存在或无法读取'})
+                except PreviewError as error:
+                    return self.send_json(error.status, {'error': str(error)})
             if url.path == "/project-directories":
                 rel = parse_qs(url.query).get("path", [""])[0]
                 try:
@@ -945,7 +981,13 @@ class Handler(BaseHTTPRequestHandler):
                 if GEMINI.has_thread(match.group(1)):
                     return self.send_json(200, GEMINI.history(match.group(1), cursor, int(requested)))
                 if visible_thread(match.group(1)):
-                    return self.send_json(200, history(match.group(1), cursor, int(requested)))
+                    data = history(match.group(1), cursor, int(requested))
+                    with JOBS_LOCK:
+                        data['queued_instructions'] = [
+                            {'id': job['id'], 'preview': job['input_text']}
+                            for job in sorted(JOBS.values(), key=lambda job: job.get('started_at', 0))
+                            if job['thread_id'] == match[1] and job['status'] == 'waiting']
+                    return self.send_json(200, data)
             match = re.fullmatch(r"/jobs/([0-9a-f]{32})", url.path)
             if match:
                 after = parse_qs(url.query).get("after", ["0"])[0]
@@ -960,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(404, {"error": "Job not found"})
                     offset = min(int(after), len(job["events"]))
                     data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
-                    if job["status"] == "failed":
+                    if job["status"] in ("waiting", "failed"):
                         data["input_text"] = job.get("input_text", "")
                     data["events"] = job["events"][offset:offset + 100]
                     data["next"] = offset + len(data["events"])
@@ -970,9 +1012,45 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
-        global THREAD_CACHE_AT, PROJECTS_SNAP_AT
+        global THREAD_CACHE_AT, PROJECTS_SNAPSHOT_AT
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        rename_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/rename", self.path)
+        if rename_match:
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self.send_json(415, {"error": "JSON required"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 4096:
+                    raise ValueError()
+                payload = json.loads(self.rfile.read(length))
+                title = payload.get("title")
+                if (not isinstance(title, str) or not title.strip() or len(title) > 200
+                        or re.search(r"[\x00-\x1f\x7f]", title)):
+                    raise ValueError()
+                title = title.strip()
+            except (ValueError, TypeError, AttributeError):
+                return self.send_json(400, {"error": "请输入 1 至 200 字的单行会话名称"})
+            try:
+                thread_id = rename_match.group(1)
+                if GEMINI.has_thread(thread_id):
+                    return self.send_json(200, GEMINI.rename_thread(thread_id, title))
+                if not visible_thread(thread_id):
+                    return self.send_json(404, {"error": "Thread unavailable"})
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("desktop_send.py"))],
+                    input=json.dumps({"action": "rename", "thread_id": thread_id, "title": title}).encode("utf-8"),
+                    capture_output=True, timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                response = json.loads(result.stdout)
+                if result.returncode or response.get("renamed") is not True:
+                    raise RuntimeError(response.get("error") or "桌面未确认保存名称，请稍后重试")
+            except subprocess.TimeoutExpired:
+                return self.send_json(503, {"error": "保存名称超时，请刷新核对后重试"})
+            except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+                return self.send_json(503, {"error": str(exc)[:300] or "无法保存名称，请稍后重试"})
+            PROJECTS_SNAPSHOT_AT = 0.0
+            THREAD_CACHE_AT = 0.0
+            return self.send_json(200, {"ok": True, "title": title})
         goal_clear = re.fullmatch(r"/threads/([0-9a-f-]{36})/goal/clear", self.path)
         if goal_clear:
             tid = goal_clear.group(1)
@@ -983,7 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
             stop_goal_runner(tid)
             try:
                 res = codex_native.clear_goal(CODEX, tid)
-                PROJECTS_SNAP_AT = 0.0
+                PROJECTS_SNAPSHOT_AT = 0.0
                 return self.send_json(200, res)
             except codex_native.CodexRpcError as exc:
                 return self.send_json(502, {"error": str(exc)})
@@ -1027,7 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
                 stop_goal_runner(tid)
             try:
                 res = codex_native.set_goal(CODEX, tid, objective=objective, token_budget=token_budget, status=status)
-                PROJECTS_SNAP_AT = 0.0
+                PROJECTS_SNAPSHOT_AT = 0.0
             except (ValueError, codex_native.CodexRpcError) as exc:
                 return self.send_json(502, {"error": str(exc)})
             goal_obj = res.get("goal")
@@ -1067,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
             thread_id = delete_match.group(1)
             if GEMINI.has_thread(thread_id):
                 res = GEMINI.delete_thread(thread_id)
-                PROJECTS_SNAP_AT = 0.0
+                PROJECTS_SNAPSHOT_AT = 0.0
                 return self.send_json(200, res)
             if visible_thread(thread_id):
                 with JOBS_LOCK:
@@ -1079,7 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     return self.send_json(502, {"error": f"删除会话失败：{str(exc)[:200]}"})
                 THREAD_CACHE_AT = 0.0
-                PROJECTS_SNAP_AT = 0.0
+                PROJECTS_SNAPSHOT_AT = 0.0
                 return self.send_json(200, {"deleted": True, "thread_id": thread_id})
             return self.send_json(404, {"error": "会话不存在或已删除"})
         stop_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
@@ -1097,7 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
                         codex_native.set_goal(CODEX, thread_id, status="paused")
                     except Exception:
                         pass
-                    PROJECTS_SNAP_AT = 0.0
+                    PROJECTS_SNAPSHOT_AT = 0.0
                     return self.send_json(200, {"stopped": True})
                 cancelled = []
                 with JOBS_LOCK:
@@ -1137,7 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = subprocess.run([sys.executable, str(Path(__file__).with_name('desktop_send.py'))],
                     input=json.dumps({'action': action, 'thread_id': thread_id, 'title': title}).encode(),
-                    capture_output=True, timeout=22, creationflags=subprocess.CREATE_NO_WINDOW)
+                    capture_output=True, timeout=22, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 data = json.loads(result.stdout.decode('utf-8'))
                 if data.get('error') or not UUID.fullmatch(data.get('thread_id', '')):
                     return self.send_json(502, {'error': data.get('error') or '分叉结果未确认，请查看会话列表，勿重复点击'})
@@ -1152,11 +1230,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(415, {"error": "JSON required"})
             job_id, action = queue_action.groups()
             if GEMINI.has_job(job_id):
-                res = GEMINI.queue_action(job_id, action)
+                try:
+                    res = GEMINI.queue_action(job_id, action)
+                except OSError:
+                    return self.send_json(503, {"error": "无法更新队列，请重试"})
                 if not res:
                     return self.send_json(409, {"error": "这条指令已开始执行或已移出队列，请刷新状态"})
                 return self.send_json(200, res)
             try:
+                if action == 'cancel':
+                    return self.send_json(*cancel_waiting_job(job_id))
                 if not claim_queued_job(job_id, action):
                     return self.send_json(409, {"error": "这条指令已开始执行或已移出队列，请刷新状态"})
             except OSError:
@@ -1173,7 +1256,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(415, {"error": "JSON required"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length < 1 or length > 34000:
+            if length > MAX_REQUEST_BYTES:
+                return self.send_json(413, {"error": "请求过大（上限 32 MiB）"})
+            if length < 1:
                 raise ValueError("Invalid length")
             payload = json.loads(self.rfile.read(length))
             mentions = codex_native.validate_mentions(payload.get("mentions"))
@@ -1186,8 +1271,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid delivery mode')
             if payload.get("confirmed") is not True or not isinstance(prompt, str):
                 raise ValueError("Confirmation required")
-            if not prompt.strip() or len(prompt.encode("utf-8")) > 32000:
+            if (not prompt.strip() and not payload.get("images") and not payload.get("files")) or len(prompt.encode("utf-8")) > 32000:
                 raise ValueError("Invalid text")
+            def prepared_prompt():
+                return attachment_prompt(prompt, payload.get("images"), HOME / ".config" / "voice-ide" / "images", payload.get("files"))
             if quick_chat:
                 CHAT_ROOT.mkdir(parents=True, exist_ok=True)
                 chat_root = str(CHAT_ROOT.resolve())
@@ -1196,7 +1283,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not gemini_ready():
                         return self.send_json(503, {"error": "Gemini 未就绪，请检查本机 agy 登录状态"})
                     try:
-                        return self.send_json(202, GEMINI.submit(None, chat_root, prompt, model, "immediate"))
+                        return self.send_json(202, GEMINI.submit(None, chat_root, prepared_prompt(), model, "immediate"))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1207,7 +1294,7 @@ class Handler(BaseHTTPRequestHandler):
                 gproj = GEMINI.find_project(new_match.group(1), project_roots())
                 if gproj:
                     try:
-                        return self.send_json(202, GEMINI.submit(None, gproj["root"], prompt, model, mode))
+                        return self.send_json(202, GEMINI.submit(None, gproj["root"], prepared_prompt(), model, mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1220,7 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 if GEMINI.has_thread(continue_match.group(1)):
                     try:
-                        return self.send_json(202, GEMINI.submit(continue_match.group(1), "", prompt, model, mode))
+                        return self.send_json(202, GEMINI.submit(continue_match.group(1), "", prepared_prompt(), model, mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except KeyError:
@@ -1234,6 +1321,8 @@ class Handler(BaseHTTPRequestHandler):
                 thread_id = continue_match.group(1)
         except (ValueError, KeyError, TypeError):
             return self.send_json(400, {"error": "Invalid task"})
+        except OSError:
+            return self.send_json(503, {"error": "附件或工作目录无法保存，请稍后重试"})
         if model:
             try:
                 if model not in {m['id'] for m in model_catalog()['models']}:
@@ -1243,6 +1332,12 @@ class Handler(BaseHTTPRequestHandler):
         with JOBS_LOCK:
             if thread_id is None and any(job['thread_id'] is None and job["status"] in ("queued", "running") for job in JOBS.values()):
                 return self.send_json(409, {"error": "Another local Codex task is running"})
+            try:
+                prompt = prepared_prompt()
+            except ValueError as exc:
+                return self.send_json(400, {"error": str(exc)})
+            except OSError:
+                return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
             job_id = uuid.uuid4().hex
             JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
                             "status": 'waiting' if mode == 'queue' and thread_id else 'queued',
@@ -1277,7 +1372,7 @@ def keep_tunnel() -> None:
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       creationflags=subprocess.CREATE_NO_WINDOW)
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             process.wait()
         except OSError:
             pass

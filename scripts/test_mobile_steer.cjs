@@ -145,7 +145,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    // A phone's compact row (14397b3) puts the model on a line of its own: boxes overlap only if they share both axes.
    const overlaps=[];for(const [i,a] of items.entries())for(const b of items.slice(i+1))if(a.box.right>b.box.left+0.5&&b.box.right>a.box.left+0.5&&a.box.bottom>b.box.top+0.5&&b.box.bottom>a.box.top+0.5)overlaps.push(a.id+'/'+b.id);
    return {inside:items.every(({box})=>box.left>=r.left-0.5&&box.right<=r.right+0.5),overlaps,send:document.querySelector('#send').textContent,stop:!document.querySelector('#stop').classList.contains('hidden')}});
-  assert.deepEqual(row,{inside:true,overlaps:[],send:'发送',stop:true},width+'px');
+  assert.deepEqual(row,{inside:true,overlaps:[],send:'发送',stop:true},width+'px '+JSON.stringify(row));
  }
  await page.setViewportSize({width:1280,height:900});await page.fill('#reply','');
 

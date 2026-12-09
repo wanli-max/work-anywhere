@@ -68,6 +68,11 @@ def create(thread_id: str, cwd: str, prompt: str, model: str | None = None) -> d
     return {'delivered': True, 'thread_id': data['threadId']}
 
 
+def rename(thread_id: str, title: str) -> dict:
+    call_tool(thread_id, "set_thread_title", {"threadId": thread_id, "title": title})
+    return {"renamed": True, "title": title}
+
+
 def statuses(thread_id: str) -> dict:
     result = call_tool(thread_id, "list_threads", {"limit": 50})
     data = json.loads(next(item["text"] for item in result["contentItems"] if item.get("text")))
@@ -81,6 +86,7 @@ if __name__ == "__main__":
     try:
         request = json.loads(sys.stdin.buffer.read())
         result = (create(request["thread_id"], request["cwd"], request["text"], request.get("model")) if request.get("action") == "create"
+                  else rename(request["thread_id"], request["title"]) if request.get("action") == "rename"
                   else statuses(request["thread_id"]) if request.get("action") == "statuses"
                   else send(request["thread_id"], request["text"], request.get("model")))
     except Exception as error:

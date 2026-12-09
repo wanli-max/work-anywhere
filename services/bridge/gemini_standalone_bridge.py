@@ -22,6 +22,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import url2pathname
+from file_preview import PreviewError, preview_file, normalize_message_links
+from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
 
 HOME = Path.home()
 CFG_DIR = HOME / ".config" / "voice-ide"
@@ -630,7 +632,7 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(expected, self.headers.get("X-Voiceide-Bridge-Token", ""))
 
     def send_json(self, code: int, data: dict) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(normalize_message_links(data), ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -643,6 +645,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
+            if file_match:
+                with BRIDGE.lock:
+                    source = BRIDGE.state['threads'].get(file_match[1])
+                    item = dict(source) if source else None
+                if not item:
+                    return self.send_json(404, {"error": "会话不存在"})
+                try:
+                    return self.send_json(200, preview_file(parse_qs(url.query).get('path', [''])[0], item.get('cwd')))
+                except PreviewError as exc:
+                    return self.send_json(exc.status, {"error": str(exc)})
             if url.path == "/events":
                 thread_id = parse_qs(url.query).get("thread", [""])[0]
                 self.send_response(200)
@@ -674,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                 return
             if url.path == "/projects":
-                return self.send_json(200, BRIDGE.projects_snapshot())
+                return self.send_json(200, {**BRIDGE.projects_snapshot(), "image_paste": True, "file_attachments": True})
             if url.path == "/models":
                 return self.send_json(200, {"models": BRIDGE.models()})
             if url.path == "/usage":
@@ -752,8 +765,18 @@ class Handler(BaseHTTPRequestHandler):
         if not quick_chat and not new_m and not cont_m:
             return self.send_json(404, {"error": "Not found"})
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > MAX_REQUEST_BYTES:
+                return self.send_json(413, {"error": "请求过大（上限 32 MiB）"})
+            if length < 1:
+                raise ValueError("Invalid length")
+            payload = json.loads(self.rfile.read(length))
             prompt, model, mode = payload["text"], payload.get("model") or None, payload.get("mode", "immediate")
+            if payload.get("confirmed") is not True or not isinstance(prompt, str) or len(prompt.encode("utf-8")) > 32000:
+                raise ValueError("Invalid task")
+            if not prompt.strip() and not payload.get("images") and not payload.get("files"):
+                raise ValueError("任务内容为空")
+            prompt = attachment_prompt(prompt, payload.get("images"), CFG_DIR / "images", payload.get("files"))
             if quick_chat:
                 chat_root = HOME / ".workanywhere-chat"
                 chat_root.mkdir(parents=True, exist_ok=True)
@@ -764,7 +787,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(404, {"error": "Project unavailable"})
                 return self.send_json(202, BRIDGE.submit(None, proj["root"], prompt, model, mode))
             return self.send_json(202, BRIDGE.submit(cont_m.group(1), "", prompt, model, mode))
-        except ValueError as exc:
+        except OSError:
+            return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
+        except (ValueError, TypeError) as exc:
             return self.send_json(400, {"error": str(exc)})
         except RuntimeError as exc:
             return self.send_json(409, {"error": str(exc)})

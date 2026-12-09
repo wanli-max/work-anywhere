@@ -186,7 +186,7 @@ class Relays:
         body = None
         if method == 'POST':
             length = int(handler.headers.get('Content-Length', '0') or 0)
-            if not 0 <= length <= 40000:
+            if not 0 <= length <= 32 * 1024 * 1024:
                 return handler.send_json(413, {'error': '请求过大'})
             body = handler.rfile.read(length)
         headers = {'X-Voiceide-Bridge-Token': item['token']}

@@ -13,7 +13,7 @@ document.getElementById('signOut').onclick=async function(){
   try{
     const response=await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     if(!response.ok)throw new Error();
-    try{for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(/^(workanywhere-|working996-)/.test(key)&&key!=='workanywhere-theme')storage.removeItem(key)}catch{}
+    try{const accountSettings=!!localStorage.getItem('workanywhere-preferences-user');for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(/^(workanywhere-|working996-)/.test(key)&&(accountSettings||key!=='workanywhere-theme'))storage.removeItem(key)}catch{}
     location.replace('/login');
   }catch{document.getElementById('logoutError').textContent='退出失败，请检查网络后重试。';this.disabled=false}
 };</script>'''

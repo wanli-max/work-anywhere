@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from machine_names import MachineNames
 from project_archive import ArchiveFull, ArchiveStore
+from user_preferences import PreferenceMixin, PreferenceStore
 from push import Notifier, PushMixin, PushStore
 from web_auth import LOGOUT_HTML, WebAuthMixin
 from web_sessions import SessionStore
@@ -133,10 +134,11 @@ def known_task(task_id: str) -> bool:
     )
 
 
-class Handler(SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
     archive_store = ArchiveStore(PREFERENCES)
+    preference_store = PreferenceStore(PREFERENCES / "settings")
     machine_names = MachineNames(PREFERENCES)
     team_store = TeamShareStore(os.environ.get("VOICEIDE_TEAM_SHARES", str(PREFERENCES / "team-shares.sqlite3")))
     super_agent_store = SuperAgentStore(os.environ.get("VOICEIDE_SUPER_AGENT", str(PREFERENCES / "super-agent.sqlite3")))
@@ -529,6 +531,8 @@ class Handler(SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMix
             return
         if not self.allow_request(path):
             return
+        if self.preferences_request(path):
+            return
         if self.push_get(path):
             return
         if self.meeting_get(path, ROOT):
@@ -918,6 +922,8 @@ class Handler(SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMix
         if not self.allow_request(urlsplit(self.path).path):
             return
         path = urlsplit(self.path).path
+        if self.preferences_request(path, post=True):
+            return
         if self.push_post(path):
             return
         if path == "/api/draft/rewrite":
@@ -1127,7 +1133,9 @@ class Handler(SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMix
                 return self.send_json(*m_err)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if length < 1 or length > 34000:
+                if length > 32 * 1024 * 1024:
+                    return self.send_json(413, {"error": "请求过大（上限 32 MiB）"})
+                if length < 1:
                     raise ValueError("Invalid length")
                 payload = json.loads(self.rfile.read(length))
                 # 新建会话 (CLI workspace): a name and no text creates an empty session; its first message starts the CLI.

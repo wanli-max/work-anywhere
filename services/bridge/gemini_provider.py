@@ -611,12 +611,20 @@ class GeminiProvider:
     def queue_action(self, job_id: str, action: str) -> dict | None:
         with self.lock:
             job = self.state["jobs"].get(job_id)
+            if job and action == "cancel" and job.get("status") == "cancelled":
+                return {"job_id": job_id, "thread_id": job["thread_id"], "status": "cancelled"}
             if not job or job.get("status") != "waiting":
                 return None
             if action == "cancel":
+                previous = dict(job)
                 job.update(status="cancelled", finished_at=time.time())
-                self._save()
-                return {"job_id": job_id, "status": "cancelled"}
+                try:
+                    self._save()
+                except BaseException:
+                    job.clear()
+                    job.update(previous)
+                    raise
+                return {"job_id": job_id, "thread_id": job["thread_id"], "status": "cancelled"}
             # For 'run', move it to front of queue by resetting created_at
             job["created_at"] = 0
             self._save()

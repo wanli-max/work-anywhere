@@ -597,8 +597,9 @@ def format_prompt_with_mentions(text: str, mentions: list[dict]) -> str:
     return " ".join(tags) + "\n\n" + text
 
 
-def build_codex_input(text: str, mentions: list[dict]) -> list[dict]:
+def build_codex_input(text: str, mentions: list[dict], *, image_paths=None) -> list[dict]:
     items: list[dict] = [{"type": "text", "text": format_prompt_with_mentions(text, mentions)}]
     for m in mentions:
         items.append({"type": "mention", "name": m["name"], "path": m["path"]})
+    items.extend({"type": "localImage", "path": path} for path in image_paths or [])
     return items

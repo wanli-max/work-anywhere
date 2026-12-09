@@ -12,6 +12,8 @@ import shlex
 import sqlite3
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from image_attachments import prepare_attachments, MAX_REQUEST_BYTES
+from file_preview import PreviewError, preview_file, normalize_message_links
 import native_sessions
 import codex_native
 import claude_commands
@@ -26,7 +28,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
-CONFIG = json.loads(Path(os.environ['WORKANYWHERE_CONFIG']).read_text())
+CONFIG = json.loads(Path(os.environ['WORKANYWHERE_CONFIG']).read_text(encoding='utf-8'))
 ROOT = Path(CONFIG['project_root']).resolve()
 STATE_FILE = Path(CONFIG['state_file'])
 TOKEN = Path(CONFIG['token_file']).read_text().strip()
@@ -34,7 +36,7 @@ PROJECT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, str(ROOT)))
 MULTI = CONFIG.get('multi_provider', False)
 GEMINI = CONFIG.get('gemini_enabled', False)
 LOCK = threading.Condition(threading.RLock())
-STATE = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {'threads': {}, 'jobs': {}, 'revision': 0}
+STATE = json.loads(STATE_FILE.read_text(encoding='utf-8')) if STATE_FILE.exists() else {'threads': {}, 'jobs': {}, 'revision': 0}
 for _item in STATE['threads'].values():
     _item.setdefault('provider', 'claude')
     _item.setdefault('cwd', str(ROOT))
@@ -489,7 +491,7 @@ def snapshot():
     signed_out = bool(GEMINI and GEMINI_ACCOUNT is not None and GEMINI_ACCOUNT.usage.get('signedOut'))
     gemini = {'id': 'gemini', 'name': 'Gemini · 待登录', 'ready': False, 'status': 'signed_out'} if signed_out else \
         {'id': 'gemini', 'name': 'Gemini', 'ready': GEMINI}
-    return {'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
+    return {'image_paste': True, 'file_attachments': True, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
             'providers': [{'id': 'claude', 'name': 'Claude Code', 'ready': True}, {'id': 'codex', 'name': 'Codex', 'ready': MULTI},
                           gemini], 'projects': list(projects.values()),
             **({'relays': RELAYS.listing()} if RELAYS.items else {})}
@@ -714,7 +716,7 @@ def submit(thread_id, payload, project=None):
         raise ValueError('请确认任务内容')
     text = payload.get('text')
     model = payload.get('model') or 'default'
-    if not isinstance(text, str) or not text.strip() or len(text.encode()) > 32000:
+    if not isinstance(text, str) or (not text.strip() and not payload.get('images') and not payload.get('files')) or len(text.encode()) > 32000:
         raise ValueError('任务内容为空或过长')
     provider = STATE['threads'].get(thread_id, {}).get('provider', 'claude') if thread_id else (project or {}).get('provider', 'claude')
     mode = payload.get('mode', 'immediate')
@@ -751,8 +753,10 @@ def submit(thread_id, payload, project=None):
     busy = bool(thread_id) and any(j['thread_id'] == thread_id and j['status'] in ('running', 'waiting') for j in STATE['jobs'].values())
     if busy and mode == 'immediate':
         raise RuntimeError('这条会话正在执行，请选择排队执行')
+    mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
+    text, image_paths = prepare_attachments(text, payload.get('images'), STATE_FILE.parent / 'images', payload.get('files'))
     if busy and mode == 'steer':
-        steered = steer_running_job(thread_id, text, model, speed)
+        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions)
         if steered:
             return steered
     draft = None
@@ -781,14 +785,13 @@ def submit(thread_id, payload, project=None):
                                      'updated_at': time.time(), 'model': model, 'resumable': False, 'messages': [], 'provider': provider, 'cwd': cwd,
                                      'permission': permission,
                                      **({'continued_from': source_id, 'native_import_source': source_id} if source_id is not None else {})}
-    mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
     if STATE['threads'][thread_id].pop('untitled', False):
         STATE['threads'][thread_id]['title'] = text.strip().splitlines()[0][:80]  # a new session left unnamed: its first message names it
     job_id = uuid.uuid4().hex
     STATE['threads'][thread_id]['permission'] = permission  # the page shows the session's mode; the next turn keeps it
     sent_at = STATE['threads'][thread_id]['last_message_at'] = time.time()
     STATE['jobs'][job_id] = {'id': job_id, 'thread_id': thread_id, 'status': 'waiting',
-                             'input_text': text, 'model': model, 'created_at': sent_at, 'permission': permission,
+                             'input_text': text, 'image_paths': image_paths, 'model': model, 'created_at': sent_at, 'permission': permission,
                              **({'speed': speed} if speed else {}),
                              **({'mentions': mentions} if mentions else {}),
                              **({'goal_mode': True} if payload.get('goal_mode') else {}),
@@ -826,7 +829,7 @@ def create_thread(payload, project):
     return {'thread_id': thread_id, 'title': STATE['threads'][thread_id]['title'], 'status': 'idle'}
 
 
-def steer_running_job(thread_id, text, model, speed=None):
+def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, mentions=None):
     """Put a message into the thread's running turn, like typing while the CLI works; None when that turn cannot take it.
     Called under LOCK, and only records the message: `_deliver` writes it to the CLI afterwards, outside LOCK (see
     post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer. agy runs every message it reads as
@@ -842,7 +845,7 @@ def steer_running_job(thread_id, text, model, speed=None):
     STATE['threads'][thread_id]['messages'].append({'id': message_id, 'role': 'user', 'text': text})
     item = STATE['threads'][thread_id]
     item['updated_at'] = item['last_message_at'] = time.time()
-    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'model': model, 'at': time.time(), 'writing': True,
+    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True,
                                              **({'speed': speed} if speed else {})})
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     return {'job_id': running['id'], 'thread_id': thread_id, 'status': 'steered', 'message_id': message_id,
@@ -909,6 +912,8 @@ def requeue_steer(job, message_id):
             break
     queued_id = uuid.uuid4().hex
     STATE['jobs'][queued_id] = {'id': queued_id, 'thread_id': job['thread_id'], 'status': 'waiting', 'input_text': record['text'],
+                                'image_paths': record.get('image_paths', []),
+                                **({'mentions': record['mentions']} if record.get('mentions') else {}),
                                 'model': record.get('model') or job['model'], 'created_at': record['at'],
                                 **({'speed': record['speed']} if record.get('speed') else {}),
                                 **({'permission': job['permission']} if job.get('permission') else {})}
@@ -1158,7 +1163,7 @@ def execute(job):
                     try:
                         send_rpc({'id': call, 'method': 'turn/steer', 'params': {
                             'threadId': codex_thread_id, 'expectedTurnId': turn_id, 'clientUserMessageId': message_id,
-                            'input': [{'type': 'text', 'text': text}]}})
+                            'input': codex_native.build_codex_input(text, next((record.get('mentions', []) for record in job.get('steers', []) if record['id'] == message_id), []), image_paths=next((record.get('image_paths', []) for record in job.get('steers', []) if record['id'] == message_id), []))}})
                     except (OSError, ValueError):
                         with calls_lock:
                             steer_calls.pop(call, None)
@@ -1286,7 +1291,7 @@ def execute(job):
                         save({})
                     turn_params = {
                         'threadId': codex_thread_id,
-                        'input': codex_native.build_codex_input(job['input_text'], job.get('mentions') or []),
+                        'input': codex_native.build_codex_input(job['input_text'], job.get('mentions') or [], image_paths=job.get('image_paths') or []),
                         'cwd': str(cwd),
                         'approvalPolicy': approval_policy,
                         'sandboxPolicy': sandbox_policy,
@@ -2134,7 +2139,7 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(self.headers.get('X-Voiceide-Bridge-Token', ''), TOKEN)
 
     def send_json(self, code, value):
-        body = json.dumps(value, ensure_ascii=False).encode()
+        body = json.dumps(normalize_message_links(value), ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -2148,6 +2153,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/relay/'):
             return RELAYS.proxy(self, 'GET')
         url = urlsplit(self.path)
+        file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
+        if file_match:
+            with LOCK:
+                source = STATE['threads'].get(file_match[1])
+                item = dict(source) if source else None
+            if not item:
+                return self.send_json(404, {'error': '会话不存在'})
+            try:
+                return self.send_json(200, preview_file(parse_qs(url.query).get('path', [''])[0], item.get('cwd')))
+            except PreviewError as exc:
+                return self.send_json(exc.status, {'error': str(exc)})
         if MULTI and url.path == '/project-directories':
             path = parse_qs(url.query).get('path', [''])[0]
             try:
@@ -2497,7 +2513,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(415, {'error': 'JSON required'})
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if not 1 <= length <= 34000:
+            if length > MAX_REQUEST_BYTES:
+                return self.send_json(413, {'error': '请求过大（上限 32 MiB）'})
+            if length < 1:
                 raise ValueError('Invalid length')
             payload = json.loads(self.rfile.read(length))
             if quick_chat:
@@ -2515,6 +2533,8 @@ class Handler(BaseHTTPRequestHandler):
             response = post_turn(None if create else match[1], payload, project)
         except (ValueError, TypeError) as exc:
             return self.send_json(400, {'error': str(exc)})
+        except OSError:
+            return self.send_json(503, {'error': '图片保存失败，请稍后重试'})
         except KeyError:
             return self.send_json(404, {'error': '会话不存在'})
         except RuntimeError as exc:
