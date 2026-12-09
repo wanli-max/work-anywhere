@@ -370,7 +370,7 @@
     .session-search{position:relative;margin:0 16px 8px}
     .message-attachments{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;max-width:100%}.message-asset{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;overflow-wrap:anywhere}.message-asset img{display:block;max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.message-asset-name,.message-asset-state{font-size:12px;line-height:1.5}.message-asset-state{color:var(--muted)}.message-asset button{align-self:flex-start;min-height:36px}.message-asset a{overflow-wrap:anywhere}
     .image-attachments{display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap}.image-attachment{position:relative}.image-attachment img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.image-attachment button{position:absolute;right:0;top:0;border:0;border-radius:50%;background:#222;color:white;width:24px;height:24px;padding:0}
-    .attachment-picker{flex:none}.attachment-picker #attachmentAdd{width:36px;height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:26px;line-height:1;touch-action:manipulation}.attachment-menu{position:fixed;z-index:200;width:210px;padding:6px;border:1px solid var(--line-strong);border-radius:14px;background:var(--card);box-shadow:0 8px 28px #0003}.attachment-menu button{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font-size:14px}.attachment-menu button:focus-visible{outline:2px solid var(--accent)}.attachment-menu button:hover{background:var(--field-bg)}.attachment-menu button:disabled{opacity:.55}.attachment-menu small{display:block;padding:0 12px 7px;color:var(--muted);font-size:11px}
+    .attachment-picker{flex:none}.attachment-picker #attachmentAdd{width:32px;height:32px;min-height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:21px;line-height:1;touch-action:manipulation}.attachment-menu{position:fixed;z-index:200;width:210px;padding:6px;border:1px solid var(--line-strong);border-radius:14px;background:var(--card);box-shadow:0 8px 28px #0003}.attachment-menu button{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font-size:14px}.attachment-menu button:focus-visible{outline:2px solid var(--accent)}.attachment-menu button:hover{background:var(--field-bg)}.attachment-menu button:disabled{opacity:.55}.attachment-menu small{display:block;padding:0 12px 7px;color:var(--muted);font-size:11px}
     .image-attachments{max-height:180px;overflow-y:auto;align-items:flex-start;scrollbar-gutter:stable;overscroll-behavior:contain;border-bottom:1px solid var(--line-strong);margin-bottom:8px}.file-attachment{display:flex;align-items:center;gap:8px;max-width:100%;width:280px;box-sizing:border-box;padding:10px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field-bg)}.file-info{min-width:0;flex:1}.file-info strong,.file-info small{display:block;overflow-wrap:anywhere;font-size:12px}.file-info small{color:var(--muted);margin-top:4px}.file-attachment>button{flex:none;min-width:32px;min-height:32px;border:0;background:transparent;color:var(--ink)}.image-attachment .attachment-retry{position:static;width:auto;padding:4px;height:auto;border-radius:6px}.attachment-menu{max-height:calc(100dvh - 24px);overflow-y:auto}
     .session-search:before{content:"";position:absolute;left:15px;top:50%;width:16px;height:16px;margin-top:-8px;background:var(--muted);pointer-events:none;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat}
     #sessionSearch{width:100%;height:42px;padding:0 16px 0 40px;border:1px solid var(--search-border);border-radius:999px;background:var(--search-bg);color:var(--ink);font-size:14px;outline:0;appearance:none;-webkit-appearance:none;transition:border-color .15s,box-shadow .15s,background .15s}
@@ -1015,12 +1015,12 @@ html[data-theme="orange"] #recentTasks .thread.active{background:#f0d8c8;color:#
 #draftActionsDialog .draft-action-list button:hover{background:var(--surface-hover)}
 #draftActionsClose{display:grid;place-items:center;min-width:44px;min-height:44px;padding:10px;border:0;border-radius:12px;background:transparent;color:var(--ink-2)}#draftActionsClose svg{width:20px;height:20px}
 .cli-mode:not(.desktop-multi) .queue-actions button{min-width:40px;min-height:40px;width:40px;height:40px;padding:10px}
-@media(pointer:coarse){.cli-mode:not(.desktop-multi) .queue-actions button{min-width:44px;min-height:44px;width:44px;height:44px}.cli-mode .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode .chat-title-line .fork-thread svg{width:20px;height:20px}}
+@media(pointer:coarse){.cli-mode:not(.desktop-multi) .queue-actions button{min-width:44px;min-height:44px;width:44px;height:44px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread svg{width:20px;height:20px}}
 @media(max-width:700px){
-  .cli-mode .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode .chat-title-line .fork-thread svg{width:20px;height:20px}
-  .cli-mode .chat-head{height:auto;min-height:72px;padding-top:6px;padding-bottom:6px}
-  .cli-mode .chat-title-line{flex-wrap:wrap;gap:4px}.cli-mode .chat-title-line .chat-title{flex:1 0 100%;width:100%}
-  .cli-mode #runningSummary{width:44px;min-width:44px;max-width:44px;min-height:44px;padding:8px;justify-content:center}.cli-mode #runningLabel{display:none}
+  .cli-mode:not(.desktop-multi) .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread svg{width:20px;height:20px}
+  .cli-mode:not(.desktop-multi) .chat-head{height:auto;min-height:72px;padding-top:6px;padding-bottom:6px}
+  .cli-mode:not(.desktop-multi) .chat-title-line{flex-wrap:wrap;gap:4px}.cli-mode:not(.desktop-multi) .chat-title-line .chat-title{flex:1 0 100%;width:100%}
+  .cli-mode:not(.desktop-multi) #runningSummary{width:44px;min-width:44px;max-width:44px;min-height:44px;padding:8px;justify-content:center}.cli-mode:not(.desktop-multi) #runningLabel{display:none}
   #draftActionsDialog{position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;border-radius:24px 24px 0 0;padding:20px 20px max(20px,env(safe-area-inset-bottom))}
 }
 /* Forward button beside copy button & homepage inbox alert / dialogs. */
@@ -1059,6 +1059,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .super-agent-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;background:var(--surface-strong);color:var(--muted)}
 .super-agent-pill[data-on="1"]{background:var(--ok-soft);color:var(--ok)}
 .super-agent-sub{margin-top:2px;font-size:11.5px;color:var(--muted);line-height:1.35}
+.super-agent-role{margin:4px 0 0;font-size:11.5px;color:var(--accent);font-weight:500;line-height:1.4}
+.super-agent-role:empty{display:none}
+.super-agent-ask-row{display:flex;gap:6px;align-items:center}
+.super-agent-ask-row input{flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--field-bg);color:var(--ink);font-size:12.5px}
+.super-agent-ask-row button{flex:none;padding:7px 12px;min-height:32px;border-radius:10px;font-size:12px}
 .super-agent-opts{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
 .super-agent-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer}
 .super-agent-check input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
@@ -1068,7 +1073,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .super-agent-status{margin:0;font-size:11.5px;color:var(--muted)}
 .super-agent-status:empty{display:none}
 .inbox-agent-tag{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:500;width:fit-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-strong);color:var(--ink-2)}
-.inbox-agent-tag[data-st="routed"],.inbox-agent-tag[data-st="new_thread"],.inbox-agent-tag[data-st="concluded"]{background:var(--ok-soft);color:var(--ok)}
+.inbox-agent-tag[data-st="routed"],.inbox-agent-tag[data-st="new_thread"],.inbox-agent-tag[data-st="concluded"],.inbox-agent-tag[data-st="delegated"]{background:var(--ok-soft);color:var(--ok)}
 .inbox-agent-tag[data-st="no_action"]{background:var(--surface-strong);color:var(--muted)}
 .inbox-agent-tag[data-st="held"],.inbox-agent-tag[data-st="failed"],.inbox-agent-tag[data-st="need_human"]{background:var(--warn-soft);color:var(--warn)}
 .super-agent-repos{margin-top:2px;border-top:1px solid var(--line);padding-top:8px}
@@ -1082,7 +1087,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .super-agent-repo-sum{color:var(--ink-2);margin-top:2px}
 .super-agent-repo-kw{color:var(--muted);font-size:10.5px;margin-top:2px}
 .inbox-agent-banner{display:flex;flex-direction:column;gap:6px;margin:0 0 10px;padding:9px 12px;border-radius:12px;font-size:12px;background:var(--surface);border:1px solid var(--line);color:var(--ink-2)}
-.inbox-agent-banner[data-st="routed"],.inbox-agent-banner[data-st="new_thread"],.inbox-agent-banner[data-st="concluded"]{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.inbox-agent-banner[data-st="routed"],.inbox-agent-banner[data-st="new_thread"],.inbox-agent-banner[data-st="concluded"],.inbox-agent-banner[data-st="delegated"]{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
 .inbox-agent-banner[data-st="held"],.inbox-agent-banner[data-st="failed"],.inbox-agent-banner[data-st="need_human"]{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
 .inbox-agent-banner-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .inbox-agent-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
@@ -1090,6 +1095,61 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .inbox-reply-preview{font-size:11.5px;opacity:.9;padding:6px 9px;border-radius:8px;background:rgba(127,127,127,.1);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .inbox-auto-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--ok-soft);color:var(--ok)}
 .inbox-human-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--warn-soft);color:var(--warn)}
+/* Plan Mode dialog & progress bars */
+.plan-button{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 44px;width:44px;height:44px;min-height:44px;padding:10px;border:0;border-radius:999px;background:transparent;color:var(--ink-2)}
+:where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .plan-button:hover{background:var(--surface-hover);color:var(--ink)}
+.plan-button svg{width:20px;height:20px}
+.plan-button.has-running{color:var(--accent)}
+.plan-badge{position:absolute;top:4px;right:2px;display:grid;place-items:center;min-width:18px;height:16px;padding:0 4px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:9.5px;font-weight:700;line-height:16px}
+#planDialog{width:min(94vw,600px);max-height:86dvh;overflow:auto}
+#planClose{display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;min-height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2)}
+#planClose svg{width:18px;height:18px}
+.plan-tabs{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.plan-tab-group{display:inline-flex;padding:3px;border-radius:999px;background:var(--surface);border:1px solid var(--line)}
+.plan-tab{padding:5px 14px;min-height:30px;border:0;border-radius:999px;background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;cursor:pointer}
+.plan-tab[aria-selected="true"]{background:var(--accent);color:var(--on-accent)}
+.plan-period{font-size:12px;color:var(--muted);margin-left:auto}
+.plan-summary{margin:0 0 12px;padding:12px 14px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+.plan-summary-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.plan-summary-pct{font-size:20px;font-weight:700;color:var(--ink);letter-spacing:-.02em}
+.plan-summary-meta{font-size:12px;color:var(--muted)}
+.plan-bar-track{position:relative;height:10px;border-radius:999px;background:var(--surface-strong);overflow:hidden}
+.plan-bar-running{position:absolute;inset:0 auto 0 0;border-radius:999px;background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 55%,transparent));opacity:.48;transition:width .35s ease}
+.plan-bar-done{position:absolute;inset:0 auto 0 0;border-radius:999px;background:var(--ok);transition:width .35s ease}
+.plan-composer{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.plan-composer textarea{width:100%;min-height:58px;max-height:140px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field-bg);color:var(--ink);font-size:13px;line-height:1.45;resize:vertical}
+.plan-composer-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.plan-composer-actions button{padding:6px 12px;min-height:32px;border-radius:999px;font-size:12px}
+.plan-composer-actions .primary{margin-left:auto}
+.plan-status{margin:0;font-size:12px;color:var(--muted)}
+.plan-status:empty{display:none}
+.plan-list{display:flex;flex-direction:column;gap:9px}
+.plan-task{display:flex;flex-direction:column;gap:7px;padding:11px 13px;border-radius:14px;background:var(--surface);border:1px solid var(--line)}
+.plan-task[data-st="done"]{border-color:color-mix(in srgb,var(--ok) 35%,var(--line))}
+.plan-task[data-st="running"],.plan-task[data-st="queued"]{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.plan-task[data-st="failed"],.plan-task[data-st="need_human"]{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
+.plan-task-top{display:flex;align-items:flex-start;gap:9px}
+.plan-task-check{width:17px;height:17px;margin:2px 0 0;accent-color:var(--ok);cursor:pointer;flex:none}
+.plan-task-title{flex:1;min-width:0;font-size:13.5px;font-weight:600;color:var(--ink);line-height:1.4;overflow-wrap:anywhere}
+.plan-task[data-st="done"] .plan-task-title{text-decoration:line-through;opacity:.72}
+.plan-task-pill{flex:none;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--surface-strong);color:var(--muted)}
+.plan-task[data-st="done"] .plan-task-pill{background:var(--ok-soft);color:var(--ok)}
+.plan-task[data-st="running"] .plan-task-pill,.plan-task[data-st="queued"] .plan-task-pill,.plan-task[data-st="planning"] .plan-task-pill{background:var(--accent-soft);color:var(--on-accent-soft)}
+.plan-task[data-st="failed"] .plan-task-pill,.plan-task[data-st="need_human"] .plan-task-pill{background:var(--warn-soft);color:var(--warn)}
+.plan-task-prog{display:flex;align-items:center;gap:8px}
+.plan-task-bar{flex:1;height:6px;border-radius:999px;background:var(--surface-strong);overflow:hidden}
+.plan-task-fill{height:100%;border-radius:999px;background:var(--accent);transition:width .35s ease}
+.plan-task[data-st="done"] .plan-task-fill{background:var(--ok)}
+.plan-task[data-st="failed"] .plan-task-fill,.plan-task[data-st="need_human"] .plan-task-fill{background:var(--warn)}
+.plan-task[data-st="running"] .plan-task-fill{background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 45%,#fff),var(--accent));background-size:200% 100%;animation:planShimmer 1.6s linear infinite}
+@keyframes planShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.plan-task-pct{font-size:11px;font-weight:600;color:var(--muted);min-width:32px;text-align:right}
+.plan-task-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.plan-task-chip{padding:1px 7px;border-radius:999px;background:var(--field-bg);border:1px solid var(--line);color:var(--ink-2);font-weight:500}
+.plan-task-result{font-size:11.5px;line-height:1.45;padding:6px 9px;border-radius:9px;background:var(--field-bg);color:var(--ink-2);overflow-wrap:anywhere}
+.plan-task-error{font-size:11.5px;color:var(--warn);overflow-wrap:anywhere}
+.plan-task-actions{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.plan-task-actions button{padding:3px 10px;min-height:26px;border-radius:999px;font-size:11.5px}
 .inbox-list{display:flex;flex-direction:column;gap:8px}
 .inbox-item{display:flex;flex-direction:column;gap:4px;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);text-align:left}
 :where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .inbox-item:hover{background:var(--surface-hover)}
@@ -1264,7 +1324,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <div class="shell" id="shell">
   <aside class="sidebar">
     <div class="side-top">
-      <div class="brand-row"><div class="brand">Work <span>Anywhere</span></div><div class="brand-actions"><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button></div></div>
+      <div class="brand-row"><div class="brand">Work <span>Anywhere</span></div><div class="brand-actions"><button id="planButton" class="plan-button" type="button" aria-label="计划模式" aria-haspopup="dialog" aria-controls="planDialog" title="每日/每周计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9.5 10.6 11l2.8-3"/><path d="M15 9.5h2"/><path d="M9 15h8"/></svg><span id="planBadge" class="plan-badge hidden" aria-hidden="true"></span></button><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button></div></div>
 
 
     </div>
@@ -1388,7 +1448,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
 <dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="forwardContent"><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><p id="forwardHistoryNote" class="goal-cap-note" role="status"></p><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5" readonly aria-label="源消息只读预览"></textarea><p id="forwardPrepareStatus" class="goal-cap-note" role="status"></p><div id="forwardPackage" aria-label="转发附件清单"></div><button id="forwardPrepare" class="secondary" type="button">重新准备附件</button><div id="forwardError" class="compose-error" role="alert"></div></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
-<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><div id="inboxTargetControls"><label class="field" for="inboxTargetMachine">目标机器</label><select id="inboxTargetMachine"></select><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><label class="field" for="inboxTargetModel">模型（留空使用目标默认）</label><input id="inboxTargetModel" type="text" maxlength="100" autocomplete="off"><p id="inboxDeliveryStatus" role="status"></p><button id="inboxDeliveryCheck" class="secondary" type="button" hidden>核对回执</button><button id="inboxDeliveryAgain" class="secondary" type="button" hidden>另发一次</button><a id="inboxDeliveryOpen" target="_blank" rel="noopener noreferrer" hidden>打开目标会话</a></div><p id="inboxNoMachine" class="hidden">尚未绑定电脑，仍可查看和下载附件。<a href="/">绑定电脑</a>后可发送到会话执行。</p><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
+<dialog id="planDialog" tabindex="-1" aria-labelledby="planTitle"><div class="settings-head"><h2 id="planTitle">计划模式</h2><button id="planClose" type="button" aria-label="关闭计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="plan-tabs"><div class="plan-tab-group" role="tablist" aria-label="计划周期"><button id="planTabDaily" class="plan-tab" type="button" role="tab" aria-selected="true">今日计划</button><button id="planTabWeekly" class="plan-tab" type="button" role="tab" aria-selected="false">本周计划</button></div><span id="planPeriodLabel" class="plan-period"></span></div><section class="plan-summary" aria-label="整体执行进度"><div class="plan-summary-top"><span id="planOverallPct" class="plan-summary-pct">0%</span><span id="planSummaryMeta" class="plan-summary-meta">暂无计划项</span></div><div class="plan-bar-track"><div id="planBarRunning" class="plan-bar-running" style="width:0%"></div><div id="planBarDone" class="plan-bar-done" style="width:0%"></div></div></section><div class="plan-composer"><textarea id="planInput" rows="2" placeholder="输入每日/每周计划（支持多行批量添加，每行一条任务）…"></textarea><div class="plan-composer-actions"><button id="planAddBtn" class="secondary" type="button">+ 添加计划</button><button id="planArrangeBtn" class="secondary" type="button">AI 安排项目</button><button id="planRunAllBtn" class="primary" type="button">全部自动执行</button></div><p id="planStatus" class="plan-status" role="status"></p></div><div id="planTaskList" class="plan-list"></div></dialog>
+<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span><span id="superAgentRoleLine" class="super-agent-role"></span></span></label><div id="superAgentOpts" class="super-agent-opts"><div class="super-agent-ask-row"><input id="superAgentAskInput" type="text" maxlength="2000" placeholder="给你的 Super Agent 提需求（自动本地处理或联系对应负责人 Agent）…" autocomplete="off"><button id="superAgentAskBtn" class="primary" type="button">派给秘书</button></div><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentTeam" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentTeamTitle">团队角色分工</span></summary><div id="superAgentTeamList" class="super-agent-repo-list"></div></details><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><div id="inboxTargetControls"><label class="field" for="inboxTargetMachine">目标机器</label><select id="inboxTargetMachine"></select><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><label class="field" for="inboxTargetModel">模型（留空使用目标默认）</label><input id="inboxTargetModel" type="text" maxlength="100" autocomplete="off"><p id="inboxDeliveryStatus" role="status"></p><button id="inboxDeliveryCheck" class="secondary" type="button" hidden>核对回执</button><button id="inboxDeliveryAgain" class="secondary" type="button" hidden>另发一次</button><a id="inboxDeliveryOpen" target="_blank" rel="noopener noreferrer" hidden>打开目标会话</a></div><p id="inboxNoMachine" class="hidden">尚未绑定电脑，仍可查看和下载附件。<a href="/">绑定电脑</a>后可发送到会话执行。</p><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
     <div class="settings-head"><h2 id="goalDialogTitle">设置原生 Codex 目标 (/goal)</h2><button id="goalClose" type="button" aria-label="关闭目标窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -2831,7 +2892,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function fitComposerRow(){
     const row=$('reply').nextElementSibling,label=$('modelButtonLabel');
     for(const controls of [row,document.querySelector('.quick-compose-actions')]){
-      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliMode()&&width>0&&width<=480);
+      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliBridge()&&width>0&&width<=480);
     }
     if(row.hasAttribute('data-compact')){delete row.dataset.fit;return}
     if($('draftActionsDialog').open)$('draftActionsDialog').close();
@@ -5334,7 +5395,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // Cross-user forwarding & homepage inbox.
   let inboxMessages=[],inboxUnread=0,activeInboxMsg=null,inboxUsersCache=null;
   const inboxDeliveries=new Map(),inboxMachineProjects=new Map();let inboxDeliveryBusy=false,legacyInboxBusy=false,inboxDeliveryEpoch=0,inboxTargetChoices=new Map(),inboxTargetsLoading=false,inboxTargetsEpoch=0;
-  let superAgentCfg={enabled:true,auto_reply:true,allow_new_thread:true,rules:''},superAgentSummaries=[],inboxPollTimer=null;
+  let superAgentCfg={enabled:true,auto_reply:true,allow_new_thread:true,role:'',rules:''},superAgentSummaries=[],superAgentTeam=[],inboxPollTimer=null;
   function renderInboxBadge(){
     $('inboxBadge').textContent=inboxUnread>99?'99+':String(inboxUnread);
     $('inboxBadge').classList.toggle('hidden',!inboxUnread);
@@ -5362,6 +5423,26 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       list.append(card);
     }
   }
+  function renderSuperAgentTeam(){
+    const rl=$('superAgentRoleLine'),list=$('superAgentTeamList'),ttl=$('superAgentTeamTitle');
+    if(rl){
+      const r=superAgentCfg.role||'';
+      const shortR=r.split('（')[0].trim()||r;
+      rl.textContent=shortR?'我的定位：'+shortR:'';
+      rl.title=r;
+    }
+    const withRole=superAgentTeam.filter(t=>t.role);
+    if(ttl)ttl.textContent='团队角色分工 ('+withRole.length+')';
+    if(!list)return;
+    list.replaceChildren();
+    for(const t of (withRole.length?withRole:superAgentTeam)){
+      const card=document.createElement('div');card.className='super-agent-repo-item';
+      const nm=document.createElement('div');nm.className='super-agent-repo-name';
+      nm.textContent=t.display_name?t.display_name+' ('+t.user+')':t.user;
+      const sm=document.createElement('div');sm.className='super-agent-repo-sum';sm.textContent=t.role||'团队成员';
+      card.append(nm,sm);list.append(card);
+    }
+  }
   function renderSuperAgentPanel(){
     const on=superAgentCfg.enabled!==false;
     const en=$('superAgentEnabled'),ar=$('superAgentAutoReply'),an=$('superAgentAllowNew'),ru=$('superAgentRules'),pill=$('superAgentPill'),opts=$('superAgentOpts');
@@ -5372,6 +5453,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(ru&&document.activeElement!==ru)ru.value=superAgentCfg.rules||'';
     if(pill){pill.textContent=on?'托管中':'已暂停';pill.dataset.on=on?'1':'0'}
     if(opts)opts.classList.toggle('hidden',!on);
+    renderSuperAgentTeam();
     renderSuperAgentSummaries();
     renderInboxBadge();
   }
@@ -5380,6 +5462,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const d=await api('/api/super-agent');
       if(d&&d.config)superAgentCfg=d.config;
       if(d&&Array.isArray(d.summaries))superAgentSummaries=d.summaries;
+      if(d&&Array.isArray(d.team_directory))superAgentTeam=d.team_directory;
       renderSuperAgentPanel();
     }catch{}
   }
@@ -5390,10 +5473,29 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const d=await api('/api/super-agent/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
       if(d&&d.config)superAgentCfg=d.config;
       if(d&&Array.isArray(d.summaries))superAgentSummaries=d.summaries;
+      if(d&&Array.isArray(d.team_directory))superAgentTeam=d.team_directory;
       renderSuperAgentPanel();
       if(st)st.textContent=statusText||'已保存';
     }catch(err){if(st)st.textContent='保存失败：'+(err.message||'请重试')}
   }
+  async function submitSuperAgentAsk(){
+    const inp=$('superAgentAskInput'),btn=$('superAgentAskBtn'),st=$('superAgentStatus');
+    const text=(inp?.value||'').trim();
+    if(!text||!btn)return;
+    btn.disabled=true;btn.textContent='分派中…';
+    if(st)st.textContent='你的 Super Agent 正在判断本地执行还是联系对应负责人…';
+    try{
+      const d=await api('/api/super-agent/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,source_thread_id:selectedThread?.id||'',source_machine_id:currentMachine||'',source_title:selectedThread?.title||''})});
+      if(d&&d.agent){
+        if(st)st.textContent=agentStatusText(d.agent)||d.agent.reason||'已处理';
+        if(d.ok&&inp)inp.value='';
+        void loadProjects(true);void loadInbox();
+      }
+    }catch(err){if(st)st.textContent='派发失败：'+(err.message||'请重试')}
+    finally{btn.disabled=false;btn.textContent='派给秘书'}
+  }
+  $('superAgentAskBtn')?.addEventListener?.('click',()=>{void submitSuperAgentAsk()});
+  $('superAgentAskInput')?.addEventListener?.('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();void submitSuperAgentAsk()}});
   $('superAgentEnabled')?.addEventListener?.('change',e=>{const on=e.target.checked;superAgentCfg={...superAgentCfg,enabled:on};renderSuperAgentPanel();void saveSuperAgent({enabled:on},on?'已开启专属私人秘书托管':'已暂停私人秘书托管')});
   $('superAgentAutoReply')?.addEventListener?.('change',e=>{void saveSuperAgent({auto_reply:e.target.checked},e.target.checked?'已开启完成后自动转发':'已关闭完成后自动转发')});
   $('superAgentAllowNew')?.addEventListener?.('change',e=>{void saveSuperAgent({allow_new_thread:e.target.checked},'已更新偏好')});
@@ -5428,6 +5530,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(ag.status==='routing')return rd+'Super Agent 正在分析消息并匹配仓库…';
     if(ag.status==='concluded')return rd+'已得出最终结论，自动停止迭代'+(ag.reason?'（'+ag.reason+'）':'');
     if(ag.status==='need_human')return rd+'需要人类处理'+(ag.reason?'：'+ag.reason:'');
+    if(ag.status==='delegated')return rd+(ag.reason||'已转交 → '+(ag.delegate_to||'对应负责人')+' 的 Super Agent');
     if(ag.status==='no_action')return rd+'无需执行'+(ag.reason?'：'+ag.reason:'：确认/知会类消息');
     if(ag.status==='routed'||ag.status==='new_thread'){
       const prov=providerNames[ag.provider]||'';
@@ -6022,11 +6125,171 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   loadProjects().then(()=>{void pollOtherMachines();void openFromNotification(notified.get('thread'),notified.get('machine'));if(cliBridge())pushSubscription().then(subscription=>subscription&&api('/api/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subscription:subscription.toJSON()})})).catch(()=>{});const saved=sessionStorage.getItem('working996-job'),savedMachine=sessionStorage.getItem('working996-job-machine');if(saved&&/^[0-9a-f]{32}$/.test(saved)&&(savedMachine===null||savedMachine===currentMachine)&&(!trackedJobs[saved]||trackedJobs[saved].machine===currentMachine)){jobId=saved;jobIsNew=sessionStorage.getItem('working996-job-new')==='true';jobThreadId=sessionStorage.getItem('working996-job-thread')||null;jobProjectId=sessionStorage.getItem('working996-job-project')||null;if(jobIsNew){$('shell').classList.add('chat-open');$('threadTitle').textContent='新任务执行中';$('threadProject').textContent='正在恢复进度';$('empty').classList.add('hidden');$('composerWrap').classList.add('hidden')}pollJob().then(()=>{if(jobId)queueSync({jobs:true})})}});
   syncQuickModelUI();
   void loadModels();
+  // Plan Mode (daily / weekly plans auto-scheduled & tracked by Super Agent).
+  let planScope='daily',planState={plan:null,tasks:[],stats:{total:0,done:0,running:0,failed:0,pending:0,overall_progress:0,done_percent:0}},planPollTimer=null;
+  const PLAN_ST_LABELS={pending:'待安排',planning:'AI 匹配中…',planned:'已安排',queued:'排队中',running:'执行中',done:'已完成',failed:'执行失败',need_human:'需人工'};
+  function renderPlanBadge(){
+    const st=planState.stats||{},btn=$('planButton'),bd=$('planBadge');
+    if(!btn||!bd)return;
+    const total=Number(st.total)||0,done=Number(st.done)||0,run=Number(st.running)||0;
+    bd.textContent=done+'/'+total;
+    bd.classList.toggle('hidden',!total);
+    btn.classList.toggle('has-running',run>0);
+    btn.title=total?'计划模式：已完成 '+done+'/'+total+(run?'（'+run+' 项执行中）':''):'每日/每周计划模式';
+  }
+  function renderPlanDialog(){
+    const st=planState.stats||{},tasks=Array.isArray(planState.tasks)?planState.tasks:[];
+    const dTab=$('planTabDaily'),wTab=$('planTabWeekly');
+    if(dTab)dTab.setAttribute('aria-selected',planScope==='daily'?'true':'false');
+    if(wTab)wTab.setAttribute('aria-selected',planScope==='weekly'?'true':'false');
+    if($('planPeriodLabel'))$('planPeriodLabel').textContent=planState.plan?.label||'';
+    const overall=Math.max(0,Math.min(100,Number(st.overall_progress)||0));
+    const donePct=Math.max(0,Math.min(100,Number(st.done_percent)||0));
+    if($('planOverallPct'))$('planOverallPct').textContent=overall+'%';
+    if($('planSummaryMeta')){
+      if(!st.total)$('planSummaryMeta').textContent='暂无计划项，输入今日/本周目标后让 Agent 自动安排执行';
+      else{
+        const parts=['已完成 '+st.done+'/'+st.total];
+        if(st.running)parts.push('执行中 '+st.running);
+        if(st.pending)parts.push('待执行 '+st.pending);
+        if(st.failed)parts.push('需处理 '+st.failed);
+        $('planSummaryMeta').textContent=parts.join(' · ');
+      }
+    }
+    if($('planBarDone'))$('planBarDone').style.width=donePct+'%';
+    if($('planBarRunning'))$('planBarRunning').style.width=Math.max(donePct,overall)+'%';
+    const list=$('planTaskList');
+    if(!list)return;
+    list.replaceChildren();
+    if(!tasks.length){
+      const empty=document.createElement('div');empty.className='activity-empty';
+      empty.textContent=planScope==='weekly'?'本周还没有计划，写下几条目标让 Super Agent 自动安排项目执行':'今天还没有计划，写下几条目标让 Super Agent 自动安排项目执行';
+      list.append(empty);return;
+    }
+    for(const t of tasks){
+      const card=document.createElement('div');card.className='plan-task';card.dataset.st=t.status||'pending';
+      const top=document.createElement('div');top.className='plan-task-top';
+      const chk=document.createElement('input');chk.type='checkbox';chk.className='plan-task-check';chk.checked=t.status==='done';chk.ariaLabel='标记完成';
+      chk.onchange=()=>void postPlanAction('/api/plans/tasks/'+t.id+'/toggle',{scope:planScope});
+      const ttl=document.createElement('div');ttl.className='plan-task-title';ttl.textContent=t.title;
+      const pill=document.createElement('span');pill.className='plan-task-pill';
+      const prog=Math.max(0,Math.min(100,Number(t.progress)||0));
+      pill.textContent=(PLAN_ST_LABELS[t.status]||t.status)+(t.status==='running'?' '+prog+'%':'');
+      top.append(chk,ttl,pill);
+      card.append(top);
+      const pRow=document.createElement('div');pRow.className='plan-task-prog';
+      const bar=document.createElement('div');bar.className='plan-task-bar';
+      const fill=document.createElement('div');fill.className='plan-task-fill';fill.style.width=prog+'%';
+      bar.append(fill);
+      const pct=document.createElement('span');pct.className='plan-task-pct';pct.textContent=prog+'%';
+      pRow.append(bar,pct);
+      card.append(pRow);
+      if(t.project_name||t.plan_reason){
+        const meta=document.createElement('div');meta.className='plan-task-meta';
+        if(t.project_name){
+          const chip=document.createElement('span');chip.className='plan-task-chip';
+          const pv=providerNames[t.provider]||'';
+          const where=[pv?'['+pv+']':'',t.project_name,t.thread_title&&t.thread_title!=='新建会话'?t.thread_title:''].filter(Boolean).join(' ');
+          chip.textContent=where+(t.machine_label?' · '+t.machine_label:'');
+          meta.append(chip);
+        }
+        if(t.plan_reason){const r=document.createElement('span');r.textContent=t.plan_reason;meta.append(r)}
+        card.append(meta);
+      }
+      if(t.result_summary){
+        const res=document.createElement('div');res.className='plan-task-result';res.textContent='结果：'+t.result_summary;
+        card.append(res);
+      }
+      if(t.error){
+        const er=document.createElement('div');er.className='plan-task-error';er.textContent=t.error;
+        card.append(er);
+      }
+      const acts=document.createElement('div');acts.className='plan-task-actions';
+      if(['pending','planned','failed','need_human'].includes(t.status)){
+        const runBtn=document.createElement('button');runBtn.type='button';runBtn.className='secondary';
+        runBtn.textContent=t.status==='failed'||t.status==='need_human'?'重新安排并执行':'开始执行';
+        runBtn.onclick=async()=>{
+          runBtn.disabled=true;runBtn.textContent='启动中…';
+          await postPlanAction('/api/plans/tasks/'+t.id+'/run',{scope:planScope},'已派发执行');
+        };
+        acts.append(runBtn);
+      }
+      if(t.thread_id){
+        const openBtn=document.createElement('button');openBtn.type='button';openBtn.className='secondary';openBtn.textContent='打开会话';
+        openBtn.onclick=async()=>{
+          $('planDialog').close();
+          await loadProjects(false);
+          const found=findThread(t.thread_id);
+          if(found)await openThread(found.project,found.thread);
+        };
+        acts.append(openBtn);
+      }
+      const delBtn=document.createElement('button');delBtn.type='button';delBtn.className='secondary';delBtn.textContent='删除';
+      delBtn.onclick=()=>void postPlanAction('/api/plans/tasks/'+t.id+'/delete',{scope:planScope});
+      acts.append(delBtn);
+      card.append(acts);
+      list.append(card);
+    }
+  }
+  async function loadPlan(){
+    try{
+      const d=await api('/api/plans?scope='+encodeURIComponent(planScope));
+      if(d&&d.stats){planState=d;renderPlanBadge();if($('planDialog')?.open)renderPlanDialog()}
+      const active=(planState.tasks||[]).some(t=>['planning','queued','running'].includes(t.status));
+      if(active&&$('planDialog')?.open&&!planPollTimer){
+        planPollTimer=setTimeout(()=>{planPollTimer=null;void loadPlan()},3000);
+      }
+    }catch{}
+  }
+  async function postPlanAction(url,body,okMsg){
+    const st=$('planStatus');
+    try{
+      const d=await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(d&&d.stats){planState=d;renderPlanBadge();renderPlanDialog()}
+      if(st&&okMsg)st.textContent=okMsg;
+      const active=(planState.tasks||[]).some(t=>['planning','queued','running'].includes(t.status));
+      if(active&&!planPollTimer)planPollTimer=setTimeout(()=>{planPollTimer=null;void loadPlan()},3000);
+      return d;
+    }catch(err){if(st)st.textContent='操作失败：'+(err.message||'请重试');return null}
+  }
+  $('planButton')?.addEventListener?.('click',()=>{renderPlanDialog();$('planDialog').showModal();$('planDialog').focus({preventScroll:true});if($('planStatus'))$('planStatus').textContent='';void loadPlan()});
+  $('planClose')?.addEventListener?.('click',()=>$('planDialog').close());
+  $('planTabDaily')?.addEventListener?.('click',()=>{if(planScope==='daily')return;planScope='daily';if($('planStatus'))$('planStatus').textContent='';void loadPlan()});
+  $('planTabWeekly')?.addEventListener?.('click',()=>{if(planScope==='weekly')return;planScope='weekly';if($('planStatus'))$('planStatus').textContent='';void loadPlan()});
+  async function addPlanFromInput(){
+    const inp=$('planInput'),text=(inp?.value||'').trim();
+    if(!text)return false;
+    const btn=$('planAddBtn');if(btn)btn.disabled=true;
+    const d=await postPlanAction('/api/plans/tasks',{scope:planScope,text},'已添加到计划列表');
+    if(btn)btn.disabled=false;
+    if(d&&inp)inp.value='';
+    return Boolean(d);
+  }
+  $('planAddBtn')?.addEventListener?.('click',()=>{void addPlanFromInput()});
+  $('planInput')?.addEventListener?.('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void addPlanFromInput()}});
+  $('planArrangeBtn')?.addEventListener?.('click',async()=>{
+    const btn=$('planArrangeBtn'),st=$('planStatus');
+    if(($('planInput')?.value||'').trim())await addPlanFromInput();
+    if(btn){btn.disabled=true;btn.textContent='AI 安排中…'}
+    if(st)st.textContent='Super Agent 正在结合你的仓库摘要安排每项计划的执行项目…';
+    await postPlanAction('/api/plans/arrange',{scope:planScope,force:true},'AI 项目安排已完成，可查看各项目分配后点击执行');
+    if(btn){btn.disabled=false;btn.textContent='AI 安排项目'}
+  });
+  $('planRunAllBtn')?.addEventListener?.('click',async()=>{
+    const btn=$('planRunAllBtn'),st=$('planStatus');
+    if(($('planInput')?.value||'').trim())await addPlanFromInput();
+    if(btn){btn.disabled=true;btn.textContent='排期并启动中…'}
+    if(st)st.textContent='Super Agent 正在自动安排项目并派发执行，进度条将实时更新…';
+    await postPlanAction('/api/plans/run',{scope:planScope},'已启动自动执行，进度条实时同步中');
+    void loadProjects(true);
+    if(btn){btn.disabled=false;btn.textContent='全部自动执行'}
+  });
   void loadInbox();
   void loadSuperAgent();
   if(location.pathname==='/inbox')$('inboxButton').click();
-  setInterval(()=>{if(!document.hidden)void loadInbox()},25000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void loadInbox()});
+  void loadPlan();
+  setInterval(()=>{if(!document.hidden){void loadInbox();void loadPlan()}},25000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){void loadInbox();void loadPlan()}});
   // Native Codex capabilities, /goal management, slash menu, and /plugins search (device-isolated).
   const capabilitiesByMachine=new Map();
   let attachedMentions=[],slashItems=[],slashIndex=0,goalBusy=false,activePluginDetail=null;

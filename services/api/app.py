@@ -25,6 +25,7 @@ from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin, start_forward_cleanup
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
+from plan_mode import PlanMixin, PlanStore, start_plan_watch_loop
 from team_share import (
     SHARED_MACHINE_PREFIX,
     TeamShareMixin,
@@ -162,7 +163,7 @@ def known_task(task_id: str) -> bool:
     )
 
 
-class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
     package_dispatch_supported = True
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
@@ -171,6 +172,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
     machine_names = MachineNames(PREFERENCES)
     team_store = TeamShareStore(os.environ.get("VOICEIDE_TEAM_SHARES", str(PREFERENCES / "team-shares.sqlite3")))
     super_agent_store = SuperAgentStore(os.environ.get("VOICEIDE_SUPER_AGENT", str(PREFERENCES / "super-agent.sqlite3")))
+    plan_store = PlanStore(os.environ.get("VOICEIDE_PLANS", str(PREFERENCES / "plan-mode.sqlite3")))
     super_agent_bridge_request = staticmethod(bridge_request)
     super_agent_workspace_machines = staticmethod(workspace_machines)
     # Phone notifications: each login's devices, and the key the push services check (made on first use).
@@ -571,6 +573,8 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
         if self.team_get(path):
             return
         if self.super_agent_get(path):
+            return
+        if self.plan_get(path, parse_qs(url.query)):
             return
         if path == '/api/codex/events':
             machine, _, error = self.machine_target()
@@ -1022,6 +1026,8 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             return
         if self.super_agent_post(path):
             return
+        if self.plan_post(path):
+            return
         if self.meeting_post(path, self.dispatch_meeting):
             return
         if path == "/api/codex/machine-name":
@@ -1470,6 +1476,13 @@ if __name__ == "__main__":
         reply_package_fn=reply_sender(Handler),
         package_dispatch_fn=package_dispatcher(Handler),
         spawn_route_fn=lambda user, message: receive(Handler, user, message),
+    )
+    start_plan_watch_loop(
+        plan_store=Handler.plan_store,
+        lookup_workspace=Handler.lookup_workspace,
+        workspace_machines_fn=workspace_machines,
+        bridge_request_fn=bridge_request,
+        team_store=Handler.team_store,
     )
     prewarm_all_user_summaries(
         store=Handler.super_agent_store,
