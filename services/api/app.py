@@ -23,6 +23,7 @@ from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin
+from super_agent import SuperAgentMixin, SuperAgentStore
 from team_share import (
     SHARED_MACHINE_PREFIX,
     TeamShareMixin,
@@ -132,12 +133,15 @@ def known_task(task_id: str) -> bool:
     )
 
 
-class Handler(TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+class Handler(SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
     archive_store = ArchiveStore(PREFERENCES)
     machine_names = MachineNames(PREFERENCES)
     team_store = TeamShareStore(os.environ.get("VOICEIDE_TEAM_SHARES", str(PREFERENCES / "team-shares.sqlite3")))
+    super_agent_store = SuperAgentStore(os.environ.get("VOICEIDE_SUPER_AGENT", str(PREFERENCES / "super-agent.sqlite3")))
+    super_agent_bridge_request = staticmethod(bridge_request)
+    super_agent_workspace_machines = staticmethod(workspace_machines)
     # Phone notifications: each login's devices, and the key the push services check (made on first use).
     push_store = PushStore(PREFERENCES / "push")
     push_key_path = PREFERENCES / "push" / "vapid.json"
@@ -533,6 +537,8 @@ class Handler(TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin,
             return
         if self.team_get(path):
             return
+        if self.super_agent_get(path):
+            return
         if path == '/api/codex/events':
             machine, _, error = self.machine_target()
             if error:
@@ -919,6 +925,8 @@ class Handler(TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin,
         if self.inbox_post(path):
             return
         if self.team_post(path):
+            return
+        if self.super_agent_post(path):
             return
         if self.meeting_post(path, self.dispatch_meeting):
             return

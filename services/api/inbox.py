@@ -142,6 +142,12 @@ class InboxMixin:
                 msgs = _load_inbox(to_user)
                 msgs.insert(0, msg)
                 _save_inbox(to_user, msgs)
+            hook = getattr(self, "on_inbox_received", None)
+            if callable(hook):
+                try:
+                    hook(to_user, dict(msg))
+                except Exception:
+                    pass
             self.send_json(200, {"ok": True, "id": msg["id"]})
             return True
 

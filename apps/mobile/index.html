@@ -1028,6 +1028,29 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 #inboxDialog,#forwardDialog{width:min(94vw,560px);max-height:84dvh;overflow:auto}
 #inboxClose,#forwardClose{display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;min-height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2)}
 #inboxClose svg,#forwardClose svg{width:18px;height:18px}
+.super-agent-card{margin:0 0 12px;padding:11px 13px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.super-agent-head{display:flex;align-items:center;gap:10px;cursor:pointer}
+.super-agent-head input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--accent);cursor:pointer}
+.super-agent-head-text{flex:1;min-width:0}
+.super-agent-head-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--ink)}
+.super-agent-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;background:var(--surface-strong);color:var(--muted)}
+.super-agent-pill[data-on="1"]{background:var(--ok-soft);color:var(--ok)}
+.super-agent-sub{margin-top:2px;font-size:11.5px;color:var(--muted);line-height:1.35}
+.super-agent-opts{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.super-agent-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);cursor:pointer}
+.super-agent-check input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+.super-agent-rules-row{display:flex;gap:6px;align-items:center}
+.super-agent-rules-row input{flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--field-bg);color:var(--ink);font-size:12.5px}
+.super-agent-rules-row button{flex:none;padding:7px 12px;min-height:32px;border-radius:10px;font-size:12px}
+.super-agent-status{margin:0;font-size:11.5px;color:var(--muted)}
+.super-agent-status:empty{display:none}
+.inbox-agent-tag{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:500;width:fit-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-strong);color:var(--ink-2)}
+.inbox-agent-tag[data-st="routed"],.inbox-agent-tag[data-st="new_thread"]{background:var(--ok-soft);color:var(--ok)}
+.inbox-agent-tag[data-st="held"],.inbox-agent-tag[data-st="failed"]{background:var(--warn-soft);color:var(--warn)}
+.inbox-agent-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;padding:9px 12px;border-radius:12px;font-size:12px;background:var(--surface);border:1px solid var(--line);color:var(--ink-2)}
+.inbox-agent-banner[data-st="routed"],.inbox-agent-banner[data-st="new_thread"]{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.inbox-agent-banner[data-st="held"],.inbox-agent-banner[data-st="failed"]{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.inbox-agent-banner button{margin-left:auto;padding:4px 10px;min-height:28px;border-radius:999px;font-size:11.5px}
 .inbox-list{display:flex;flex-direction:column;gap:8px}
 .inbox-item{display:flex;flex-direction:column;gap:4px;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);text-align:left}
 :where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .inbox-item:hover{background:var(--surface-hover)}
@@ -1309,7 +1332,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
 <dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5"></textarea><div id="forwardError" class="compose-error" role="alert"></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
-<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
+<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="Super Agent 消息托管"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox"><span class="super-agent-head-text"><span class="super-agent-head-title">Super Agent 消息托管<span id="superAgentPill" class="super-agent-pill">未开启</span></span><span class="super-agent-sub">自动识别队友转发的协作消息并派发到最匹配的会话</span></span></label><div id="superAgentOpts" class="super-agent-opts hidden"><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="路由偏好（可选），例如：网页端问题发给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
     <div class="settings-head"><h2 id="goalDialogTitle">设置原生 Codex 目标 (/goal)</h2><button id="goalClose" type="button" aria-label="关闭目标窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -4793,11 +4816,54 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('quickReply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('quickReply').value.trim())void sendQuickChat()}});
   // Cross-user forwarding & homepage inbox.
   let inboxMessages=[],inboxUnread=0,activeInboxMsg=null,inboxUsersCache=null;
+  let superAgentCfg={enabled:false,allow_new_thread:true,rules:''},inboxPollTimer=null;
   function renderInboxBadge(){
     $('inboxBadge').textContent=inboxUnread>99?'99+':String(inboxUnread);
     $('inboxBadge').classList.toggle('hidden',!inboxUnread);
     $('inboxButton').classList.toggle('has-unread',inboxUnread>0);
-    $('inboxButton').title=inboxUnread?'收到 '+inboxUnread+' 条未读转发消息':'收到的转发消息';
+    const hostNote=superAgentCfg.enabled?'（Super Agent 托管中）':'';
+    $('inboxButton').title=(inboxUnread?'收到 '+inboxUnread+' 条未读转发消息':'收到的转发消息')+hostNote;
+  }
+  function renderSuperAgentPanel(){
+    const on=Boolean(superAgentCfg.enabled);
+    const en=$('superAgentEnabled'),an=$('superAgentAllowNew'),ru=$('superAgentRules'),pill=$('superAgentPill'),opts=$('superAgentOpts');
+    if(!en)return;
+    en.checked=on;
+    if(an)an.checked=superAgentCfg.allow_new_thread!==false;
+    if(ru&&document.activeElement!==ru)ru.value=superAgentCfg.rules||'';
+    if(pill){pill.textContent=on?'托管中':'未开启';pill.dataset.on=on?'1':'0'}
+    if(opts)opts.classList.toggle('hidden',!on);
+    renderInboxBadge();
+  }
+  async function loadSuperAgent(){
+    try{
+      const d=await api('/api/super-agent');
+      if(d&&d.config){superAgentCfg=d.config;renderSuperAgentPanel()}
+    }catch{}
+  }
+  async function saveSuperAgent(patch,statusText){
+    const st=$('superAgentStatus');
+    if(st)st.textContent='保存中…';
+    try{
+      const d=await api('/api/super-agent/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
+      if(d&&d.config){superAgentCfg=d.config;renderSuperAgentPanel()}
+      if(st)st.textContent=statusText||'已保存';
+    }catch(err){if(st)st.textContent='保存失败：'+(err.message||'请重试')}
+  }
+  $('superAgentEnabled')?.addEventListener?.('change',e=>{const on=e.target.checked;superAgentCfg={...superAgentCfg,enabled:on};renderSuperAgentPanel();void saveSuperAgent({enabled:on},on?'已开启自动消息托管':'已关闭自动消息托管')});
+  $('superAgentAllowNew')?.addEventListener?.('change',e=>{void saveSuperAgent({allow_new_thread:e.target.checked},'已更新偏好')});
+  $('superAgentSave')?.addEventListener?.('click',()=>{void saveSuperAgent({rules:$('superAgentRules')?.value||''},'路由偏好已保存')});
+  function agentStatusText(ag){
+    if(!ag||!ag.status)return '';
+    if(ag.status==='routing')return 'Super Agent 正在匹配会话…';
+    if(ag.status==='routed'||ag.status==='new_thread'){
+      const prov=providerNames[ag.provider]||'';
+      const where=[prov?'['+prov+']':'',ag.project_name||'',ag.thread_title||''].filter(Boolean).join(' ');
+      return (ag.status==='new_thread'?'已自动新建 → ':'已自动转至 → ')+(where||'目标会话');
+    }
+    if(ag.status==='held')return '已暂存待确认'+(ag.reason?'：'+ag.reason:'');
+    if(ag.status==='failed')return '自动转发未完成'+(ag.reason?'：'+ag.reason:'');
+    return '';
   }
   async function loadInbox(){
     try{
@@ -4805,7 +4871,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       inboxMessages=Array.isArray(data.messages)?data.messages:[];
       inboxUnread=Number(data.unread)||0;
       renderInboxBadge();
-      if($('inboxDialog').open&&!$('inboxListView').classList.contains('hidden'))renderInboxList();
+      if($('inboxDialog').open){
+        if(!$('inboxListView').classList.contains('hidden'))renderInboxList();
+        else if(activeInboxMsg){const fresh=inboxMessages.find(m=>m.id===activeInboxMsg.id);if(fresh){activeInboxMsg=fresh;renderInboxAgentBanner(fresh)}}
+      }
+      if(inboxMessages.some(m=>m.agent?.status==='routing')&&!inboxPollTimer){
+        inboxPollTimer=setTimeout(()=>{inboxPollTimer=null;void loadInbox()},2500);
+      }
     }catch{}
   }
   async function openForwardDialog(text){
@@ -4847,6 +4919,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       card.append(top);
       if(msg.note){const n=document.createElement('div');n.className='inbox-item-note';n.textContent='附言：'+msg.note;card.append(n)}
       const prev=document.createElement('div');prev.className='inbox-item-preview';prev.textContent=msg.text;card.append(prev);
+      const agTxt=agentStatusText(msg.agent);
+      if(agTxt){const tag=document.createElement('div');tag.className='inbox-agent-tag';tag.dataset.st=msg.agent.status||'';tag.textContent=agTxt;if(msg.agent.reason)tag.title=msg.agent.reason;card.append(tag)}
       card.onclick=()=>openInboxDetail(msg);
       list.append(card);
     }
@@ -4873,6 +4947,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const body=$('inboxDetailBody');
     if(markdown){body.className='inbox-detail-body markdown';body.innerHTML=markdown.render(msg.text)}
     else{body.className='inbox-detail-body';body.textContent=msg.text}
+    renderInboxAgentBanner(msg);
     $('inboxError').textContent='';
     fillInboxTargets();
     if(!msg.read){
@@ -4880,7 +4955,41 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       void api('/api/inbox/'+msg.id+'/read',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(d=>{if(typeof d.unread==='number'){inboxUnread=d.unread;renderInboxBadge()}}).catch(()=>{});
     }
   }
-  $('inboxButton').onclick=()=>{renderInboxList();$('inboxDialog').showModal();$('inboxDialog').focus({preventScroll:true});void loadInbox()};
+  function renderInboxAgentBanner(msg){
+    const box=$('inboxAgentBanner');if(!box)return;
+    const ag=msg?.agent,txt=agentStatusText(ag);
+    if(!txt){box.classList.add('hidden');box.replaceChildren();return}
+    box.classList.remove('hidden');box.dataset.st=ag.status||'';
+    const info=document.createElement('span');
+    info.textContent=txt+(ag.reason&&(ag.status==='routed'||ag.status==='new_thread')?' · '+ag.reason:'');
+    box.replaceChildren(info);
+    if(ag.thread_id){
+      const go=document.createElement('button');go.type='button';go.className='secondary';go.textContent='打开目标会话';
+      go.onclick=async()=>{
+        $('inboxDialog').close();
+        await loadProjects(false);
+        const found=findThread(ag.thread_id);
+        if(found)await openThread(found.project,found.thread);
+      };
+      box.append(go);
+    }
+  }
+  $('inboxAutoRoute').onclick=async()=>{
+    if(!activeInboxMsg)return;
+    const btn=$('inboxAutoRoute'),msg=activeInboxMsg;
+    $('inboxError').textContent='';btn.disabled=true;btn.textContent='分派中…';
+    try{
+      const d=await api('/api/super-agent/route/'+msg.id,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      if(d&&d.agent){
+        msg.agent=d.agent;
+        if(d.ok)msg.read=true;
+        renderInboxAgentBanner(msg);
+        void loadInbox();void loadProjects(true);
+      }
+    }catch(err){$('inboxError').textContent='自动分派失败：'+err.message}
+    finally{btn.disabled=false;btn.textContent='AI 自动分派'}
+  };
+  $('inboxButton').onclick=()=>{renderSuperAgentPanel();renderInboxList();$('inboxDialog').showModal();$('inboxDialog').focus({preventScroll:true});void loadInbox();void loadSuperAgent()};
   $('inboxClose').onclick=()=>$('inboxDialog').close();
   $('inboxBack').onclick=()=>renderInboxList();
   $('inboxCopy').onclick=async()=>{if(!activeInboxMsg)return;try{await copyReply(activeInboxMsg.text);$('inboxCopy').textContent='已复制';setTimeout(()=>$('inboxCopy').textContent='复制',1500)}catch{$('inboxError').textContent='复制失败'}};
@@ -4907,7 +5016,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         const found=findThread(targetId);
         if(!found)throw new Error('找不到所选会话');
         const mode=isRunning(found.thread)?'queue':'immediate';
-        const data=await api('/api/codex/threads/'+found.thread.id+'/turns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode})});
+        const data=await api('/api/codex/threads/'+found.thread.id+'/turns',{machine:found.thread._machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode})});
         $('inboxDialog').close();
         await openThread(found.project,found.thread);
         await afterSubmit(data,{kind:'reply',threadId:found.thread.id,projectName:found.project.name,title:found.thread.title,text});
@@ -4928,6 +5037,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   syncQuickModelUI();
   void loadModels();
   void loadInbox();
+  void loadSuperAgent();
   setInterval(()=>{if(!document.hidden)void loadInbox()},25000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void loadInbox()});
   // Native Codex capabilities, /goal management, slash menu, and /plugins search (device-isolated).
