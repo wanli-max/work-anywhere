@@ -69,6 +69,10 @@ class ForwardStore:
                     CREATE INDEX IF NOT EXISTS dispatch_message ON dispatches(recipient,message_id);
                     CREATE TABLE IF NOT EXISTS reply_plans(sender TEXT NOT NULL,request_id TEXT NOT NULL,
                     context TEXT NOT NULL,selection TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(sender,request_id));
+                    CREATE TABLE IF NOT EXISTS reply_actions(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,watch TEXT NOT NULL,repeat_of TEXT,operation_id TEXT NOT NULL,
+                    created REAL NOT NULL,PRIMARY KEY(sender,request_id));
+                    CREATE INDEX IF NOT EXISTS reply_action_message ON reply_actions(sender,message_id);
                     CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
                     CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
@@ -307,6 +311,48 @@ class ForwardStore:
             db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id=?", (draft_id,))
             db.execute('DELETE FROM drafts WHERE id=?', (draft_id,))
             return message, True
+
+    @staticmethod
+    def _reply_action(row):
+        if row is None: return None
+        result = dict(row)
+        result['watch'] = json.loads(result['watch'])
+        result['state'] = 'accepted' if result.get('reply_msg_id') else 'pending'
+        return result
+
+    def reply_action(self, sender, message_id, request_id=None):
+        if request_id is not None: identifier(request_id)
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reply_actions'").fetchone(): return None
+            extra = ' AND a.request_id=?' if request_id else ''
+            row = db.execute('SELECT a.*,r.message_id AS reply_msg_id FROM reply_actions a LEFT JOIN receipts r '
+                'ON r.sender=a.sender AND r.request_id=a.operation_id WHERE a.sender=? AND a.message_id=?' + extra
+                + ' ORDER BY a.rowid DESC LIMIT 1', (sender, message_id, request_id) if request_id else (sender, message_id)).fetchone()
+        return self._reply_action(row)
+
+    def begin_reply_action(self, sender, message_id, request_id, watch, *, repeat_of=None, prior_reply=None, operation_id):
+        identifier(request_id); identifier(operation_id)
+        with self._db(write=True) as db:
+            prior = db.execute('SELECT a.*,r.message_id AS reply_msg_id FROM reply_actions a LEFT JOIN receipts r '
+                'ON r.sender=a.sender AND r.request_id=a.operation_id WHERE a.sender=? AND a.request_id=?', (sender, request_id)).fetchone()
+            if prior:
+                saved = self._reply_action(prior)
+                if saved['message_id'] != message_id or saved['watch']['reply_to'] != watch['reply_to'] or saved['repeat_of'] != repeat_of:
+                    raise ForwardError(409, '同一回复操作不能更改原消息、接收人或再次发送依据')
+                return saved
+            latest = db.execute('SELECT a.*,r.message_id AS reply_msg_id FROM reply_actions a LEFT JOIN receipts r '
+                'ON r.sender=a.sender AND r.request_id=a.operation_id WHERE a.sender=? AND a.message_id=? '
+                'ORDER BY a.rowid DESC LIMIT 1', (sender, message_id)).fetchone()
+            predecessor = latest['reply_msg_id'] if latest else prior_reply
+            if latest and not predecessor:
+                raise ForwardError(409, '已有回复操作尚未确认，请核对原操作，不要另建一次发送')
+            if predecessor != repeat_of:
+                raise ForwardError(409, '回复记录已变化，请核对后明确选择再次发送')
+            db.execute('INSERT INTO reply_actions VALUES(?,?,?,?,?,?,?)',
+                (sender, request_id, message_id, json.dumps(watch, ensure_ascii=False), repeat_of, operation_id, time.time()))
+            return {'sender': sender, 'request_id': request_id, 'message_id': message_id, 'watch': dict(watch),
+                    'repeat_of': repeat_of, 'operation_id': operation_id, 'created': time.time(), 'reply_msg_id': None, 'state': 'pending'}
 
     def reply_selection(self, sender, request_id, context, selection=None):
         identifier(request_id); intent = fingerprint(context)

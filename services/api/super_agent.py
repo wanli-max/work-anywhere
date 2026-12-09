@@ -452,7 +452,7 @@ class SuperAgentStore:
     def get_latest_watch(self, user: str, msg_id: str) -> dict | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM agent_watches WHERE user=? AND msg_id=? ORDER BY created_at DESC LIMIT 1",
+                "SELECT * FROM agent_watches WHERE user=? AND msg_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (user, msg_id),
             ).fetchone()
             return dict(row) if row else None
@@ -608,12 +608,16 @@ def _update_inbox_agent_state(
     mark_read: bool = False,
     mark_unread: bool = False,
     merge: bool = False,
+    expected_binding: dict | None = None,
 ) -> bool:
     with INBOX_STORE_LOCK:
         msgs = _load_inbox(user)
         changed = False
         for m in msgs:
             if m.get("id") == msg_id:
+                current = m.get('agent') if isinstance(m.get('agent'), dict) else {}
+                if expected_binding and any(current.get(key) and current[key] != value for key, value in expected_binding.items()):
+                    return False
                 if merge and isinstance(m.get("agent"), dict):
                     merged = dict(m["agent"])
                     merged.update(agent_info)
@@ -1480,82 +1484,14 @@ def start_watch_loop(
 
 
 def forward_latest_reply_for_msg(
-    user: str,
-    msg_id: str,
-    *,
-    to_user: str = "",
-    store: SuperAgentStore,
-    lookup_workspace,
-    workspace_machines_fn,
-    bridge_request_fn,
-    team_store,
+    user: str, msg_id: str, *, to_user: str = '', request_id=None, repeat_of=None,
+    store: SuperAgentStore, lookup_workspace, workspace_machines_fn, bridge_request_fn,
+    team_store, reply_package_fn=None, forward_store=None,
 ) -> tuple[int, dict]:
-    """Manually extract & forward the latest assistant reply from the routed thread for `msg_id`."""
-    with INBOX_STORE_LOCK:
-        msgs = _load_inbox(user)
-        msg = next((m for m in msgs if m.get("id") == msg_id), None)
-    if not msg:
-        return 404, {"error": "消息不存在"}
-    agent = msg.get("agent") if isinstance(msg.get("agent"), dict) else {}
-    machine_id = agent.get("machine_id") or ""
-    thread_id = agent.get("thread_id") or ""
-    if not machine_id or not thread_id:
-        return 400, {"error": "该消息尚未绑定目标会话，无法提取回复"}
-
-    target_user = (to_user or agent.get("reply_to") or msg.get("from") or "").strip()
-    known = _known_users()
-    if not target_user or target_user not in known or target_user == user:
-        return 400, {"error": "请选择有效的转发接收用户"}
-
-    m = _resolve_machine_endpoint(
-        user,
-        machine_id,
-        lookup_workspace=lookup_workspace,
-        workspace_machines_fn=workspace_machines_fn,
-        team_store=team_store,
-    )
-    if not m:
-        return 503, {"error": "目标设备当前不在线"}
-
-    hcode, hdata = bridge_request_fn(f"/threads/{thread_id}?limit=20", base=m["base"], token_file=m["token_file"])
-    if hcode != 200 or not isinstance(hdata, dict) or not isinstance(hdata.get("messages"), list):
-        return 502, {"error": "无法读取目标会话消息"}
-
-    watch = store.get_latest_watch(user, msg_id)
-    sent_prefix = (watch.get("sent_text_prefix") if watch else "") or _format_forwarded_text(msg)[:160]
-    reply_text = _extract_completed_reply(
-        hdata["messages"],
-        sent_text_prefix=sent_prefix,
-        prior_assistant_id="",
-        fallback_final_message="",
-    )
-    if not reply_text:
-        return 409, {"error": "目标会话尚未产生新的回复"}
-
-    fake_watch = {
-        "user": user,
-        "msg_id": msg_id,
-        "reply_to": target_user,
-        "project_name": agent.get("project_name") or "",
-        "thread_title": agent.get("thread_title") or "",
-    }
-    delivered = _deliver_auto_reply(fake_watch, reply_text)
-    now = int(time.time())
-    preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
-    store.cancel_watch_by_msg(user, msg_id)
-    patch = {
-        "reply_status": "sent",
-        "reply_to": target_user,
-        "reply_msg_id": delivered["id"],
-        "reply_preview": preview,
-        "reply_at": now,
-        "reply_error": "",
-        "updated_at": now,
-    }
-    _update_inbox_agent_state(user, msg_id, patch, merge=True)
-    updated_agent = dict(agent)
-    updated_agent.update(patch)
-    return 200, {"ok": True, "reply_msg_id": delivered["id"], "agent": updated_agent}
+    from forward_manual_reply import send
+    return send(user, msg_id, to_user=to_user, request_id=request_id, repeat_of=repeat_of,
+                store=store, bridge_request_fn=bridge_request_fn,
+                reply_package_fn=reply_package_fn, forward_store=forward_store)
 
 
 def route_inbox_message(
@@ -1988,6 +1924,13 @@ class SuperAgentMixin:
             self._spawn_super_agent_route(target_user, msg)
 
     def super_agent_get(self, path: str) -> bool:
+        reply_match = re.fullmatch(r'/api/super-agent/reply/([0-9a-f-]{36})', path)
+        if reply_match:
+            from inbox import _forward_store
+            from forward_manual_reply import status
+            code, payload = status(self.workspace()[0], reply_match.group(1), _forward_store())
+            self.send_json(code, payload)
+            return True
         if path == "/api/super-agent":
             me = self.workspace()[0]
             self.send_json(200, {
@@ -2161,11 +2104,18 @@ class SuperAgentMixin:
             if body is None:
                 return True
             me = self.workspace()[0]
-            to_user = body.get("to") if isinstance(body.get("to"), str) else ""
+            if set(body) - {'to', 'request_id', 'repeat_of'} or ('to' in body and not isinstance(body['to'], str)):
+                self.send_json(400, {'error': '回复转发参数无效'})
+                return True
+            from inbox import _forward_store
+            from forward_reply import reply_sender
+            to_user = body.get('to') or ''
             code, payload = forward_latest_reply_for_msg(
                 me,
                 msg_id,
                 to_user=to_user,
+                request_id=body.get('request_id'), repeat_of=body.get('repeat_of'),
+                reply_package_fn=reply_sender(type(self)), forward_store=_forward_store(),
                 store=self.super_agent_store,
                 lookup_workspace=self.lookup_workspace,
                 workspace_machines_fn=self.super_agent_workspace_machines,

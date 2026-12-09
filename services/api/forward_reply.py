@@ -21,7 +21,7 @@ def _final(rows):
     raise ForwardError(409, '尚未确认此任务的最终回复消息，请保留原消息后重试')
 
 
-def select_message(messages, watch, job=None):
+def select_message(messages, watch, job=None, *, confirmed_export=False):
     rows = [row for row in (messages or []) if isinstance(row, dict)]
     job = job or {}
     if job.get('reply_identity_pending') is True:
@@ -33,6 +33,15 @@ def select_message(messages, watch, job=None):
     if explicit:
         matches = [row for row in rows if row.get('id') == explicit and _candidate(row)]
         if len(matches) == 1: return _final(matches)
+        # Only the authenticated executor's completed-task identity can select
+        # an off-page reply. Its actual content/role still must be returned by
+        # the scoped source export, never by a final_message/body fallback.
+        if (confirmed_export and explicit == job.get('reply_message_id')
+                and job.get('status') in ('completed', 'delivered')
+                and isinstance(explicit, str) and 1 <= len(explicit) <= 256
+                and not any(ord(char) < 32 for char in explicit)
+                and not any(row.get('id') == explicit for row in rows)):
+            return {'id': explicit}
         raise ForwardError(409, '任务回复尚未出现在可导出的历史中，请稍后重试')
     turn = job.get('reply_turn_id') or job.get('current_turn_id')
     if turn:
@@ -78,11 +87,15 @@ def send_reply(handler_type, watch, messages, job=None, *, store, eligible, requ
         return sent
     if selection is None and resume_only: return None
     if selection is None:
-        chosen = select_message(messages, watch, job)
+        chosen = select_message(messages, watch, job, confirmed_export=True)
         selection = store.reply_selection(user, operation, context, {'source_machine_id': watch['machine_id'],
             'source_thread_id': watch['thread_id'], 'message_ids': [chosen['id']]})
     try:
         draft = prepare(account_context(handler_type, user), {'request_id': operation, **selection}, store)
+        exported = draft.get('package', {}).get('messages', [])
+        if len(exported) != 1 or exported[0].get('role') != 'assistant':
+            store.clear_failed_reply_staging(user, operation)
+            raise ForwardError(409, '源消息不是已确认的助手回复，未转发其他角色内容')
         if draft['package'].get('issues'):
             store.clear_failed_reply_staging(user, operation)
             raise ForwardError(422, '回复中有不可用附件，请在原会话确认后重试；未仅转发正文', draft['package']['issues'])

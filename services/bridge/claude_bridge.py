@@ -2387,7 +2387,17 @@ def export_forward(thread_id, payload):
     messages = item['messages']
     native_history = bool(item.get('native_path') and Path(item['native_path']).is_file())
     if native_history:
-        messages = native_sessions.history(item)
+        try: messages = native_sessions.history(item)
+        except (OSError, ValueError, sqlite3.Error):
+            confirmed = {job.get('reply_message_id') for job in all_jobs
+                if job.get('status') == 'completed' and not job.get('reply_export_error')
+                and isinstance(job.get('reply_snapshot'), dict)
+                and job['reply_snapshot'].get('id') == job.get('reply_message_id')
+                and job['reply_snapshot'].get('role') == 'assistant'
+                and job['reply_snapshot'].get('phase') == 'final_answer'}
+            if not set(wanted) <= confirmed:
+                raise forward_export.ExportError(503, '原生历史暂不可用，未使用其他消息代替') from None
+            messages = []
     elif item.get('provider') == 'gemini':
         messages = native_sessions.visible_messages(messages)
     selected, seen = [], set()

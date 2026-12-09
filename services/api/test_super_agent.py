@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -106,12 +107,20 @@ class SuperAgentTests(unittest.TestCase):
                         "thread_id": t_work,
                         "status": job_state["status"],
                         "final_message": job_state["final_message"],
+                        "reply_message_id": job_state.get("reply_message_id"),
                     })
                 return self._send(404, {"error": "Not found"})
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length)) if length else {}
+                if self.path == f"/threads/{t_work}/forward":
+                    ids = body.get('message_ids') or []
+                    selected = [row for row in thread_history if row['id'] in ids]
+                    if len(selected) != len(ids): return self._send(409, {'error': 'Message unavailable'})
+                    return self._send(200, {'version': 1, 'package': {'version': 1, 'source_thread_id': t_work,
+                        'messages': [{key: row[key] for key in ('id', 'role', 'text')} | {'attachments': [], 'links': []}
+                                     for row in selected], 'issues': []}, 'assets': []})
                 if self.path == f"/threads/{t_work}/turns":
                     # Simulate a 409 race on immediate -> Super Agent must auto-retry with queue!
                     if body.get("mode") == "immediate" and not received_turns:
@@ -269,12 +278,17 @@ class SuperAgentTests(unittest.TestCase):
 
                     # 2c. Manual one-click reply forward endpoint works too
                     thread_history.append({"id": "a-new-2", "role": "assistant", "phase": "final_answer", "text": "补充：手机端也已验证通过"})
-                    st_man, man_res = req_json("wanli", f"/api/super-agent/reply/{msg_id}", {"to": "yuhao"})
+                    job_state['reply_message_id'] = 'a-new-2'
+                    st_man, man_res = req_json("wanli", f"/api/super-agent/reply/{msg_id}", {
+                        'to': 'yuhao', 'request_id': uuid.uuid4().hex, 'repeat_of': reply_msg['id']})
                     self.assertEqual(st_man, 200)
                     self.assertTrue(man_res["ok"])
                     _, yuhao_ib2 = req_json("yuhao", "/api/inbox")
                     self.assertEqual(len(yuhao_ib2["messages"]), 2)
-                    self.assertEqual(yuhao_ib2["messages"][0]["text"], "补充：手机端也已验证通过")
+                    manual = yuhao_ib2['messages'][0]
+                    self.assertEqual(manual['forward_package']['messages'][0]['text'], '补充：手机端也已验证通过')
+                    self.assertEqual(manual['forward_package']['messages'][0]['id'], 'a-new-2')
+                    self.assertEqual(manual['forward_package']['assets'], [])
 
                     # 3. Trivial confirmation message -> zero-token no_action, NOT dispatched!
                     prompts_before_ack = len(seen_prompts)

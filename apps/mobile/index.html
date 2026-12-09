@@ -5700,6 +5700,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(msg.attachments_expires_at&&!expired){const expiry=document.createElement('p');expiry.className='goal-cap-note';expiry.textContent='附件保留至 '+new Date(msg.attachments_expires_at*1000).toLocaleString()+'，删除消息也会删除其附件副本。';box.append(expiry)}
   }
   async function openInboxDetail(msg){
+    if(inboxDeliveryBusy)return;
     activeInboxMsg=msg;
     $('inboxTitle').textContent='消息详情';
     $('inboxListView').classList.add('hidden');$('inboxDetailView').classList.remove('hidden');
@@ -5715,10 +5716,60 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('inboxError').textContent='';
     fillInboxTargets();
     const deliveryEpoch=++inboxDeliveryEpoch;
+    if(msg.agent?.thread_id&&!msg.human_notice)void restoreInboxReply(msg,deliveryEpoch);
     if(msg.forward_package?.version===1)void restoreInboxDelivery(msg,deliveryEpoch);else renderInboxDelivery();
     if(!msg.read){
       msg.read=true;inboxUnread=Math.max(0,inboxUnread-1);renderInboxBadge();
       void api('/api/inbox/'+msg.id+'/read',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(d=>{if(typeof d.unread==='number'){inboxUnread=d.unread;renderInboxBadge()}}).catch(()=>{});
+    }
+  }
+  const inboxReplyActions=new Map();
+  function replyActionState(msg){
+    if(!inboxReplyActions.has(msg.id))inboxReplyActions.set(msg.id,{loading:true,attempt:null});
+    return inboxReplyActions.get(msg.id);
+  }
+  async function restoreInboxReply(msg,epoch){
+    const state=replyActionState(msg);if(state.restoring)return;state.restoring=true;state.loading=true;
+    const visible=()=>activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch&&$('inboxDialog').open;
+    try{
+      const data=await api('/api/super-agent/reply/'+msg.id,{machine:''});
+      if(data.action){
+        state.attempt=data.action;
+        if(data.action.state==='accepted'&&(!msg.agent?.job_id||msg.agent.job_id===data.action.job_id))msg.agent={...msg.agent,reply_status:'sent',reply_msg_id:data.action.reply_msg_id,reply_request_id:data.action.request_id};
+      }
+      state.loading=false;state.failed=false;
+    }catch(error){state.failed=true;if(visible())$('inboxError').textContent='无法核对回复转发记录，请重试核对：'+error.message}
+    finally{state.restoring=false;if(visible())renderInboxAgentBanner(msg)}
+  }
+  async function sendInboxReply(msg){
+    const state=replyActionState(msg);if(inboxDeliveryBusy)return;
+    const epoch=inboxDeliveryEpoch,visible=()=>activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch&&$('inboxDialog').open;
+    if(state.loading||state.failed){await restoreInboxReply(msg,epoch);return}
+    let attempt=state.attempt;
+    if(!attempt||attempt.state==='accepted'){
+      const predecessor=attempt?.reply_msg_id||(msg.agent?.reply_status==='sent'?msg.agent.reply_msg_id:null);
+      if(predecessor&&!confirm('再次转发会给接收人新增一份完整回复，确定继续？'))return;
+      attempt={request_id:crypto.randomUUID().replaceAll('-',''),to:msg.agent?.reply_to||msg.from,state:'pending',...(predecessor?{repeat_of:predecessor}:{})};state.attempt=attempt;
+    }
+    inboxDeliveryBusy=true;renderInboxDelivery();renderInboxAgentBanner(msg);$('inboxError').textContent='';
+    try{
+      const data=await api('/api/super-agent/reply/'+msg.id,{machine:'',method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({to:attempt.to,request_id:attempt.request_id,...(attempt.repeat_of?{repeat_of:attempt.repeat_of}:{})})});
+      attempt.state='accepted';attempt.reply_msg_id=data.reply_msg_id;
+      if(data.agent)msg.agent=data.agent;
+    }catch(error){
+      // GET observes only. A lost POST response keeps the original request ID;
+      // it never creates a second reply or silently switches source/recipient.
+      try{
+        const data=await api('/api/super-agent/reply/'+msg.id,{machine:''});
+        if(data.action){state.attempt=data.action;attempt=data.action}
+        if(attempt.state==='accepted'&&(!msg.agent?.job_id||!attempt.job_id||msg.agent.job_id===attempt.job_id))msg.agent={...msg.agent,reply_status:'sent',reply_msg_id:attempt.reply_msg_id,reply_request_id:attempt.request_id};
+      }catch{}
+      if(visible()&&attempt.state!=='accepted')$('inboxError').textContent='转发回复尚未确认，重试沿用同一操作：'+error.message;
+    }finally{
+      inboxDeliveryBusy=false;
+      if(visible()){renderInboxDelivery();renderInboxAgentBanner(msg)}
+      void loadInbox();
     }
   }
   function renderInboxAgentBanner(msg){
@@ -5747,16 +5798,15 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       };
       acts.append(cancelBtn);
     }else if(ag.thread_id&&!msg.human_notice&&msg.from){
-      const toName=ag.reply_to||msg.from;
+      const toName=replyActionState(msg).attempt?.to||ag.reply_to||msg.from;
       const fwdBtn=document.createElement('button');fwdBtn.type='button';fwdBtn.className='secondary';
-      fwdBtn.textContent=(ag.reply_status==='sent'?'再次转发最新回复给 ':'转发最新回复给 ')+toName;
-      fwdBtn.onclick=async()=>{
-        $('inboxError').textContent='';fwdBtn.disabled=true;fwdBtn.textContent='转发中…';
-        try{
-          const d=await api('/api/super-agent/reply/'+msg.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:toName})});
-          if(d&&d.agent){msg.agent=d.agent;renderInboxAgentBanner(msg);void loadInbox()}
-        }catch(err){$('inboxError').textContent='转发回复失败：'+err.message;fwdBtn.disabled=false;fwdBtn.textContent='转发最新回复给 '+toName}
-      };
+      const replyState=replyActionState(msg),accepted=replyState.attempt?.state==='accepted'||!replyState.attempt&&ag.reply_status==='sent';
+      if(replyState.loading&&!replyState.failed&&!replyState.restoring)queueMicrotask(()=>{if(replyState.loading&&!replyState.restoring&&activeInboxMsg?.id===msg.id&&$('inboxDialog').open)void restoreInboxReply(msg,inboxDeliveryEpoch)});
+      fwdBtn.dataset.action='forward-latest-reply';
+      fwdBtn.disabled=inboxDeliveryBusy||replyState.loading&&!replyState.failed;
+      fwdBtn.textContent=inboxDeliveryBusy?'正在转发完整回复…':replyState.failed?'重试核对回复转发记录':replyState.loading?'正在核对回复转发记录…':
+        (accepted?'再次转发最新回复给 ':replyState.attempt?'重试同一回复给 ':'转发最新回复给 ')+toName;
+      fwdBtn.onclick=()=>sendInboxReply(msg);
       acts.append(fwdBtn);
     }
     if(ag.thread_id){
@@ -5803,7 +5853,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('inboxBack').onclick=()=>{if(!inboxDeliveryBusy){inboxDeliveryEpoch++;renderInboxList()}};
   $('inboxCopy').onclick=async()=>{if(!activeInboxMsg)return;try{await copyReply(activeInboxMsg.text);$('inboxCopy').textContent='已复制';setTimeout(()=>$('inboxCopy').textContent='复制',1500)}catch{$('inboxError').textContent='复制失败'}};
   $('inboxDelete').onclick=async()=>{
-    if(!activeInboxMsg)return;const id=activeInboxMsg.id;
+    if(!activeInboxMsg||inboxDeliveryBusy)return;const id=activeInboxMsg.id;
     try{
       const d=await api('/api/inbox/'+id+'/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       inboxMessages=inboxMessages.filter(m=>m.id!==id);inboxUnread=typeof d.unread==='number'?d.unread:inboxMessages.filter(m=>!m.read).length;

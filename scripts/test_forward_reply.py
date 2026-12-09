@@ -130,6 +130,52 @@ class ReplyHTTPTests(unittest.TestCase):
         with self.store._db() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM drafts WHERE sender=?', ('alice',)).fetchone()[0], 0)
 
+    def test_exact_completed_reply_can_be_exported_when_omitted_from_the_current_page(self):
+        job = dict(self.source.STATE['jobs'][self.job])
+        message = send_reply(self.fx.fx.case.api_module.Handler, self.watch, self.rows[2:], job,
+                             store=self.store, eligible={'bob'})
+        self.assertEqual(message['forward_package']['messages'][0]['id'], 'assistant-final')
+        self.assertEqual(len(message['forward_package']['assets']), 3)
+
+    def test_only_confirmed_executor_identity_can_use_an_off_page_export(self):
+        for job in ({'status': 'running', 'reply_message_id': 'assistant-final'},
+                    {'status': 'completed', 'reply_message_id': 'assistant-final', 'reply_identity_pending': True},
+                    {'status': 'completed', 'assistant_message_id': 'assistant-final'},
+                    {'status': 'completed', 'reply_message_id': 'assistant-final', 'reply_export_error': {'status': 413}}):
+            with self.assertRaises(ForwardError):
+                send_reply(self.fx.fx.case.api_module.Handler, self.watch, self.rows[2:], job,
+                           store=self.store, eligible={'bob'})
+        self.assertEqual(self.store.list_messages('bob'), [])
+
+    def test_authoritative_completed_snapshot_is_usable_when_native_history_is_unavailable(self):
+        job = self.source.STATE['jobs'][self.job]
+        job['reply_snapshot'] = dict(self.rows[1])
+        native = self.source.ROOT / 'synthetic-native.jsonl'; native.write_text('{}')
+        self.source.STATE['threads'][self.thread]['native_path'] = str(native)
+        with patch.object(self.source.native_sessions, 'history', side_effect=OSError('synthetic unavailable history')):
+            message = send_reply(self.fx.fx.case.api_module.Handler, self.watch, [], dict(job),
+                                 store=self.store, eligible={'bob'})
+        self.assertEqual(message['forward_package']['messages'][0]['text'], self.raw)
+        self.assertEqual(len(message['forward_package']['assets']), 3)
+
+    def test_unavailable_native_history_never_uses_an_unconfirmed_cached_assistant(self):
+        job = dict(self.source.STATE['jobs'][self.job])
+        native = self.source.ROOT / 'synthetic-native.jsonl'; native.write_text('{}')
+        self.source.STATE['threads'][self.thread]['native_path'] = str(native)
+        with patch.object(self.source.native_sessions, 'history', side_effect=OSError('synthetic unavailable history')):
+            with self.assertRaises(ForwardError) as failed:
+                send_reply(self.fx.fx.case.api_module.Handler, self.watch, [], job, store=self.store, eligible={'bob'})
+        self.assertEqual(failed.exception.status, 503)
+        self.assertEqual(self.store.list_messages('bob'), [])
+
+    def test_authoritative_export_cannot_change_the_confirmed_reply_into_user_content(self):
+        self.source.STATE['threads'][self.thread]['messages'][1]['role'] = 'user'
+        job = dict(self.source.STATE['jobs'][self.job])
+        with self.assertRaises(ForwardError):
+            send_reply(self.fx.fx.case.api_module.Handler, self.watch, self.rows[2:], job,
+                       store=self.store, eligible={'bob'})
+        self.assertEqual(self.store.list_messages('bob'), [])
+
     def test_an_existing_reply_operation_cannot_change_recipient_or_collaboration(self):
         operation = uuid.uuid4().hex
         first = self.send(request_id=operation)
