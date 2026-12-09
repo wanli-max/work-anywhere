@@ -84,7 +84,7 @@ class ForwardStore:
 
     @staticmethod
     def _validate_package(package, assets):
-        if not isinstance(package, dict) or package.get('version') != 1: raise ForwardError(400, '不支持的消息包版本')
+        if not isinstance(package, dict) or type(package.get('version')) is not int or package['version'] != 1: raise ForwardError(400, '不支持的消息包版本')
         messages, issues = package.get('messages'), package.get('issues', [])
         if not isinstance(messages, list) or not 1 <= len(messages) <= 100 or not isinstance(issues, list):
             raise ForwardError(400, '请选择有效消息')
@@ -97,6 +97,11 @@ class ForwardStore:
                 raise ForwardError(400, '消息包关联无效')
             text.encode('utf-8'); ids.add(mid); total_text += len(text)
             for aid in attached: refs.add(identifier(aid))
+            links = message.get('links', [])
+            if not isinstance(links, list): raise ForwardError(400, '文件链接关联无效')
+            for link in links:
+                if (not isinstance(link, dict) or not isinstance(link.get('href'), str) or not 1 <= len(link['href']) <= 4096
+                        or identifier(link.get('attachment_id')) not in attached): raise ForwardError(400, '文件链接关联无效')
         if total_text > MAX_TEXT: raise ForwardError(413, '所选消息正文合计超过 32000 字，请减少选择')
         unavailable = set()
         for issue in issues:
@@ -140,7 +145,9 @@ class ForwardStore:
                 if not isinstance(value, str) or len(value) > limit: raise ForwardError(400, '消息包来源无效')
                 source[key] = value
             messages = [{'id': item['id'], 'role': item['role'], 'text': item['text'],
-                         'attachments': list(item.get('attachments', []))} for item in package['messages']]
+                         'attachments': list(item.get('attachments', [])),
+                         'links': [{'href': link['href'], 'attachment_id': link['attachment_id']} for link in item.get('links', [])]}
+                        for item in package['messages']]
             issues = []
             for issue in package.get('issues', []):
                 name, error = issue.get('name', '不可用附件'), issue.get('error', '附件不可用')
@@ -244,7 +251,9 @@ class ForwardStore:
             unresolved = [issue for issue in issues if issue['id'] not in omit]
             if unresolved: raise ForwardError(422, '部分附件不可用；请重试或明确移除后继续', unresolved)
             remap = {meta['id']: uuid.uuid4().hex for meta in package['assets'] if meta['id'] not in omit}
-            messages = [{**message, 'attachments': [remap[aid] for aid in message.get('attachments', []) if aid in remap]}
+            messages = [{**message, 'attachments': [remap[aid] for aid in message.get('attachments', []) if aid in remap],
+                         'links': [{'href': link['href'], 'attachment_id': remap[link['attachment_id']]}
+                                   for link in message.get('links', []) if link['attachment_id'] in remap]}
                         for message in package['messages']]
             if not remap and not any(message['text'].strip() for message in messages): raise ForwardError(400, '没有可转发的正文或附件')
             metadata = [{**meta, 'id': remap[meta['id']]} for meta in package['assets'] if meta['id'] in remap]

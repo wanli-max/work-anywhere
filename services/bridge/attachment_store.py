@@ -203,7 +203,7 @@ class AttachmentStore:
                 enriched.append(item)
         return enriched
 
-    def read(self,thread_id,asset_id):
+    def read(self,thread_id,asset_id,*,max_bytes=None):
         if asset_id is None:raise AttachmentError(400,'无效附件标识')
         asset_id=self._id(asset_id)
         with closing(self._connect()) as db:
@@ -211,6 +211,10 @@ class AttachmentStore:
             if row is None:raise AttachmentError(404,'此会话没有可访问的附件')
             metadata=json.loads(row['metadata']);path=self._path(row)
             limit=MAX_IMAGE_BYTES if metadata['kind']=='image' else MAX_FILE_BYTES
+            if max_bytes is not None:
+                if type(max_bytes) is not int or max_bytes < 0:raise AttachmentError(400,'无效附件读取预算')
+                if metadata['size'] > max_bytes:raise AttachmentError(413,'所选附件合计超过 20 MiB，请减少选择或明确移除此项')
+                limit=min(limit,max_bytes)
             with path.open('rb') as stream:raw=stream.read(limit+1)
             if len(raw)!=metadata['size'] or hashlib.sha256(raw).hexdigest()!=metadata['sha256']:raise AttachmentError(409,'附件字节校验失败')
             return metadata,raw

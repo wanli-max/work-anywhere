@@ -225,7 +225,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
     def machines(self):
         return self.own_machines() + self.shared_machines()
 
-    def machine_target(self):
+    def machine_target(self, wanted=None):
         """Pick the bridge for this request's ?machine= (the first machine when it is absent).
 
         "<machine>/<device>" is an internal-network device that machine relays: its requests go to that machine's
@@ -236,7 +236,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
         machines = self.machines()
         if not machines:
             return None, machines, (503, {"error": "此工作区尚未绑定电脑", "online": False})
-        wanted = parse_qs(urlsplit(self.path).query).get("machine", [None])[0]
+        if wanted is None: wanted = parse_qs(urlsplit(self.path).query).get("machine", [None])[0]
         host_id, relayed, device = (wanted or "").partition("/")
         machine = machines[0] if wanted is None else next((m for m in machines if m["id"] == (host_id if relayed else wanted)), None)
         if machine is not None and relayed:

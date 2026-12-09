@@ -5602,6 +5602,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('inboxDispatch').onclick=async()=>{
     if(!activeInboxMsg)return;
     const targetId=$('inboxTargetThread').value,msg=activeInboxMsg;
+    if(msg.forward_package?.assets?.length){$('inboxError').textContent='此消息包含附件，完整附件交付接口尚未就绪，请勿只发送正文';return}
     const text=(msg.note?'【来自 '+msg.from+' 的转发】'+msg.note+'\n\n':'【来自 '+msg.from+' 的转发】\n')+msg.text;
     $('inboxError').textContent='';$('inboxDispatch').disabled=true;$('inboxDispatch').textContent='发送中…';
     try{

@@ -27,6 +27,7 @@ from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
 import current_turn
 import goal_control
+import forward_export
 import question_replies
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
@@ -926,6 +927,47 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
 
 
 
+def export_forward(thread_id, payload):
+    wanted, _ = forward_export.selection(payload)
+    gemini = GEMINI.has_thread(thread_id)
+    thread = GEMINI.get_thread(thread_id) if gemini else visible_thread(thread_id)
+    if not thread: raise KeyError(thread_id)
+    cursor, cursors, selected, found = None, set(), [], set()
+    with JOBS_LOCK:
+        pending = [dict(job) for job in JOBS.values() if job.get('thread_id') == thread_id and job.get('status') in ('waiting', 'running')]
+    pending_ids = {alias for job in pending if job['status'] == 'waiting' for alias in (job['id'] + ':user', 'local:' + job['id'])}
+    while True:
+        page = GEMINI.history(thread_id, cursor, 20) if gemini else history(thread_id, cursor, 20)
+        current = []
+        queued = {entry['id'] + ':user': entry for entry in page.get('queued_instructions', [])}
+        for original in page.get('messages', []):
+            row = dict(original); mid = row.get('id', '')
+            match = re.fullmatch(r'([0-9a-f]{32}):user', mid)
+            row['_aliases'] = ['local:' + match[1]] if match else []
+            if mid in queued: row['attachments'] = queued[mid].get('attachments', [])
+            if mid in wanted or any(alias in wanted for alias in row['_aliases']):
+                current.append(row); found.add(mid); found.update(row['_aliases'])
+        selected = current + selected
+        if set(wanted) <= found | pending_ids: break
+        cursor = page.get('next_cursor')
+        if not cursor: break
+        if cursor in cursors: raise forward_export.ExportError(503, '源历史分页未完成，请刷新后重试')
+        cursors.add(cursor)
+    for job in sorted(pending, key=lambda entry: entry.get('started_at', 0)):
+        mid = job['id'] + ':user'
+        if job['status'] == 'waiting' and mid not in found and (mid in wanted or 'local:' + job['id'] in wanted):
+            if job.get('draft_text') is None and (job.get('attachments') or job.get('image_paths')):
+                raise forward_export.ExportError(409, '旧排队附件缺少独立正文，请恢复关联后再转发')
+            selected.append({'id': mid, '_aliases': ['local:' + job['id']], 'role': 'user',
+                             'text': user_text(job), 'attachments': job.get('attachments', [])})
+    cwd = thread.get('cwd') or ''
+    project = None if gemini else match_project(cwd, project_roots())
+    root = cwd if gemini else (project or {}).get('root')
+    if not gemini and project is None: cwd = ''
+    return forward_export.build(thread_id, selected, payload, asset_store(), cwd, root=root,
+                                title=thread.get('title') or '', allow_local_links=payload.get('allow_local_links') is not False)
+
+
 def goal_controller(tid):
     if GEMINI.has_thread(tid): raise ValueError('Goal requires Codex')
     thread = visible_thread(tid)
@@ -1134,6 +1176,8 @@ class Handler(BaseHTTPRequestHandler):
         global THREAD_CACHE_AT, PROJECTS_SNAPSHOT_AT
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if forward_export.handle(self, urlsplit(self.path).path, export_forward):
+            return
         rename_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/rename", self.path)
         if rename_match:
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":

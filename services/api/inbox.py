@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 from forward_store import ForwardStore, ForwardError
+from forward_prepare import prepare as prepare_forward
 
 INBOX_DIR = Path(os.environ.get("VOICEIDE_INBOX", "/var/lib/voiceide/inbox"))
 WORKSPACES_FILE = Path(os.environ.get("VOICEIDE_WORKSPACES", "/etc/voiceide-workspaces.json"))
@@ -190,7 +191,7 @@ class InboxMixin:
             except (OSError, sqlite3.Error):
                 warning = '暂时无法读取常用接收人，请手动选择'
             self.send_json(200, {'users': users, 'preferred_recipient': preferred, 'recipient_history': ranked,
-                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': False}})
+                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': False, 'prepare': True}})
             return True
         sent = re.fullmatch(r'/api/inbox/sent/([0-9a-f]{32})', path)
         if sent:
@@ -222,6 +223,10 @@ class InboxMixin:
         return False
 
     def _inbox_post(self, path: str) -> bool:
+        if path == '/api/inbox/prepare':
+            body = self._inbox_post_json(max_len=65536)
+            if body is not None: self.send_json(200, prepare_forward(self, body, _forward_store()))
+            return True
         if path == "/api/inbox/send":
             body = self._inbox_post_json(max_len=132000)
             if body is None: return True
@@ -248,10 +253,16 @@ class InboxMixin:
                     'text': body.get('text'), 'note': note.strip(), 'source_title': title[:120],
                     'source_thread_id': thread, 'source_machine_id': machine}, eligible=set(known) - {me})
             if created:
-                hook = getattr(self, 'on_inbox_received', None)
-                if callable(hook):
-                    try: hook(to_user, dict(message))
-                    except Exception: pass
+                if message.get('forward_package', {}).get('assets') and not getattr(self, 'package_dispatch_supported', False):
+                    # Until the matching dispatch adapter is available, never
+                    # feed only the text half into the legacy automatic agent.
+                    message['agent'] = {'status': 'need_human', 'reason': '收到含附件的消息包；完整附件交付接口尚未就绪，请勿只发送正文'}
+                    store.update_messages(to_user, [message])
+                else:
+                    hook = getattr(self, 'on_inbox_received', None)
+                    if callable(hook):
+                        try: hook(to_user, dict(message))
+                        except Exception: pass
             self.send_json(200, {'ok': True, 'id': message['id'], 'to': to_user, 'replayed': not created,
                                  'deleted': message.get('deleted', False)})
             return True

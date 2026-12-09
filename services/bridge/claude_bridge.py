@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import queue_edit
 import current_turn
 import goal_control
+import forward_export
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -2301,6 +2302,42 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 
+def export_forward(thread_id, payload):
+    wanted, _ = forward_export.selection(payload)
+    with LOCK:
+        source = STATE['threads'].get(thread_id)
+        if source is None: raise KeyError(thread_id)
+        item = {**source, 'messages': [dict(message) for message in source.get('messages', [])]}
+        jobs = [dict(job) for job in STATE['jobs'].values() if job['thread_id'] == thread_id and job['status'] in ('waiting', 'running')]
+    messages = item['messages']
+    if item.get('native_path') and Path(item['native_path']).is_file():
+        messages = native_sessions.history(item)
+    elif item.get('provider') == 'gemini':
+        messages = native_sessions.visible_messages(messages)
+    selected, seen = [], set()
+    for original in messages:
+        row = dict(original); mid = row.get('id', '')
+        match = re.fullmatch(r'([0-9a-f]{32}):user', mid)
+        row['_aliases'] = ['local:' + match[1]] if match else []
+        if mid in wanted or any(alias in wanted for alias in row['_aliases']): selected.append(row)
+        seen.add(mid)
+    for job in sorted(jobs, key=lambda entry: entry.get('created_at', 0)):
+        mid = job['id'] + ':user'
+        if job['status'] == 'waiting' and mid not in seen and (mid in wanted or 'local:' + job['id'] in wanted):
+            if job.get('draft_text') is None and (job.get('attachments') or job.get('image_paths')):
+                raise forward_export.ExportError(409, '旧排队附件缺少独立正文，请恢复关联后再转发')
+            selected.append({'id': mid, '_aliases': ['local:' + job['id']], 'role': 'user',
+                             'text': user_text(job), 'attachments': job.get('attachments', [])})
+    store = asset_store()
+    selected = [dict(row) for row in store.enrich(thread_id, selected)]
+    waiting = {job['id'] + ':user': job for job in jobs if job['status'] == 'waiting'}
+    for row in selected:
+        if row['id'] in waiting:
+            row['text'] = user_text(waiting[row['id']]); row['attachments'] = waiting[row['id']].get('attachments', [])
+    return forward_export.build(thread_id, selected, payload, store, item.get('cwd'), title=item.get('title') or '',
+                                allow_local_links=payload.get('allow_local_links') is not False)
+
+
 def goal_controller(tid):
     with LOCK: item = dict(STATE['threads'].get(tid) or {})
     if not item: raise KeyError(tid)
@@ -2592,6 +2629,8 @@ class Handler(BaseHTTPRequestHandler):
             return RELAYS.proxy(self, 'POST')
         if self.path == '/relays' or re.fullmatch(r'/relays/[a-z0-9-]{1,24}/remove', self.path):
             return self.relay_settings()
+        if forward_export.handle(self, urlsplit(self.path).path, export_forward):
+            return
         if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
             return
         if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):

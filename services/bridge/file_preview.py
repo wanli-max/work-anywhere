@@ -87,7 +87,7 @@ def configured_preview_roots():
     return roots
 
 
-def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None):
+def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None, with_root=False):
     try:
         if not isinstance(cwd, (str, Path)) or not str(cwd) or not Path(normalize_path(str(cwd))).is_dir():
             raise PreviewError(409, '会话缺少有效的项目工作目录')
@@ -116,6 +116,20 @@ def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None):
         relative = path.relative_to(root)
         if any(part.lower() in PRIVATE_PARTS for part in relative.parts) or path.name.lower().endswith('.private.json'):
             raise PreviewError(403, '此文件不允许通过预览读取')
+        return (path, root) if with_root else path
+    except PreviewError:
+        raise
+    except (FileNotFoundError, NotADirectoryError):
+        raise PreviewError(404, '文件不存在或已移动') from None
+    except PermissionError:
+        raise PreviewError(403, '没有权限读取此文件') from None
+    except (OSError, ValueError, RuntimeError):
+        raise PreviewError(400, '无法读取此文件路径') from None
+
+
+def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None):
+    try:
+        path = resolve_scoped_path(raw_path, cwd, project_root, allowed_roots=allowed_roots)
         if path.suffix.lower() not in TEXT_SUFFIXES:
             raise PreviewError(415, '暂不支持此文件类型的文本预览')
         if not stat.S_ISREG(path.stat().st_mode):

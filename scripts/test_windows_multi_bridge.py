@@ -54,6 +54,21 @@ class WindowsAdapterTests(unittest.TestCase):
     def attachment(self,raw,name='文件 notes.bin'):
         return {'name':name,'type':'application/octet-stream','data':'data:application/octet-stream;base64,'+base64.b64encode(raw).decode()}
 
+    def test_forward_export_routes_to_the_selected_provider_without_starting_turns(self):
+        accepted = self.fixture.submit(text='Claude original')
+        path = '/threads/' + accepted['thread_id'] + '/forward'
+        code, packet = self.post(path, {'message_ids': ['local:' + accepted['job_id']]})
+        self.assertEqual(code, 200, packet)
+        self.assertEqual(packet['package']['messages'][0]['text'], 'Claude original')
+        with patch.object(desktop, 'history', return_value={'messages': [
+                {'id': 'native', 'role': 'assistant', 'text': 'Codex original'}]}), \
+                patch.object(desktop.GEMINI, 'has_thread', return_value=False), \
+                patch.object(desktop, 'project_roots', return_value=[{'root': str(self.root)}]):
+            code, packet = self.post('/threads/' + CODEX + '/forward', {'message_ids': ['native']})
+        self.assertEqual(code, 200, packet)
+        self.assertEqual(packet['package']['messages'][0]['text'], 'Codex original')
+        self.assertEqual(self.post(path, {'message_ids': ['local:' + accepted['job_id']]}, token='wrong')[0], 403)
+
     def test_quick_claude_twenty_mib_saved_without_model_or_old_proxy_limit(self):
         raw=bytes(range(256))*(20*1024*1024//256)
         from test_api_machines import MachineRoutingTests
