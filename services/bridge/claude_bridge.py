@@ -12,7 +12,7 @@ import shlex
 import sqlite3
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from image_attachments import MAX_REQUEST_BYTES
+from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
 from file_preview import PreviewError, preview_file, normalize_message_links
@@ -769,6 +769,8 @@ def submit(thread_id, payload, project=None):
     mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
     if provider == 'gemini' and payload.get('images'):
         raise ValueError('当前 Gemini CLI 尚未启用原生图片输入，请选择支持图片的后端')
+    if provider == 'codex' and (payload.get('images') or payload.get('files')) and not native_sessions.codex_attachment_ids_available():
+        raise ValueError('当前 Codex 版本不支持附件历史关联，请升级 Codex 后重试；附件尚未发送')
     prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'))
     original_text = text
     text, image_paths, attachments = prepared['input_text'], prepared['image_paths'], prepared['attachments']
@@ -1186,7 +1188,7 @@ def execute(job):
                         steer_calls[call] = (message_id, confirmed)
                     try:
                         send_rpc({'id': call, 'method': 'turn/steer', 'params': {
-                            'threadId': codex_thread_id, 'expectedTurnId': turn_id, 'clientUserMessageId': message_id,
+                            'threadId': codex_thread_id, 'expectedTurnId': turn_id, 'clientUserMessageId': attachment_client_id(message_id) if any(r['id'] == message_id and r.get('attachments') for r in job.get('steers', [])) else message_id,
                             'input': codex_native.build_codex_input(text, next((record.get('mentions', []) for record in job.get('steers', []) if record['id'] == message_id), []), image_paths=next((record.get('image_paths', []) for record in job.get('steers', []) if record['id'] == message_id), []))}})
                     except (OSError, ValueError):
                         with calls_lock:
@@ -1321,6 +1323,8 @@ def execute(job):
                         'sandboxPolicy': sandbox_policy,
                         **({'approvalsReviewer': reviewer} if reviewer else {}),
                     }
+                    if job.get('attachments'):
+                        turn_params['clientUserMessageId'] = attachment_client_id(job['id'])
                     if job['model'] != 'default':
                         turn_params['model'] = job['model']
                     if job.get('speed') == 'standard':
@@ -1416,7 +1420,11 @@ def execute(job):
                     continue  # a subagent's events come on the same connection under its own thread id
                 if method in ('item/started', 'item/completed') and (params.get('item') or {}).get('type') == 'userMessage':
                     if params['item'].get('clientId'):
-                        mark_steer_delivered(job, params['item']['clientId'])  # the turn took a message sent while it ran
+                        client_id = params['item']['clientId']
+                        receipt = attachment_message_id(client_id)
+                        mark_steer_delivered(job, receipt or client_id)  # the turn took a message sent while it ran
+                        if receipt and (receipt == job['id'] + ':user' or any(r['id'] == receipt for r in job.get('steers', []))):
+                            emit_stream_message(thread_id, {'id': receipt, 'role': 'user', 'text': ''})
                 elif method == 'item/started':
                     sitem = params.get('item') or {}
                     stype = sitem.get('type')

@@ -1,5 +1,6 @@
 """Read the Linux user's native Claude/Codex sessions without modifying their stores."""
 import json
+from image_attachments import attachment_message_id
 from collections import ChainMap, OrderedDict, defaultdict
 from contextlib import closing
 from functools import lru_cache
@@ -981,8 +982,9 @@ def _read_history(item):
             if typ not in ('userMessage', 'agentMessage'):
                 continue
             text = codex_user_text(row.get('content')) if typ == 'userMessage' else row.get('text', '')
-            if text:
-                items.setdefault(turn, []).append({'id': turn + ':' + row['id'], 'role': 'user' if typ == 'userMessage' else 'assistant',
+            receipt = attachment_message_id(row.get('clientId')) if typ == 'userMessage' else None
+            if text or receipt:
+                items.setdefault(turn, []).append({'id': receipt or turn + ':' + row['id'], 'role': 'user' if typ == 'userMessage' else 'assistant',
                                                   'text': text[:30000], 'phase': row.get('phase')})
         result = []
         for turn, status, completed in db.execute('SELECT turn_id,status,completed_at FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal', (item['native_id'],)):
@@ -1017,8 +1019,9 @@ def codex_rollout(path, session_id):
             elif row.get('type') == 'event_msg' and typ == 'user_message':
                 user_events = True
                 text = codex_user_text(payload.get('message') or '')
-                if text:
-                    records.append({'id': message_id, 'role': 'user', 'text': text[:30000], '_source': 'event'})
+                receipt = attachment_message_id(payload.get('client_id'))
+                if text or receipt:
+                    records.append({'id': receipt or message_id, 'role': 'user', 'text': text[:30000], '_source': 'event'})
             elif row.get('type') == 'event_msg' and typ == 'agent_message':
                 phases[codex_answer(payload.get('message', ''))[:30000]] = payload.get('phase')
             elif row.get('type') == 'event_msg' and typ == 'turn_aborted':
@@ -1060,6 +1063,27 @@ def _has_turn_speed(binary, _modified):
             schema = Path(folder) / 'v2/TurnStartParams.json'
             return 'serviceTierForTurn' in json.loads(schema.read_bytes()).get('properties', {})
     except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+
+@lru_cache(maxsize=4)
+def _has_attachment_client_ids(binary, _modified):
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([binary, 'app-server', 'generate-json-schema', '--out', folder],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            return all('clientUserMessageId' in json.loads((Path(folder) / ('v2/' + name + '.json')).read_bytes()).get('properties', {})
+                       for name in ('TurnStartParams', 'TurnSteerParams'))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def codex_attachment_ids_available():
+    try:
+        binary = codex_binary()
+        return _has_attachment_client_ids(binary, Path(binary).stat().st_mtime_ns)
+    except (OSError, RuntimeError):
         return False
 
 
@@ -1538,9 +1562,10 @@ def _parse_codex_tail_lines(lines, session_id):
         rtype = row.get('type')
         if rtype == 'event_msg' and typ == 'user_message':
             text = codex_user_text(payload.get('message') or '')[:30000]
-            if text:
+            receipt = attachment_message_id(payload.get('client_id'))
+            if text or receipt:
                 seen_user_texts.add(text)
-                messages.append({'id': msg_id, 'role': 'user', 'text': text, 'phase': None})
+                messages.append({'id': receipt or msg_id, 'role': 'user', 'text': text, 'phase': None})
         elif rtype == 'response_item' and typ in ('message', 'agent_message'):
             role = payload.get('role') or ('assistant' if typ == 'agent_message' else '')
             text = (codex_user_text(payload.get('content')) if role == 'user' else codex_answer(text_parts(payload.get('content'))))[:30000]
@@ -1624,8 +1649,9 @@ def tail_native(item, state):
                     typ = row.get('type')
                     if typ == 'userMessage':
                         text = codex_user_text(row.get('content'))
-                        if text:
-                            new_msgs.append({'id': turn + ':' + row['id'], 'role': 'user', 'text': text[:30000], 'phase': None})
+                        receipt = attachment_message_id(row.get('clientId'))
+                        if text or receipt:
+                            new_msgs.append({'id': receipt or turn + ':' + row['id'], 'role': 'user', 'text': text[:30000], 'phase': None})
                     elif typ == 'agentMessage':
                         text = row.get('text') or ''
                         if text:

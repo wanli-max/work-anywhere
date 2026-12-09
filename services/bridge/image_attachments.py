@@ -12,6 +12,24 @@ MAX_REQUEST_BYTES = 32 * 1024 * 1024
 IMAGE_TYPES = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
 
+def attachment_client_id(message_id):
+    """An explicit native receipt identity, distinct from arbitrary client IDs."""
+    if not isinstance(message_id, str) or not re.fullmatch(r'[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', message_id):
+        raise ValueError('Invalid attachment message ID')
+    return 'workanywhere-attachment:' + message_id
+
+
+def attachment_message_id(client_id):
+    if not isinstance(client_id, str) or not client_id.startswith('workanywhere-attachment:'):
+        return None
+    value = client_id[len('workanywhere-attachment:'):]
+    try:
+        attachment_client_id(value)
+    except ValueError:
+        return None
+    return value + ':user' if len(value) == 32 else value
+
+
 def decode_attachments(images, files=None):
     if images is None:
         images = []
