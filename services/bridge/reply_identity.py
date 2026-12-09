@@ -32,6 +32,7 @@ class ReplyIdentityStore:
                            'actual_thread TEXT,mode TEXT NOT NULL,public_text TEXT NOT NULL,base_sha TEXT NOT NULL,'
                            'wire_sha TEXT NOT NULL,nonce TEXT NOT NULL,native_id TEXT,turn_id TEXT,reply TEXT,created REAL NOT NULL)')
                 db.execute('CREATE INDEX IF NOT EXISTS receipt_native_target ON receipts(actual_thread,mode,wire_sha)')
+                db.execute('CREATE TABLE IF NOT EXISTS created_deliveries(job_id TEXT PRIMARY KEY,intent TEXT NOT NULL,thread_id TEXT)')
                 db.execute('BEGIN IMMEDIATE')
             yield db
             if write: db.commit()
@@ -44,7 +45,7 @@ class ReplyIdentityStore:
     def _wire(text, nonce):
         return text + '\n\n<work_anywhere_delivery>\n' + json.dumps({'receipt': nonce}, separators=(',', ':')) + '\n</work_anywhere_delivery>'
 
-    def prepare(self, job_id, thread_id, public_text, model_text):
+    def prepare(self, job_id, thread_id, public_text, model_text, *, delivery_intent=None):
         if not re.fullmatch(r'[0-9a-f]{32}', job_id) or not isinstance(public_text, str) or len(public_text) > 32000:
             raise ReplyIdentityError('无效任务回复关联')
         expected = thread_id or ''; mode = 'file_tool' if thread_id else 'file_tool_create'
@@ -60,6 +61,13 @@ class ReplyIdentityStore:
                 wire = self._wire(model_text, nonce)
                 db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,?)',
                     (job_id, expected, thread_id, mode, public_text, digest, hashlib.sha256(wire.encode()).hexdigest(), nonce, time.time()))
+            if not thread_id and delivery_intent is not None:
+                if not isinstance(delivery_intent, str) or not re.fullmatch(r'[0-9a-f]{64}', delivery_intent):
+                    raise ReplyIdentityError('创建任务交付身份无效')
+                previous = db.execute('SELECT intent FROM created_deliveries WHERE job_id=?', (job_id,)).fetchone()
+                if previous and previous['intent'] != delivery_intent:
+                    raise ReplyIdentityError('创建任务不能更改交付身份')
+                db.execute('INSERT OR IGNORE INTO created_deliveries VALUES(?,?,NULL)', (job_id, delivery_intent))
         return self._wire(model_text, nonce)
 
     def confirm(self, job_id, thread_id):
@@ -70,6 +78,14 @@ class ReplyIdentityStore:
             if row is None or row['actual_thread'] and row['actual_thread'] != thread_id:
                 raise ReplyIdentityError('桌面确认的会话与任务不一致')
             db.execute('UPDATE receipts SET actual_thread=? WHERE job_id=?', (thread_id, job_id))
+            db.execute('UPDATE created_deliveries SET thread_id=? WHERE job_id=?', (thread_id, job_id))
+
+    def confirmed_creation(self, job_id, intent):
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='created_deliveries'").fetchone(): return None
+            row = db.execute('SELECT thread_id FROM created_deliveries WHERE job_id=? AND intent=?', (job_id, intent)).fetchone()
+        return row['thread_id'] if row else None
 
     def get(self, job_id):
         if not self.database.is_file(): return None

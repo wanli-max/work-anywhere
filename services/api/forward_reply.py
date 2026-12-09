@@ -79,17 +79,17 @@ def send_reply(handler_type, watch, messages, job=None, *, store, eligible, requ
     note = ('Super Agent 完成后自动转发 · 第 %d 轮（%s）' % (metadata['collab_round'], source))[:500]
     context = {'to': recipient, 'metadata': metadata, 'note': note,
                'machine': watch['machine_id'], 'thread': watch['thread_id'], 'job': watch.get('job_id') or ''}
-    selection = store.reply_selection(user, operation, context)
+    selection = store.reply_selection(user, operation, context, allow_saved_thread=True)
     sent = store.sent_message(user, operation)
     if sent:
         if selection is None: raise ForwardError(503, '已交付回复的关联记录暂不可用，未重新发送')
         store.clear_sent_reply_staging(user, operation)
-        return sent
+        return {**sent, 'source_thread_id': selection['source_thread_id']}
     if selection is None and resume_only: return None
     if selection is None:
         chosen = select_message(messages, watch, job, confirmed_export=True)
         selection = store.reply_selection(user, operation, context, {'source_machine_id': watch['machine_id'],
-            'source_thread_id': watch['thread_id'], 'message_ids': [chosen['id']]})
+            'source_thread_id': watch['thread_id'], 'message_ids': [chosen['id']]}, allow_saved_thread=True)
     try:
         draft = prepare(account_context(handler_type, user), {'request_id': operation, **selection}, store)
         exported = draft.get('package', {}).get('messages', [])
@@ -113,16 +113,25 @@ class ReplySender:
     def __init__(self, handler_type):
         self.handler_type = handler_type
 
-    def machine(self, watch):
+    def machine(self, watch, *, job=None):
+        if job is not None and (job.get('id') != watch.get('job_id') or job.get('thread_id') != watch.get('thread_id')):
+            raise ForwardError(403, '原任务回复身份不匹配')
         context = account_context(self.handler_type, watch['user'])
         machine, _, error = context.machine_target(watch['machine_id'])
         if error: raise ForwardError(error[0], '回复源机器已不可用')
-        if watch.get('thread_id'):
-            denied = context._check_shared_thread(machine, watch['thread_id'])
-            if denied: raise ForwardError(denied[0], '无权读取回复源会话')
         share = machine.get('shared_share')
         if share and watch.get('job_id') and not context.team_store.owns_job(watch['user'], share['id'], watch['job_id']):
             raise ForwardError(403, '无权读取回复源任务')
+        if share and job is not None:
+            bound = context.team_store.job_thread(watch['user'], share['id'], watch['job_id'])
+            if bound != watch.get('thread_id'):
+                if bound: raise ForwardError(403, '原任务已绑定其他回复会话')
+                from inbox import _forward_store
+                from forward_dispatch import confirm_shared_creation
+                machine = confirm_shared_creation(context, watch, job, _forward_store())
+        if watch.get('thread_id'):
+            denied = context._check_shared_thread(machine, watch['thread_id'])
+            if denied: raise ForwardError(denied[0], '无权读取回复源会话')
         return machine
 
     def __call__(self, watch, messages, job=None, **kwargs):

@@ -1286,7 +1286,7 @@ def poll_watch_once(
             return 'watching' if retryable else 'failed'
         if delivered is None: return None
         text = '\n\n'.join(message.get('text', '') for message in delivered.get('forward_package', {}).get('messages', []))
-        return finish_reply(delivered, text, current['thread_id'])
+        return finish_reply(delivered, text, delivered.get('source_thread_id') or current['thread_id'])
 
     if collab_id and store.is_collab_stopped(collab_id):
         store.update_watch(watch_id, status="stopped")
@@ -1331,12 +1331,15 @@ def poll_watch_once(
     if callable(resolver):
         from forward_store import ForwardError
         try: m = resolver(watch)
-        except ForwardError:
-            reason = '回复源机器/会话授权已变化，未读取或转发其他内容'
-            store.update_watch(watch_id, status='failed', error=reason)
-            _update_inbox_agent_state(user, msg_id, {'status': 'need_human', 'reply_status': 'failed',
-                'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=True)
-            return 'failed'
+        except ForwardError as error:
+            pending = bool(getattr(error, 'retryable', False)) or error.status >= 500
+            state = 'watching' if pending else 'failed'
+            reason = '回复源机器暂不可用，保留原操作等待恢复' if pending else '回复源机器/会话授权已变化，未读取或转发其他内容'
+            store.update_watch(watch_id, status=state, error=reason)
+            _update_inbox_agent_state(user, msg_id, {'reply_status': state,
+                **({} if pending else {'status': 'need_human'}),
+                'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=not pending)
+            return state
     else:
         m = _resolve_machine_endpoint(
             user, watch["machine_id"], lookup_workspace=lookup_workspace,
@@ -1360,15 +1363,18 @@ def poll_watch_once(
             fallback_final = str(jdata.get("final_message") or "")
             job_error = str(jdata.get("error") or "")
             jtid = str(jdata.get("thread_id") or "")
+            if jtid and callable(resolver):
+                try: m = resolver({**watch, 'thread_id': jtid}, job=jdata)
+                except ForwardError as error:
+                    pending = bool(getattr(error, 'retryable', False)) or error.status >= 500
+                    state = 'watching' if pending else 'failed'
+                    reason = '任务返回的回复会话授权尚未确认，未读取其他会话'
+                    store.update_watch(watch_id, status=state, error=reason)
+                    _update_inbox_agent_state(user, msg_id, {'reply_status': state,
+                        **({} if pending else {'status': 'need_human'}),
+                        'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=not pending)
+                    return state
             if jtid and jtid != thread_id:
-                if callable(resolver):
-                    try: m = resolver({**watch, 'thread_id': jtid})
-                    except ForwardError:
-                        reason = '任务返回的回复会话授权尚未确认，未读取其他会话'
-                        store.update_watch(watch_id, status='failed', error=reason)
-                        _update_inbox_agent_state(user, msg_id, {'status': 'need_human', 'reply_status': 'failed',
-                            'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=True)
-                        return 'failed'
                 thread_id = jtid
                 store.update_watch(watch_id, thread_id=thread_id)
                 _update_inbox_agent_state(user, msg_id, {"thread_id": thread_id, "updated_at": now}, merge=True)

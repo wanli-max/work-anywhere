@@ -354,7 +354,7 @@ class ForwardStore:
             return {'sender': sender, 'request_id': request_id, 'message_id': message_id, 'watch': dict(watch),
                     'repeat_of': repeat_of, 'operation_id': operation_id, 'created': time.time(), 'reply_msg_id': None, 'state': 'pending'}
 
-    def reply_selection(self, sender, request_id, context, selection=None):
+    def reply_selection(self, sender, request_id, context, selection=None, *, allow_saved_thread=False):
         identifier(request_id); intent = fingerprint(context)
         if selection is None and not self.database.is_file(): return None
         if selection is not None:
@@ -371,8 +371,17 @@ class ForwardStore:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reply_plans'").fetchone(): return None
             row = db.execute('SELECT context,selection FROM reply_plans WHERE sender=? AND request_id=?', (sender, request_id)).fetchone()
             if row:
-                if row['context'] != intent: raise ForwardError(409, '同一回复操作不能更改接收方或协作关联')
-                return json.loads(row['selection'])
+                frozen = json.loads(row['selection'])
+                # An asynchronous create may have frozen the actual thread
+                # before its watcher acknowledgement persisted. Only this same
+                # job/machine/recipient/metadata can recover that saved thread;
+                # it never replaces the frozen source selection.
+                recovered = (allow_saved_thread and bool(context.get('job'))
+                    and context.get('machine') == frozen['source_machine_id']
+                    and row['context'] == fingerprint({**context, 'thread': frozen['source_thread_id']}))
+                if row['context'] != intent and not recovered:
+                    raise ForwardError(409, '同一回复操作不能更改接收方或协作关联')
+                return frozen
             if selection is not None:
                 db.execute('INSERT INTO reply_plans VALUES(?,?,?,?,?)',
                            (sender, request_id, intent, json.dumps(selection, ensure_ascii=False), time.time()))
@@ -463,6 +472,30 @@ class ForwardStore:
             columns = self._DISPATCH_COLUMNS + (',packet' if packet else '')
             return self._dispatch_result(db.execute('SELECT ' + columns + ' FROM dispatches WHERE recipient=? AND request_id=?',
                                                    (recipient, request_id)).fetchone())
+
+    def delivery_attempt(self, recipient, delivery_id):
+        identifier(delivery_id)
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone(): return None
+            row = db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches WHERE recipient=? AND delivery_id=?',
+                             (recipient, delivery_id)).fetchone()
+        return self._dispatch_result(row)
+
+    def confirm_dispatch_thread(self, recipient, request_id, thread_id):
+        identifier(request_id)
+        if not isinstance(thread_id, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', thread_id):
+            raise ForwardError(400, '创建会话身份无效')
+        with self._db(write=True) as db:
+            row = db.execute('SELECT state,target,result FROM dispatches WHERE recipient=? AND request_id=?',
+                             (recipient, request_id)).fetchone()
+            if not row or row['state'] != 'accepted': raise ForwardError(409, '创建任务尚未确认受理')
+            result, target = json.loads(row['result']), json.loads(row['target'])
+            if target['resolved']['kind'] == 'thread' or result.get('thread_id') not in (None, thread_id):
+                raise ForwardError(409, '已受理任务不能改变原会话')
+            result['thread_id'] = thread_id
+            db.execute('UPDATE dispatches SET result=? WHERE recipient=? AND request_id=?',
+                       (json.dumps(result, ensure_ascii=False), recipient, request_id))
 
     def message_dispatches(self, recipient, message_id):
         # Read-only recovery must not contact a bridge or load pending packet bytes.

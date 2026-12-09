@@ -132,7 +132,32 @@ class DeliveryStore:
     def receipt(self, ident, lookup):
         with self._db() as db: row = db.execute('SELECT * FROM deliveries WHERE id=?', (ident,)).fetchone()
         if row is None: raise DeliveryError(404, '此交付尚无受理记录', delivery_state='absent')
-        if row['state'] == 'accepted': return {**json.loads(row['result']), 'replayed': True}
+        if row['state'] == 'accepted':
+            result = json.loads(row['result'])
+            if result.get('thread_id') is None:
+                # Desktop creation is asynchronous. Fill its first confirmed
+                # thread only from this original request's durable local proof;
+                # never resubmit work or replace an already known thread.
+                try: recovered = lookup(ident, row['fingerprint'])
+                except (OSError, RuntimeError, sqlite3.Error): recovered = None
+                if recovered and recovered.get('thread_id'):
+                    recovered = self._result(recovered, ident)
+                    tid = recovered['thread_id']
+                    if not isinstance(tid, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', tid):
+                        raise DeliveryError(409, '创建会话身份未确认', uncertain=True)
+                    fields = ('id', 'name', 'kind', 'mime_type', 'size', 'sha256')
+                    original = {item['id']: tuple(item.get(key) for key in fields) for item in result.get('attachments', [])}
+                    actual = {item['id']: tuple(item.get(key) for key in fields) for item in recovered.get('attachments', [])}
+                    if (original != actual or len(recovered.get('attachments', [])) != len(original)
+                            or recovered.get('attachment_schema') != result.get('attachment_schema')):
+                        raise DeliveryError(409, '创建会话附件尚未完整绑定，未确认其他内容', uncertain=True)
+                    with self._db() as db:
+                        current = json.loads(db.execute('SELECT result FROM deliveries WHERE id=?', (ident,)).fetchone()['result'])
+                        if current.get('thread_id') not in (None, tid):
+                            raise DeliveryError(409, '创建会话已绑定其他目标，未改投', uncertain=True)
+                        result = {**current, 'thread_id': tid}
+                        db.execute('UPDATE deliveries SET result=? WHERE id=?', (json.dumps(result, ensure_ascii=False), ident))
+            return {**result, 'replayed': True}
         if row['state'] == 'rejected': raise DeliveryError(row['code'], row['error'], delivery_state='rejected')
         recovered = lookup(ident, row['fingerprint'])
         if recovered is not None: return {**self._accepted(ident, recovered), 'replayed': True}

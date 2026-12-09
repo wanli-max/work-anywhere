@@ -36,9 +36,10 @@ def package_dispatcher(handler_type):
 
 
 class DispatchError(ForwardError):
-    def __init__(self, status, message, *, uncertain=False):
+    def __init__(self, status, message, *, uncertain=False, retryable=False):
         super().__init__(status, message)
         self.uncertain = uncertain
+        self.retryable = retryable
 
 
 class Route:
@@ -181,14 +182,54 @@ def accepted(handler, store, attempt, machine, result):
             raise DispatchError(502, '目标附件字节或名称未确认', uncertain=True)
     share = machine.get('shared_share')
     if share:
-        user, provider = handler.workspace()[0], attempt['target'].get('provider') or share['providers'][0]
-        if tid: handler.team_store.record_thread(tid, share, provider, guest_user=user)
-        handler.team_store.record_job(attempt['delivery_id'], share, tid or '', guest_user=user)
+        user, provider = handler.workspace()[0], attempt['target'].get('provider')
+        try:
+            handler.team_store.record_forward_delivery(attempt['delivery_id'], share, tid, provider, user,
+                creating=logical['kind'] != 'thread')
+        except PermissionError:
+            raise DispatchError(403, '共享会话或任务归属不一致，未授予其他会话权限', uncertain=True) from None
+        except ValueError:
+            raise DispatchError(409, '共享任务已有不同会话记录，未改绑', uncertain=True) from None
     clean = {key: result[key] for key in ('job_id', 'thread_id', 'status', 'attachments', 'attachment_schema') if key in result}
     clean['attachments'] = [{**expected[meta['id']], **({'delivery': 'file_tool'} if meta.get('delivery') == 'file_tool' else {})}
                             for meta in attachments]
     saved = store.finish_dispatch(handler.workspace()[0], attempt['request_id'], 'accepted', result=clean, code=202)
+    if tid and logical['kind'] != 'thread' and saved['result'].get('thread_id') is None:
+        store.confirm_dispatch_thread(handler.workspace()[0], attempt['request_id'], tid)
+        saved = store.dispatch_attempt(handler.workspace()[0], attempt['request_id'])
     return public(saved, replayed=result.get('replayed', False))
+
+
+def confirm_shared_creation(handler, watch, job, store):
+    """A /jobs ID alone never grants thread access; recheck its bound private receipt."""
+    user = handler.workspace()[0]
+    ident, thread_id = watch.get('job_id'), watch.get('thread_id')
+    if job.get('id') != ident or job.get('thread_id') != thread_id:
+        raise DispatchError(403, '原任务和实际会话身份不匹配')
+    attempt = store.delivery_attempt(user, ident)
+    if (not attempt or attempt['state'] != 'accepted' or attempt['target']['machine_id'] != watch['machine_id']
+            or attempt['target']['resolved']['kind'] == 'thread'
+            or attempt['result'].get('thread_id') not in (None, thread_id)):
+        raise DispatchError(403, '没有此创建任务的已受理记录，未授予会话权限')
+    machine, _, error = handler.machine_target(watch['machine_id'])
+    if error: raise DispatchError(error[0], '共享创建任务已不可用')
+    share = machine.get('shared_share')
+    if not share or attempt['target'].get('provider') not in share['providers']:
+        raise DispatchError(403, '创建任务工具已不在共享授权内')
+    if not handler.team_store.owns_job(user, share['id'], ident):
+        raise DispatchError(403, '创建任务不属于当前共享用户')
+    route = Route(machine)
+    if route.binding != attempt['route_binding'] or route.capabilities() != attempt['target']['instance_id']:
+        raise DispatchError(409, '创建任务设备身份已变化，未读取另一设备会话')
+    code, receipt = route.request('/forward-deliveries/' + ident)
+    if code not in (200, 202):
+        raise DispatchError(code, '创建任务尚未确认原交付回执', retryable=code == 409 or code >= 500)
+    if not receipt.get('thread_id'):
+        raise DispatchError(409, '创建任务尚未持久确认同一实际会话', retryable=True)
+    if receipt['thread_id'] != thread_id:
+        raise DispatchError(403, '创建任务回执与实际会话不一致，未授予其他会话权限')
+    accepted(handler, store, attempt, machine, receipt)
+    return machine
 
 
 def execute(handler, store, attempt, *, post=False):

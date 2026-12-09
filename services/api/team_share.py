@@ -332,6 +332,51 @@ class TeamShareStore:
             # Prune old job records (>7 days)
             conn.execute("DELETE FROM team_jobs WHERE created_at < ?", (now - 7 * 86400,))
 
+    def record_forward_delivery(self, job_id, share, thread_id, provider, guest_user, *, creating=False):
+        """Atomically bind one admitted private delivery; never overwrite another guest/job."""
+        if not re.fullmatch(r'[0-9a-f]{32}', job_id or ''):
+            raise ValueError('Invalid delivery identity')
+        if thread_id and not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', thread_id):
+            raise ValueError('Invalid created thread')
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            current = conn.execute("SELECT * FROM team_shares WHERE id=? AND (guest_user=? OR (guest_user='*' AND host_user!=?))",
+                                   (share['id'], guest_user, guest_user)).fetchone()
+            if current is None or (current['host_user'], current['host_machine']) != (share['host_user'], share['host_machine']):
+                raise PermissionError('Shared authorization changed')
+            job = conn.execute('SELECT * FROM team_jobs WHERE job_id=?', (job_id,)).fetchone()
+            if job and (job['share_id'], job['guest_user']) != (share['id'], guest_user):
+                raise PermissionError('Delivery belongs to another guest')
+            if job and job['thread_id'] and job['thread_id'] != (thread_id or ''):
+                raise ValueError('Delivery thread cannot be rebound')
+            thread = conn.execute('SELECT * FROM team_threads WHERE thread_id=?', (thread_id,)).fetchone() if thread_id else None
+            if thread and (thread['share_id'], thread['guest_user'], thread['host_user'], thread['host_machine']) != (
+                    share['id'], guest_user, share['host_user'], share['host_machine']):
+                raise PermissionError('Thread belongs to another guest or machine')
+            if creating and thread and (not job or job['thread_id'] != thread_id):
+                raise PermissionError('Created delivery cannot claim an existing thread')
+            if thread_id and not creating and not thread:
+                raise PermissionError('Existing target is not owned by this guest')
+            actual_provider = provider or (thread['provider'] if thread else None)
+            if actual_provider not in json.loads(current['providers']):
+                raise PermissionError('Provider no longer shared')
+            if thread and thread['provider'] != actual_provider:
+                raise PermissionError('Thread provider changed')
+            if thread_id and not thread:
+                conn.execute('INSERT INTO team_threads VALUES(?,?,?,?,?,?,?)',
+                    (thread_id, share['id'], share['host_user'], share['host_machine'], guest_user, actual_provider, now))
+            if job:
+                conn.execute('UPDATE team_jobs SET thread_id=? WHERE job_id=?', (thread_id or '', job_id))
+            else:
+                conn.execute('INSERT INTO team_jobs VALUES(?,?,?,?,?)', (job_id, share['id'], guest_user, thread_id or '', now))
+
+    def job_thread(self, guest_user, share_id, job_id):
+        with self._lock, self._connect() as conn:
+            row = conn.execute('SELECT thread_id FROM team_jobs WHERE job_id=? AND share_id=? AND guest_user=?',
+                               (job_id, share_id, guest_user)).fetchone()
+        return row['thread_id'] if row else None
+
     def owns_job(self, guest_user: str, share_id: str, job_id: str) -> bool:
         if not job_id or not share_id:
             return False

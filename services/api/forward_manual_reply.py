@@ -85,8 +85,8 @@ def send(user, message_id, *, to_user='', request_id=None, repeat_of=None,
             actual = job.get('thread_id') or watch['thread_id']
             if actual != watch['thread_id']:
                 if action: raise ForwardError(409, '已登记回复的来源会话发生变化，未重新选择')
-                resolver({**watch, 'thread_id': actual})
-                watch = {**watch, 'thread_id': actual}
+            resolver({**watch, 'thread_id': actual}, job=job)
+            watch = {**watch, 'thread_id': actual}
             if not watch['thread_id']: raise ForwardError(409, '原任务尚未确认实际回复会话')
             rows = []
             if not job.get('reply_message_id'):

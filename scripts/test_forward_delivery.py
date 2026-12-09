@@ -50,6 +50,24 @@ class ForwardDeliveryTests(unittest.TestCase):
         except urllib.error.HTTPError as error: response = error
         with response: return response.status, json.load(response)
 
+    def test_async_creation_receipt_only_fills_one_complete_matching_thread(self):
+        store = delivery.DeliveryStore(self.root / 'async-creation')
+        ident, thread = uuid.uuid4().hex, str(uuid.uuid4())
+        packet = self.packet(target={'kind': 'quick', 'provider': 'claude'}, turn={'text': 'synthetic', 'images': []})
+        result = {'job_id': ident, 'thread_id': None, 'status': 'waiting', 'attachments': [], 'attachment_schema': 1}
+        store.submit(ident, packet, lambda *args: result, lambda *args: None)
+        self.assertIsNone(store.receipt(ident, lambda *args: None)['thread_id'])
+        with self.assertRaises(delivery.DeliveryError):
+            store.receipt(ident, lambda *args: {**result, 'job_id': 'f' * 32, 'thread_id': thread})
+        with self.assertRaises(delivery.DeliveryError):
+            store.receipt(ident, lambda *args: {**result, 'thread_id': thread,
+                'attachments': [{'id': 'a' * 32, 'name': 'unexpected', 'kind': 'file', 'mime_type': 'application/octet-stream',
+                                 'size': 1, 'sha256': '0' * 64}]})
+        filled = store.receipt(ident, lambda *args: {**result, 'thread_id': thread})
+        self.assertEqual(filled['thread_id'], thread)
+        self.assertEqual(store.receipt(ident, lambda *args: self.fail('bound receipt must not retarget'))['thread_id'], thread)
+        self.assertEqual(store.submit(ident, packet, lambda *args: self.fail('never submit twice'), lambda *args: None)['thread_id'], thread)
+
     def test_authenticated_exact_acceptance_replay_concurrency_and_identity(self):
         ident = uuid.uuid4().hex; packet = self.packet(); before = len(self.b.STATE['jobs'])
         self.assertEqual(self.call(ident, packet, token='wrong')[0], 403)

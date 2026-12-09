@@ -263,6 +263,16 @@ class ReplyHTTPTests(unittest.TestCase):
         self.assertEqual(agent.get_latest_watch('bob', incoming['id'])['thread_id'], self.thread)
         self.assertFalse(any(message.get('auto_reply') for message in self.store.list_messages('alice')))
 
+    def test_owned_machine_job_response_must_still_match_the_requested_job(self):
+        _, watch, kwargs = self.watcher()
+        def wrong_job(path, **options):
+            self.assertTrue(path.startswith('/jobs/'), 'must not read an unrelated task history')
+            return 200, {'id': uuid.uuid4().hex, 'thread_id': self.thread, 'status': 'completed',
+                         'reply_message_id': 'assistant-final'}
+        kwargs['bridge_request_fn'] = wrong_job
+        self.assertEqual(super_agent.poll_watch_once(watch, **kwargs), 'failed')
+        self.assertEqual(self.store.list_messages('bob'), [])
+
     def test_existing_legacy_reply_without_atomic_receipt_is_not_automatically_duplicated(self):
         legacy = inbox.deliver_inbox_message('alice', 'bob', 'old text-only reply', auto_reply=True,
             reply_to_msg_id=self.watch['msg_id'], collab_id=self.watch['collab_id'], collab_round=3)

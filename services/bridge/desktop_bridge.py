@@ -939,7 +939,7 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
     try:
         managed_reply = bool(job.get('_forward_delivery'))
         if managed_reply:
-            prompt = reply_identity_store().prepare(job_id, thread_id, user_text(job), prompt)
+            prompt = reply_identity_store().prepare(job_id, thread_id, user_text(job), prompt, delivery_intent=job['_forward_delivery'])
         if thread_id and job.get('attachments'):
             try:
                 if job.get('edit_version'):
@@ -1055,6 +1055,10 @@ def forward_delivery_receipt(ident, intent):
             if job.get('id') == ident and job.get('_forward_delivery') == intent:
                 return {'job_id': ident, 'thread_id': job.get('thread_id'), 'status': 'waiting',
                         'attachments': job.get('attachments', []), 'attachment_schema': 1}
+    thread_id = reply_identity_store().confirmed_creation(ident, intent)
+    if thread_id:
+        return {'job_id': ident, 'thread_id': thread_id, 'status': 'delivered',
+                'attachments': asset_store().for_message(thread_id, ident + ':user'), 'attachment_schema': 1}
     return None
 
 

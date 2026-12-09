@@ -71,6 +71,15 @@ class ReplyIdentityTests(unittest.TestCase):
         self.assertEqual(self.store.get('c' * 32)['reply']['id'], 'turn:answer')
         with self.assertRaises(ReplyIdentityError): self.store.confirm('c' * 32, OTHER)
 
+    def test_private_creation_confirmation_is_bound_to_the_original_delivery_intent(self):
+        self.store.prepare('f' * 32, None, 'new task', 'model', delivery_intent='1' * 64)
+        self.assertIsNone(self.store.confirmed_creation('f' * 32, '1' * 64))
+        self.store.confirm('f' * 32, THREAD)
+        self.assertEqual(self.store.confirmed_creation('f' * 32, '1' * 64), THREAD)
+        self.assertIsNone(self.store.confirmed_creation('f' * 32, '2' * 64))
+        with self.assertRaises(ReplyIdentityError):
+            self.store.prepare('f' * 32, None, 'new task', 'model', delivery_intent='2' * 64)
+
     def test_only_verified_question_reply_can_continue_the_same_task(self):
         for verified in (False, True):
             job = ('d' if verified else 'e') * 32
