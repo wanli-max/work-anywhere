@@ -26,7 +26,7 @@ async function openCodex(browser, width=1280) {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync('apps/mobile/index.html') });
     if (path === '/assets/markdown-it.min.js') return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync('apps/mobile/vendor/markdown-it.min.js') });
-    if(path==='/api/inbox/users')return route.fulfill({json:{users:[{id:'wanli',label:'Wanli'},{id:'other',label:'Other'}]}});
+    if(path==='/api/inbox/users')return route.fulfill({json:{users:[{id:'wanli',label:'Wanli'},{id:'other',label:'Other'}],forward_capabilities:{version:1}}});
     if(path==='/api/inbox/send'){state.sent ||= [];state.sent.push(req.postDataJSON());if(state.failSend)return route.fulfill({status:503,json:{error:'test unavailable'}});return route.fulfill({json:{ok:true,id:'test'}})}
     if (path === '/api/codex/projects') return route.fulfill({ json: { provider: 'multi', providers: [{ id: 'codex', ready: true }], projects: [
       { id: 'p', name: 'Project', provider: 'codex', threads: [{ id: tid, title: 'Codex sync', provider: 'codex', status: { type: 'idle' }, updated_at: 100 }] }
@@ -78,7 +78,7 @@ async function checkSelection(browser,width){
   await page.screenshot({path:'artifacts/forward-selection/dialog-'+width+'.png',animations:'disabled'});
   state.failSend=false;await page.locator('#forwardSend').click();
   await page.waitForFunction(()=>!document.getElementById('forwardDialog').open);
-  assert.equal(state.sent.length,2);assert.equal(state.sent[1].to,'wanli');
+  assert.equal(state.sent.length,2);assert.equal(state.sent[1].to,'wanli');assert.equal(state.sent[0].request_id,state.sent[1].request_id,'an uncertain retry retains its operation ID');
   assert.equal(state.sent[1].text,'[消息 1 · 用户]\n继续分析\n\n[消息 2 · 助手]\n上一轮完成');
   assert.equal(await page.locator('.forward-select').count(),0);
   await page.locator('[data-message-id="answer"] .forward-message').click();

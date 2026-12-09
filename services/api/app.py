@@ -23,7 +23,7 @@ from web_auth import LOGOUT_HTML, WebAuthMixin
 from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
-from inbox import InboxMixin
+from inbox import InboxMixin, start_forward_cleanup
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from team_share import (
     SHARED_MACHINE_PREFIX,
@@ -1411,6 +1411,7 @@ def push_fetch(machine, path):
 
 
 if __name__ == "__main__":
+    start_forward_cleanup()
     try:
         notifier = Notifier(Handler.push_store, Handler.push_vapid(), push_machines, push_fetch, names_for=Handler.machine_names.get)
         threading.Thread(target=notifier.run, daemon=True).start()

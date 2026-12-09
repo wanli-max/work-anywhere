@@ -1,0 +1,319 @@
+"""Transactional forward packages, private copies, receipts and recipient frequency."""
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import time
+import uuid
+
+MAX_BYTES = 20 * 1024 * 1024
+MAX_TEXT = 32000
+ID = re.compile(r'^[0-9a-f]{32}$')
+IMAGE_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+
+
+class ForwardError(ValueError):
+    def __init__(self, status, message, issues=None):
+        self.status, self.issues = status, issues or []
+        super().__init__(message)
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def identifier(value):
+    if not isinstance(value, str) or not ID.fullmatch(value): raise ForwardError(400, '无效的转发标识')
+    return value
+
+
+class ForwardStore:
+    def __init__(self, directory, retention_days=30):
+        self.directory = Path(directory)
+        self.database = self.directory / 'forwards.sqlite3'
+        self.retention = max(1, min(365, int(retention_days))) * 86400
+
+    @contextmanager
+    def _db(self, write=False):
+        if write:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            db = sqlite3.connect(self.database, timeout=10)
+            self.database.chmod(0o600)
+        else:
+            if not self.database.is_file(): raise ForwardError(404, '转发记录不存在')
+            db = sqlite3.connect(self.database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('PRAGMA foreign_keys=ON')
+            if write:
+                db.execute('PRAGMA secure_delete=ON')
+                db.executescript('''CREATE TABLE IF NOT EXISTS drafts(
+                    id TEXT PRIMARY KEY,sender TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,
+                    payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL,UNIQUE(sender,request_id));
+                    CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,recipient TEXT NOT NULL,
+                    sender TEXT NOT NULL,payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS assets(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,
+                    id TEXT NOT NULL,metadata TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(owner_kind,owner_id,id));
+                    CREATE TABLE IF NOT EXISTS receipts(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,message_id TEXT NOT NULL,recipient TEXT NOT NULL,created REAL NOT NULL,
+                    PRIMARY KEY(sender,request_id));
+                    CREATE TABLE IF NOT EXISTS recipient_stats(sender TEXT NOT NULL,recipient TEXT NOT NULL,
+                    successes INTEGER NOT NULL,last_success REAL NOT NULL,PRIMARY KEY(sender,recipient));
+                    CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
+                    CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
+                db.execute('BEGIN IMMEDIATE')
+            yield db
+            if write: db.commit()
+        except BaseException:
+            if write: db.rollback()
+            raise
+        finally: db.close()
+
+    @staticmethod
+    def _cleanup(db, now):
+        db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id IN (SELECT id FROM drafts WHERE expires<=?)", (now,))
+        db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id IN (SELECT id FROM messages WHERE expires<=?)", (now,))
+        db.execute('DELETE FROM drafts WHERE expires<=?', (now,))
+        # Attachment retention must not silently shorten the existing text inbox.
+
+    def cleanup(self, now=None):
+        if self.database.is_file():
+            with self._db(write=True) as db: self._cleanup(db, time.time() if now is None else now)
+
+    @staticmethod
+    def _validate_package(package, assets):
+        if not isinstance(package, dict) or package.get('version') != 1: raise ForwardError(400, '不支持的消息包版本')
+        messages, issues = package.get('messages'), package.get('issues', [])
+        if not isinstance(messages, list) or not 1 <= len(messages) <= 100 or not isinstance(issues, list):
+            raise ForwardError(400, '请选择有效消息')
+        ids, refs, total_text = set(), set(), 0
+        for message in messages:
+            if not isinstance(message, dict) or message.get('role') not in ('user', 'assistant'):
+                raise ForwardError(400, '消息包角色无效')
+            mid, text, attached = message.get('id'), message.get('text'), message.get('attachments', [])
+            if not isinstance(mid, str) or not mid or len(mid) > 256 or mid in ids or not isinstance(text, str) or not isinstance(attached, list):
+                raise ForwardError(400, '消息包关联无效')
+            text.encode('utf-8'); ids.add(mid); total_text += len(text)
+            for aid in attached: refs.add(identifier(aid))
+        if total_text > MAX_TEXT: raise ForwardError(413, '所选消息正文合计超过 32000 字，请减少选择')
+        unavailable = set()
+        for issue in issues:
+            if not isinstance(issue, dict) or issue.get('message_id') not in ids: raise ForwardError(400, '附件失败记录无效')
+            unavailable.add(identifier(issue.get('id')))
+        found, budget, metadata = set(), 0, []
+        for meta, raw in assets:
+            aid = identifier(meta.get('id')); name = meta.get('name')
+            if aid in found or not isinstance(raw, bytes) or not isinstance(name, str) or not name or len(name) > 255:
+                raise ForwardError(400, '附件记录无效')
+            if any(ord(char) < 32 for char in name) or '/' in name or '\\' in name: raise ForwardError(400, '附件名称无效')
+            if meta.get('kind') not in ('file', 'image') or (meta['kind'] == 'image' and meta.get('mime_type') not in IMAGE_TYPES):
+                raise ForwardError(400, '附件类型无效')
+            if not isinstance(meta.get('mime_type'), str) or len(meta['mime_type']) > 120 or any(ord(char) < 32 for char in meta['mime_type']):
+                raise ForwardError(400, '附件类型无效')
+            digest = hashlib.sha256(raw).hexdigest()
+            if type(meta.get('size')) is not int or meta['size'] != len(raw) or meta.get('sha256') != digest:
+                raise ForwardError(409, '附件字节校验失败')
+            budget += len(raw); found.add(aid)
+            metadata.append({key: meta[key] for key in ('id', 'name', 'kind', 'mime_type', 'size', 'sha256')})
+        if budget > MAX_BYTES: raise ForwardError(413, '转发附件合计超过 20 MiB，请减少选择')
+        if found & unavailable or refs != found | unavailable: raise ForwardError(400, '消息与附件关联不完整')
+        return metadata
+
+    def create_draft(self, sender, request_id, selection, package, assets, now=None):
+        identifier(request_id); metadata = self._validate_package(package, assets)
+        now = time.time() if now is None else now
+        intent = fingerprint(selection)
+        with self._db(write=True) as db:
+            self._cleanup(db, now)
+            prior = db.execute('SELECT * FROM drafts WHERE sender=? AND request_id=?', (sender, request_id)).fetchone()
+            if prior:
+                if prior['fingerprint'] != intent: raise ForwardError(409, '选择已变化，请重新准备转发包')
+                return self._draft_result(prior)
+            draft_id = uuid.uuid4().hex
+            # A source adapter may carry private bookkeeping. Only the forwarding
+            # schema crosses into a preview or recipient's inbox.
+            source = {}
+            for key, limit in (('source_title', 120), ('source_thread_id', 64), ('source_machine_id', 128)):
+                value = package.get(key, '')
+                if not isinstance(value, str) or len(value) > limit: raise ForwardError(400, '消息包来源无效')
+                source[key] = value
+            messages = [{'id': item['id'], 'role': item['role'], 'text': item['text'],
+                         'attachments': list(item.get('attachments', []))} for item in package['messages']]
+            issues = []
+            for issue in package.get('issues', []):
+                name, error = issue.get('name', '不可用附件'), issue.get('error', '附件不可用')
+                if not isinstance(name, str) or not isinstance(error, str): raise ForwardError(400, '附件失败记录无效')
+                issues.append({'id': issue['id'], 'message_id': issue['message_id'], 'name': name[:255], 'error': error[:300]})
+            payload = {'version': 1, **source, 'messages': messages, 'issues': issues, 'assets': metadata}
+            db.execute('INSERT INTO drafts VALUES(?,?,?,?,?,?,?)',
+                       (draft_id, sender, request_id, intent, json.dumps(payload, ensure_ascii=False), now, now + 3600))
+            for meta, (_, raw) in zip(metadata, assets):
+                db.execute('INSERT INTO assets VALUES(?,?,?,?,?)', ('draft', draft_id, meta['id'], json.dumps(meta, ensure_ascii=False), raw))
+            return {'id': draft_id, 'package': payload, 'expires_at': now + 3600}
+
+    @staticmethod
+    def _draft_result(row):
+        return {'id': row['id'], 'package': json.loads(row['payload']), 'expires_at': row['expires']}
+
+    def draft(self, sender, draft_id, now=None):
+        identifier(draft_id); now = time.time() if now is None else now
+        with self._db() as db:
+            row = db.execute('SELECT * FROM drafts WHERE sender=? AND id=? AND expires>?', (sender, draft_id, now)).fetchone()
+            if row is None: raise ForwardError(404, '预览不存在或已过期，请重新准备')
+            return self._draft_result(row)
+
+    def draft_for_request(self, sender, request_id, selection, now=None):
+        identifier(request_id); now = time.time() if now is None else now
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            row = db.execute('SELECT * FROM drafts WHERE sender=? AND request_id=? AND expires>?', (sender, request_id, now)).fetchone()
+            if row is None: return None
+            if row['fingerprint'] != fingerprint(selection): raise ForwardError(409, '选择已变化，请重新准备转发包')
+            return self._draft_result(row)
+
+    def receipt(self, sender, request_id, intent=None):
+        identifier(request_id)
+        if not self.database.is_file(): return None
+        with self._db() as db: return self._receipt(db, sender, request_id, intent)
+
+    @staticmethod
+    def _receipt(db, sender, request_id, intent=None):
+        row = db.execute('SELECT * FROM receipts WHERE sender=? AND request_id=?', (sender, request_id)).fetchone()
+        if row is None: return None
+        if intent is not None and row['fingerprint'] != intent: raise ForwardError(409, '同一次转发的内容已变化，请先核对原请求结果')
+        exists = db.execute('SELECT 1 FROM messages WHERE id=?', (row['message_id'],)).fetchone()
+        return {'id': row['message_id'], 'to': row['recipient'], 'created_at': row['created'],
+                'replayed': True, 'deleted': exists is None}
+
+    @staticmethod
+    def _update_stats(db, sender, recipient, now):
+        db.execute('INSERT INTO recipient_stats VALUES(?,?,1,?) ON CONFLICT(sender,recipient) DO UPDATE SET '
+                   'successes=successes+1,last_success=excluded.last_success', (sender, recipient, now))
+
+    def _insert_message(self, db, sender, recipient, request_id, intent, message, now):
+        count = db.execute('SELECT COUNT(*) FROM receipts WHERE sender=? AND created>?', (sender, now - 60)).fetchone()[0]
+        if count >= 30: raise ForwardError(429, '转发过于频繁，请稍后再试')
+        message = {**message, 'id': str(uuid.uuid4()), 'from': sender, 'created_at': now,
+                   'read': False, 'collab_id': str(uuid.uuid4()),
+                   'collab_round': 1, '_forward_store': True}
+        if message.get('forward_package', {}).get('assets'):
+            message['attachments_expires_at'] = now + self.retention
+        db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)', (message['id'], recipient, sender,
+                   json.dumps(message, ensure_ascii=False), now, now + self.retention))
+        db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?)', (sender, request_id, intent, message['id'], recipient, now))
+        self._update_stats(db, sender, recipient, now)
+        old = db.execute('SELECT id FROM messages WHERE recipient=? AND id<>? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 49', (recipient, message['id'])).fetchall()
+        for row in old:
+            db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (row['id'],))
+            db.execute('DELETE FROM messages WHERE id=?', (row['id'],))
+        return message
+
+    def send_text(self, sender, recipient, request_id, message, now=None, eligible=None):
+        identifier(request_id)
+        text = message.get('text')
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT: raise ForwardError(400, '转发内容不能为空或超过长度限制')
+        intent = fingerprint({'to': recipient, 'message': message})
+        with self._db(write=True) as db:
+            now = time.time() if now is None else now
+            self._cleanup(db, now)
+            prior = self._receipt(db, sender, request_id, intent)
+            if prior: return prior, False
+            if eligible is not None and recipient not in eligible: raise ForwardError(400, '请选择有效的接收用户')
+            return self._insert_message(db, sender, recipient, request_id, intent, message, now), True
+
+    def send_draft(self, sender, recipient, request_id, draft_id, note='', omit=(), now=None, eligible=None):
+        identifier(request_id); identifier(draft_id)
+        if not isinstance(note, str) or len(note) > 500 or not isinstance(omit, (list, tuple)):
+            raise ForwardError(400, '附言或移除记录无效')
+        omit = {identifier(value) for value in omit}
+        intent = fingerprint({'to': recipient, 'draft_id': draft_id, 'note': note, 'omit': sorted(omit)})
+        with self._db(write=True) as db:
+            now = time.time() if now is None else now
+            self._cleanup(db, now)
+            prior = self._receipt(db, sender, request_id, intent)
+            if prior: return prior, False
+            if eligible is not None and recipient not in eligible: raise ForwardError(400, '请选择有效的接收用户')
+            row = db.execute('SELECT * FROM drafts WHERE id=? AND sender=? AND expires>?', (draft_id, sender, now)).fetchone()
+            if row is None: raise ForwardError(404, '预览不存在或已过期，请重新准备')
+            package = json.loads(row['payload'])
+            issues = package.get('issues', [])
+            all_ids = {meta['id'] for meta in package['assets']} | {issue['id'] for issue in issues}
+            if not omit <= all_ids: raise ForwardError(400, '移除记录与预览不一致')
+            unresolved = [issue for issue in issues if issue['id'] not in omit]
+            if unresolved: raise ForwardError(422, '部分附件不可用；请重试或明确移除后继续', unresolved)
+            remap = {meta['id']: uuid.uuid4().hex for meta in package['assets'] if meta['id'] not in omit}
+            messages = [{**message, 'attachments': [remap[aid] for aid in message.get('attachments', []) if aid in remap]}
+                        for message in package['messages']]
+            if not remap and not any(message['text'].strip() for message in messages): raise ForwardError(400, '没有可转发的正文或附件')
+            metadata = [{**meta, 'id': remap[meta['id']]} for meta in package['assets'] if meta['id'] in remap]
+            public_package = {**package, 'messages': messages, 'assets': metadata, 'issues': [], 'omitted_count': len(omit)}
+            text = '\n\n'.join('[消息 %d · %s]\n%s' % (index + 1, '用户' if message['role'] == 'user' else '助手', message['text'])
+                               for index, message in enumerate(messages))
+            if len(text) > MAX_TEXT: raise ForwardError(413, '转发正文与消息标记合计超过长度限制，请减少选择')
+            message = self._insert_message(db, sender, recipient, request_id, intent, {
+                'text': text, 'note': note, 'source_title': package.get('source_title', ''),
+                'source_thread_id': package.get('source_thread_id', ''), 'source_machine_id': package.get('source_machine_id', ''),
+                'forward_package': public_package}, now)
+            for old, new in remap.items():
+                asset = db.execute("SELECT * FROM assets WHERE owner_kind='draft' AND owner_id=? AND id=?", (draft_id, old)).fetchone()
+                if asset is None: raise ForwardError(409, '预览附件已变化，请重新准备')
+                saved, raw = json.loads(asset['metadata']), bytes(asset['body'])
+                preview = next(meta for meta in package['assets'] if meta['id'] == old)
+                if saved != preview or len(raw) != saved['size'] or hashlib.sha256(raw).hexdigest() != saved['sha256']:
+                    raise ForwardError(409, '预览附件校验失败，请重新准备')
+                meta = {**saved, 'id': new}
+                db.execute('INSERT INTO assets VALUES(?,?,?,?,?)', ('message', message['id'], new, json.dumps(meta, ensure_ascii=False), raw))
+            db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id=?", (draft_id,))
+            db.execute('DELETE FROM drafts WHERE id=?', (draft_id,))
+            return message, True
+
+    def list_messages(self, recipient, now=None):
+        now = time.time() if now is None else now
+        if not self.database.is_file(): return []
+        with self._db() as db:
+            messages = []
+            for row in db.execute('SELECT payload,expires FROM messages WHERE recipient=? ORDER BY created DESC,rowid DESC LIMIT 50', (recipient,)):
+                message = json.loads(row['payload'])
+                if message.get('forward_package', {}).get('assets'): message['attachments_expired'] = row['expires'] <= now
+                messages.append(message)
+            return messages
+
+    def update_messages(self, recipient, messages):
+        if not self.database.is_file(): return
+        with self._db(write=True) as db:
+            for update in messages:
+                row = db.execute('SELECT payload FROM messages WHERE recipient=? AND id=?', (recipient, update.get('id'))).fetchone()
+                if row is None: continue
+                original = json.loads(row['payload'])
+                for key in ('read', 'agent', 'collab_id', 'collab_round', 'return_thread_id', 'return_machine_id'):
+                    if key in update: original[key] = update[key]
+                db.execute('UPDATE messages SET payload=? WHERE recipient=? AND id=?', (json.dumps(original, ensure_ascii=False), recipient, update['id']))
+
+    def delete(self, recipient, message_id):
+        if not self.database.is_file(): return False
+        with self._db(write=True) as db:
+            row = db.execute('SELECT 1 FROM messages WHERE recipient=? AND id=?', (recipient, message_id)).fetchone()
+            if row is None: return False
+            db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (message_id,))
+            db.execute('DELETE FROM messages WHERE recipient=? AND id=?', (recipient, message_id))
+            return True
+
+    def asset(self, user, owner_kind, owner_id, asset_id, now=None):
+        identifier(asset_id); now = time.time() if now is None else now
+        if owner_kind not in ('draft', 'message'): raise ForwardError(404, '附件不存在')
+        table, identity = ('drafts', 'sender') if owner_kind == 'draft' else ('messages', 'recipient')
+        with self._db() as db:
+            row = db.execute(f'SELECT 1 FROM {table} WHERE id=? AND {identity}=? AND expires>?', (owner_id, user, now)).fetchone()
+            if row is None: raise ForwardError(404, '附件不存在或已过期')
+            asset = db.execute('SELECT metadata,body FROM assets WHERE owner_kind=? AND owner_id=? AND id=?', (owner_kind, owner_id, asset_id)).fetchone()
+            if asset is None: raise ForwardError(404, '附件不存在或已过期')
+            meta, raw = json.loads(asset['metadata']), bytes(asset['body'])
+            if len(raw) != meta['size'] or hashlib.sha256(raw).hexdigest() != meta['sha256']: raise ForwardError(409, '附件字节校验失败')
+            return meta, raw
+
+    def recipients(self, sender, eligible):
+        if not self.database.is_file(): return []
+        with self._db() as db:
+            return [dict(row) for row in db.execute('SELECT recipient,successes,last_success FROM recipient_stats WHERE sender=? ORDER BY successes DESC,last_success DESC,recipient', (sender,)) if row['recipient'] in eligible]

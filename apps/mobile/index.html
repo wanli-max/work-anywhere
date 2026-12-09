@@ -1372,7 +1372,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="forkConfirmDialog" tabindex="-1" aria-labelledby="forkConfirmTitle" aria-describedby="forkConfirmDescription"><h2 id="forkConfirmTitle">分叉会话？</h2><p id="forkConfirmDescription"></p><label class="field" for="forkTitleInput">新会话名称</label><input id="forkTitleInput" type="text" maxlength="200" required autocomplete="off"><div class="dialog-actions"><button id="forkCancel" class="secondary" type="button">取消</button><button id="forkConfirm" class="primary" type="button">确认分叉</button></div></dialog>
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
-<dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5"></textarea><div id="forwardError" class="compose-error" role="alert"></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
+<dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><p id="forwardHistoryNote" class="goal-cap-note" role="status"></p><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5"></textarea><div id="forwardError" class="compose-error" role="alert"></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
 <dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
@@ -5339,7 +5339,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       }
     }catch{}
   }
-  let forwardSelection=null,forwardDialogSource=null,forwardDialogEpoch=0;
+  let forwardSelection=null,forwardDialogSource=null,forwardDialogEpoch=0,forwardPostingEpoch=null,forwardProtocolVersion=0;
   let forwardLocalKey=0;
   function forwardMessageKey(item){return item.dataset.messageId||(item.dataset.forwardKey||=(++forwardLocalKey).toString())}
   function selectableForwardMessages(){return [...$('messages').querySelectorAll('.bubble'),...$('live').querySelectorAll('.bubble')].filter(item=>['user','assistant'].includes(item.dataset.role)&&item._rawText&&!item.classList.contains('streaming'))}
@@ -5386,40 +5386,82 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!items.length||items.some(item=>!item))return;
     void openForwardDialog(items.map((item,index)=>'[消息 '+(index+1)+' · '+(item.role==='user'?'用户':'助手')+']\n'+item.text).join('\n\n'));
   };
+  function renderForwardUsers(data,epoch,final=false){
+    if(epoch!==forwardDialogEpoch||!$('forwardDialog').open)return;
+    const users=Array.isArray(data.users)?data.users:[],select=$('forwardTo');
+    const remembered=forwardSelection&&Object.hasOwn(forwardSelection,'recipient');
+    const current=remembered?forwardSelection.recipient:select.value;
+    select.replaceChildren(new Option('请选择接收用户',''));
+    for(const user of users)select.add(new Option(user.device?user.label+' ('+user.device+')':user.label,user.id));
+    const legal=value=>users.some(user=>user.id===value);
+    if(current&&legal(current))select.value=current;
+    else if(!forwardSelection?.recipientManual&&final&&legal(data.preferred_recipient))select.value=data.preferred_recipient;
+    if(final){
+      inboxUsersCache=users;forwardProtocolVersion=data.forward_capabilities?.version||0;
+      if(forwardSelection)forwardSelection.recipient=select.value;
+      const ranked=data.recipient_history?.find(item=>item.recipient===select.value);
+      $('forwardHistoryNote').textContent=data.history_warning||(forwardSelection?.recipientManual?(select.value?'已手动选择：'+select.selectedOptions[0].text+'，确认后才会发送':'请选择接收用户，尚未发送'):(ranked?'常用接收人：'+select.selectedOptions[0].text+' · 成功转发 '+ranked.successes+' 次':'暂无可用的成功转发记录，请手动选择接收用户'));
+      if(forwardProtocolVersion!==1)$('forwardError').textContent='当前服务尚不支持可确认的转发，请更新服务后重试';
+    }else $('forwardHistoryNote').textContent='正在读取常用接收人…';
+    const busy=forwardPostingEpoch===epoch;
+    select.disabled=busy||!users.length;$('forwardSend').disabled=busy||!users.length||forwardProtocolVersion!==1;
+    if(!users.length){select.add(new Option('暂无其他用户',''));$('forwardError').textContent='当前平台上没有其他可转发的用户'}
+  }
   async function openForwardDialog(text){
-    const epoch=++forwardDialogEpoch;
-    forwardDialogSource={machine:currentMachine,threadId:selectedThread?.id||'',title:selectedThread?.title||''};
+    const epoch=++forwardDialogEpoch;forwardProtocolVersion=0;
+    forwardDialogSource={machine:currentMachine,machineEpoch,threadId:selectedThread?.id||'',title:selectedThread?.title||''};
     $('forwardSend').textContent='确认转发';
     $('forwardPreview').value=text;$('forwardNote').value=forwardSelection?.note||'';$('forwardError').textContent='';
+    for(const id of ['forwardClose','forwardCancel','forwardPreview','forwardNote'])$(id).disabled=false;
     $('forwardCancel').textContent='返回继续选择';
     const select=$('forwardTo');select.replaceChildren(new Option('正在读取用户…',''));select.disabled=true;
     $('forwardSend').disabled=true;$('forwardDialog').showModal();$('forwardDialog').focus({preventScroll:true});
-    try{
-      if(!inboxUsersCache){const data=await api('/api/inbox/users');inboxUsersCache=data.users||[]}
-      if(epoch!==forwardDialogEpoch||!$('forwardDialog').open)return;
-      select.replaceChildren(new Option('请选择接收用户',''));
-      for(const u of inboxUsersCache)select.add(new Option(u.device?u.label+' ('+u.device+')':u.label,u.id));
-      if(forwardSelection?.recipient&&inboxUsersCache.some(u=>u.id===forwardSelection.recipient))select.value=forwardSelection.recipient;
-      if(!inboxUsersCache.length){select.add(new Option('暂无其他用户',''));$('forwardError').textContent='当前平台上没有其他可转发的用户'}
-      else{select.disabled=false;$('forwardSend').disabled=false}
-    }catch(error){if(epoch===forwardDialogEpoch&&$('forwardDialog').open)$('forwardError').textContent='读取用户列表失败：'+error.message}
+    if(inboxUsersCache)renderForwardUsers({users:inboxUsersCache},epoch);
+    try{renderForwardUsers(await api('/api/inbox/users'),epoch,true)}
+    catch(error){if(epoch===forwardDialogEpoch&&$('forwardDialog').open){$('forwardHistoryNote').textContent='暂时无法读取常用接收人';$('forwardError').textContent='读取用户列表失败：'+error.message}}
   }
-  $('forwardTo').onchange=()=>{if(forwardSelection)forwardSelection.recipient=$('forwardTo').value};
+  $('forwardTo').onchange=()=>{if(forwardSelection){forwardSelection.recipient=$('forwardTo').value;forwardSelection.recipientManual=true}$('forwardHistoryNote').textContent=$('forwardTo').value?'已手动选择：'+$('forwardTo').selectedOptions[0].text+'，确认后才会发送':'请选择接收用户，尚未发送'};
   $('forwardNote').oninput=()=>{if(forwardSelection)forwardSelection.note=$('forwardNote').value};
-  $('forwardClose').onclick=$('forwardCancel').onclick=()=>{forwardDialogEpoch++;$('forwardDialog').close()};
+  function closeForwardPreview(){if(forwardPostingEpoch===forwardDialogEpoch)return;forwardDialogEpoch++;$('forwardDialog').close()}
+  $('forwardClose').onclick=$('forwardCancel').onclick=closeForwardPreview;
+  $('forwardDialog').addEventListener('cancel',event=>{event.preventDefault();closeForwardPreview()});
   $('forwardSend').onclick=async()=>{
-    if($('forwardSend').disabled)return;
+    if($('forwardSend').disabled||forwardProtocolVersion!==1)return;
     const source=forwardDialogSource,epoch=forwardDialogEpoch;
-    if(!source||source.machine!==currentMachine||source.threadId!==(selectedThread?.id||''))return;
+    const current=()=>epoch===forwardDialogEpoch&&source?.machineEpoch===machineEpoch&&source.machine===currentMachine&&source.threadId===(selectedThread?.id||'');
+    if(!source||!current())return;
     const to=$('forwardTo').value,text=$('forwardPreview').value.trim(),note=$('forwardNote').value.trim();
     if(!to){$('forwardError').textContent='请选择接收用户';return}
     if(!text){$('forwardError').textContent='转发内容不能为空';return}
+    const payload={to,text,note,source_title:source.title,source_thread_id:source.threadId,source_machine_id:source.machine||''};
+    const owner=forwardSelection||source,semantic=JSON.stringify(payload);
+    let operation=owner.operation;
+    if(operation?.uncertain&&operation.semantic!==semantic){$('forwardError').textContent='上一次转发结果尚未确认，不能把重试改为另一份内容；请先核对原接收人的收件箱';return}
+    if(!operation||operation.semantic!==semantic)operation=owner.operation={id:newAttachmentId(),semantic,uncertain:false};
+    payload.request_id=operation.id;forwardPostingEpoch=epoch;
     $('forwardError').textContent='';$('forwardSend').disabled=true;$('forwardSend').textContent='转发中…';
+    for(const id of ['forwardClose','forwardCancel','forwardTo','forwardNote','forwardPreview'])$(id).disabled=true;
     try{
-      await api('/api/inbox/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,text,note,source_title:source.title,source_thread_id:source.threadId,source_machine_id:source.machine||''})});
-      if(epoch===forwardDialogEpoch)clearForwardSelection();
-    }catch(error){if(epoch===forwardDialogEpoch)$('forwardError').textContent='转发失败：'+error.message}
-    finally{if(epoch===forwardDialogEpoch){$('forwardSend').disabled=false;$('forwardSend').textContent='确认转发'}}
+      let accepted;
+      try{
+        accepted=await api('/api/inbox/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        if(!accepted.ok||!accepted.id)throw new Error('服务没有确认这次转发');
+      }catch(error){
+        if(error.status&&error.status<500&&![408,429].includes(error.status)){operation.uncertain=false;throw error}
+        operation.uncertain=true;
+        try{accepted=await api('/api/inbox/sent/'+operation.id)}catch{}
+        if(!accepted?.ok||!accepted.id)throw new Error('转发结果尚未确认：'+error.message+'。已保留选择；重试不会重复生成消息包。');
+      }
+      operation.uncertain=false;
+      if(current())clearForwardSelection();
+    }catch(error){if(current())$('forwardError').textContent='转发失败：'+error.message}
+    finally{
+      if(forwardPostingEpoch===epoch)forwardPostingEpoch=null;
+      if(current()){
+        for(const id of ['forwardClose','forwardCancel','forwardNote','forwardPreview'])$(id).disabled=false;
+        $('forwardTo').disabled=!inboxUsersCache?.length;$('forwardSend').disabled=!inboxUsersCache?.length||forwardProtocolVersion!==1;$('forwardSend').textContent='确认转发';
+      }
+    }
   };
   function renderInboxList(){
     $('inboxTitle').textContent='收到的消息'+(inboxUnread?' · '+inboxUnread+' 未读':'');
