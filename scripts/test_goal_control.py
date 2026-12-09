@@ -1,0 +1,269 @@
+"""Durable Goal mutations; synthetic native RPC, real HTTP/relay and temporary storage."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+import uuid
+from unittest.mock import patch
+import test_attachment_http as http_fixture
+import test_desktop_queue as desktop_fixture
+from goal_control import GoalControl, revision
+
+
+class GoalControlTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.tid = str(uuid.uuid4())
+        self.goal = {'objective': 'synthetic goal', 'status': 'paused', 'token_budget': None}
+        self.runtime = {'state': 'idle', 'pending': False}
+        self.writes = []; self.starts = []; self.clears = []
+        self.controller = self.make()
+
+    def make(self):
+        def write(fields):
+            self.writes.append(fields); self.goal.update(fields)
+            return {'goal': copy.deepcopy(self.goal)}
+        def clear():
+            self.clears.append(True); self.goal = None
+            return {'cleared': True}
+        return GoalControl(self.directory, self.tid, lambda: {'goal': copy.deepcopy(self.goal)},
+                           lambda: dict(self.runtime), write, clear,
+                           lambda *args: self.starts.append(args) or True)
+
+    def request(self, **fields):
+        return {'operation_id': uuid.uuid4().hex, 'expected_revision': revision(self.goal), **fields}
+
+    def test_goal_state_does_not_imply_idle_and_release_requires_manual_new_intent(self):
+        for index, status in enumerate(('paused', 'blocked')):
+            self.goal['status'] = status
+            self.runtime['state'] = 'running'
+            body = self.request(status='active', start=True)
+            code, data = self.controller.mutate(body)
+            self.assertEqual(code, 409); self.assertEqual(data['goal']['status'], status)
+            self.runtime['state'] = 'idle'
+            self.assertEqual(self.controller.mutate(body)[0], 409)
+            self.assertEqual(len(self.starts), index)
+            self.assertEqual(self.controller.mutate(self.request(status='active', start=True))[0], 200)
+        self.assertEqual(len(self.starts), 2)
+
+    def test_native_idle_writer_conflict_does_not_clear_or_start(self):
+        self.controller.clear = lambda: (_ for _ in ()).throw(RuntimeError('thread-store conflict: active writer'))
+        code, data = self.controller.mutate(self.request(), clear=True)
+        self.assertEqual(code, 409); self.assertTrue(data['runtime']['writer_busy'])
+        self.assertEqual(self.goal['status'], 'paused'); self.assertFalse(self.starts)
+
+    def test_duplicate_lost_response_persists_across_controller_instances(self):
+        body = self.request(status='active', start=True)
+        code, _ = self.controller.mutate(body)
+        self.assertEqual(code, 200)
+        code, data = self.make().mutate(body)
+        self.assertTrue(data['replayed']); self.assertFalse(data['started'])
+        self.assertEqual((len(self.writes), len(self.starts)), (1, 1))
+        body['status'] = 'paused'
+        self.assertEqual(self.controller.mutate(body)[0], 409)
+
+    def test_partial_write_and_start_timeout_never_replayed(self):
+        def uncertain(fields):
+            self.writes.append(fields); self.goal.update(fields)
+            raise TimeoutError('lost response')
+        self.controller.write = uncertain
+        body = self.request(status='active', start=True)
+        code, data = self.controller.mutate(body)
+        self.assertEqual(code, 200); self.assertTrue(data['reconciled'])
+        self.assertFalse(self.starts)
+        self.controller.mutate(body); self.assertEqual(len(self.writes), 1)
+        def lost_start(*args):
+            self.starts.append(args); raise TimeoutError('lost start response')
+        self.controller.starter = lost_start
+        next_body = self.request(status='active', start=True)
+        code, data = self.controller.mutate(next_body)
+        self.assertTrue(data['start_unknown'])
+        self.make().mutate(next_body); self.assertEqual(len(self.starts), 1)
+
+    def test_stale_revision_cache_pending_unknown_and_changed_after_write(self):
+        stale = self.request(status='active', start=True); self.goal['objective'] = 'changed elsewhere'
+        self.assertEqual(self.controller.mutate(stale)[0], 409)
+        self.controller.reader = lambda: {'goal': self.goal, 'warning': 'RPC failed'}
+        self.assertEqual(self.controller.mutate(self.request(status='active', start=True))[0], 503)
+        self.controller = self.make(); self.runtime['pending'] = True
+        self.assertEqual(self.controller.mutate(self.request(status='active', start=True))[0], 200)
+        self.assertFalse(self.starts)
+        self.runtime.update(state='unknown', pending=False)
+        self.assertTrue(self.controller.mutate(self.request(status='active', start=True))[1]['needs_start_confirmation'])
+        self.runtime['state'] = 'idle'
+        def changed(fields):
+            self.goal['status'] = 'blocked'; return {'goal': self.goal}
+        self.controller.write = changed
+        self.assertEqual(self.controller.mutate(self.request(objective='new', start=True))[0], 409)
+        self.assertFalse(self.starts)
+
+    def test_concurrent_controller_and_storage_failure_have_no_extra_effect(self):
+        entered = threading.Event(); release = threading.Event()
+        original = self.controller.write
+        def wait(fields):
+            entered.set(); release.wait(3); return original(fields)
+        self.controller.write = wait
+        thread = threading.Thread(target=lambda: self.controller.mutate(self.request(status='active')))
+        thread.start(); self.addCleanup(thread.join); self.addCleanup(release.set)
+        self.assertTrue(entered.wait(2))
+        self.assertEqual(self.make().mutate(self.request(status='blocked'))[0], 409)
+        release.set(); thread.join(3); self.assertEqual(len(self.writes), 1)
+        with patch('goal_control.atomic_json', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError): self.controller.mutate(self.request(status='paused'))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_missing_receipt_and_invalid_options_cannot_start(self):
+        self.controller.reader = lambda: {}
+        self.assertFalse(self.controller.snapshot()['goal_known'])
+        self.assertEqual(self.controller.mutate(self.request(status='active', start=True))[0], 503)
+        self.assertFalse(self.writes); self.assertFalse(self.starts)
+        for fields in ({'start': 'true'}, {'token_budget': True}, {'operation_id': ''}, {'objective': '\ud800'}):
+            with self.assertRaises((ValueError, UnicodeError)):
+                self.controller.mutate(self.request(status='active', **fields))
+
+
+class DesktopGoalTests(unittest.TestCase):
+    def setUp(self):
+        self.case = desktop_fixture.QueueTests(); self.case.setUp(); self.addCleanup(self.case.doCleanups)
+        self.b = desktop_fixture.bridge
+        self.goal = {'objective': 'desktop synthetic goal', 'status': 'paused', 'token_budget': None}
+        self.kind = 'idle'; self.calls = []
+        def write(binary, tid, **fields):
+            self.calls.append(fields); self.goal.update(fields); return {'goal': self.goal.copy()}
+        for name, value in (
+            ('visible_thread', lambda tid: {'id': tid, 'cwd': str(self.case.root), 'status': {'type': self.kind}}),
+            ('GOAL_RUNNERS', {}), ('stop_thread', None)):
+            if hasattr(self.b, name):
+                active = patch.object(self.b, name, value); active.start(); self.addCleanup(active.stop)
+        for name, value in (('get_goal', lambda *a: {'goal': self.goal.copy()}), ('set_goal', write)):
+            active = patch.object(self.b.codex_native, name, value); active.start(); self.addCleanup(active.stop)
+        active = patch.object(self.b.GEMINI, 'has_thread', return_value=False); active.start(); self.addCleanup(active.stop)
+
+    def post(self, body, clear=False):
+        import urllib.request, urllib.error
+        request = urllib.request.Request('http://127.0.0.1:%d/threads/%s/goal%s' % (
+            self.case.server.server_port, desktop_fixture.THREAD, '/clear' if clear else ''),
+            data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'X-Voiceide-Bridge-Token': 'test-token'})
+        try: response = urllib.request.urlopen(request, timeout=5)
+        except urllib.error.HTTPError as error: response = error
+        with response: return response.status, json.load(response)
+
+    def test_active_window_and_pending_runner_never_stopped_or_duplicated(self):
+        queued = (self.b.QUEUE_DIR / (desktop_fixture.JOB + '.json')).read_bytes()
+        runner = {'stop': threading.Event(), 'proc': None}
+        self.b.GOAL_RUNNERS[desktop_fixture.THREAD] = runner
+        with patch.object(self.b.threading, 'Thread') as spawn:
+            self.assertFalse(self.b.start_goal_runner(desktop_fixture.THREAD, str(self.case.root), 'do not start'))
+            spawn.assert_not_called()
+        with patch.object(self.b, 'stop_goal_runner') as stop:
+            self.assertEqual(self.post({'status': 'paused'})[0], 409)
+            self.assertEqual(self.post({}, clear=True)[0], 409)
+            stop.assert_not_called()
+        self.assertFalse(runner['stop'].is_set()); self.assertFalse(self.calls)
+        self.assertEqual((self.b.QUEUE_DIR / (desktop_fixture.JOB + '.json')).read_bytes(), queued)
+        self.b.GOAL_RUNNERS.clear(); self.kind = 'active'
+        self.assertEqual(self.post({'status': 'active', 'start': True})[0], 409)
+
+    def test_idle_native_conflict_keeps_queue_and_manual_retry_after_release(self):
+        queued = copy.deepcopy(self.b.JOBS)
+        with patch.object(self.b.codex_native, 'set_goal', side_effect=RuntimeError('active writer')):
+            self.assertEqual(self.post({'status': 'blocked'})[0], 409)
+        self.assertEqual(self.post({'status': 'blocked'})[0], 200)
+        self.assertEqual(self.goal['status'], 'blocked'); self.assertEqual(self.b.JOBS, queued)
+
+
+class GoalHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.case = http_fixture.AttachmentHTTPTests(); self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.b = self.case.b
+        self.b.STATE['threads'][self.case.thread]['provider'] = 'codex'
+        for job in self.b.STATE['jobs'].values(): job['status'] = 'completed'
+        self.goal = {'objective': 'isolated HTTP goal', 'status': 'paused', 'token_budget': None}
+        self.writes = []; self.starts = []
+        def write(binary, native_id, **fields):
+            self.writes.append(fields); self.goal.update(fields)
+            return {'goal': copy.deepcopy(self.goal)}
+        for target, value in (
+            ('codex_binary', lambda: 'synthetic-codex'), ('codex_thread_open', lambda tid: False)):
+            p = patch.object(self.b.native_sessions, target, value); p.start(); self.addCleanup(p.stop)
+        for target, value in (
+            ('get_goal', lambda *args: {'goal': copy.deepcopy(self.goal), **({'warning': 'synthetic native read failure'} if getattr(self, 'cache_warning', False) else {})}), ('set_goal', write),
+            ('clear_goal', self.clear)):
+            p = patch.object(self.b.codex_native, target, value); p.start(); self.addCleanup(p.stop)
+        p = patch.object(self.b, 'post_turn', side_effect=lambda *args: self.starts.append(args)); p.start(); self.addCleanup(p.stop)
+        self.url = self.case.base + '/goal'
+
+    def clear(self, *args):
+        self.goal = None; return {'cleared': True}
+
+    def call(self, suffix='', body=None, **kwargs):
+        code, raw, _ = self.case.call(self.url + suffix + ('&' if '?' in suffix else '?') + 'machine=host/device', body, **kwargs)
+        return code, json.loads(raw)
+
+    def test_api_relay_clear_forwards_operation_and_revision_and_preserves_queue(self):
+        before = copy.deepcopy(self.b.STATE['jobs'])
+        code, state = self.call(); self.assertEqual(code, 200)
+        op = uuid.uuid4().hex
+        code, data = self.call('/clear', {'operation_id': op, 'expected_revision': '0' * 64})
+        self.assertEqual(code, 409); self.assertIsNotNone(self.goal)
+        code, data = self.call('/clear', {'operation_id': uuid.uuid4().hex, 'expected_revision': state['revision']})
+        self.assertEqual(code, 200); self.assertIsNone(self.goal)
+        self.assertEqual(before, self.b.STATE['jobs'])
+        code, data = self.call('?operation_id=' + op)
+        self.assertEqual(data['operation']['code'], 409)
+        self.assertEqual(self.call('?operation_id=bad')[0], 400)
+
+    def test_actual_http_writer_busy_auth_and_idempotent_start(self):
+        self.b.STATE['threads'][self.case.thread]['external_active'] = True
+        body = {'operation_id': uuid.uuid4().hex, 'status': 'active', 'start': True}
+        self.assertEqual(self.call(body=body)[0], 409)
+        self.assertFalse(self.writes); self.assertFalse(self.starts)
+        self.b.STATE['threads'][self.case.thread]['external_active'] = False
+        body['operation_id'] = uuid.uuid4().hex
+        self.assertEqual(self.call(body=body)[0], 200)
+        self.assertEqual(self.call(body=body)[0], 200)
+        self.assertEqual((len(self.writes), len(self.starts)), (1, 1))
+        self.assertEqual(self.call(body={'objective': '\ud800'})[0], 400)
+        self.assertEqual(self.call('/clear', {'operation_id': '\ud800'})[0], 400)
+        self.assertEqual(self.call(body=body, user=None)[0], 401)
+        self.assertEqual(self.call(body=body, user='bob')[0], 503)  # no configured machine for this identity
+
+
+def browser_fixture():
+    import sys
+    case = GoalHTTPTests()
+    try:
+        case.setUp()
+        b = case.b
+        for active in (
+            patch.object(b.native_sessions, 'HOME', case.case.root),
+            patch.object(b.native_sessions, 'discover', return_value=[]),
+            patch.object(b, 'managed_project_paths', return_value=[]),
+            patch.object(b, 'model_catalog', return_value=[{'id': 'default', 'provider': 'codex'}]),
+            patch.object(b.codex_native, 'probe_capabilities', return_value={'codex': {'features': {'goals': {'supported': True}}}})):
+            active.start(); case.addCleanup(active.stop)
+        b.MULTI = True
+        b.STATE['threads'][case.case.thread]['goal'] = copy.deepcopy(case.goal)
+        print(json.dumps({'port': case.case.api.server_port, 'thread': case.case.thread,
+            'session': case.case.api_module.Handler.session_store.create('alice', False)}), flush=True)
+        for line in sys.stdin:
+            command = json.loads(line)
+            if command['op'] == 'stop': break
+            if command['op'] == 'state':
+                if 'status' in command: case.goal['status'] = command['status']
+                if 'objective' in command: case.goal['objective'] = command['objective']
+                case.cache_warning = command.get('cache_warning', False)
+                b.STATE['threads'][case.case.thread]['external_active'] = command.get('running', False)
+                if command.get('clear'): case.goal = None
+            print(json.dumps({'goal': case.goal, 'writes': len(case.writes), 'starts': len(case.starts)}), flush=True)
+    finally: case.doCleanups()
+
+
+if __name__ == '__main__':
+    import sys
+    if '--browser-fixture' in sys.argv: browser_fixture()
+    else: unittest.main()

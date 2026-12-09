@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import queue_edit
 import current_turn
+import goal_control
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -2299,6 +2300,50 @@ class BridgeHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+
+def goal_controller(tid):
+    with LOCK: item = dict(STATE['threads'].get(tid) or {})
+    if not item: raise KeyError(tid)
+    if item.get('provider') != 'codex': raise ValueError('Goal requires Codex')
+    native_id = item.get('native_id', tid)
+    def runtime():
+        with LOCK:
+            current = STATE['threads'].get(tid, {})
+            jobs = [j for j in STATE['jobs'].values() if j['thread_id'] == tid]
+            running = any(j['status'] == 'running' for j in jobs)
+            pending = any(j['status'] == 'waiting' for j in jobs)
+            external = bool(current.get('external_active'))
+        opened = external or (not running and native_sessions.codex_thread_open(native_id))
+        return {'state': 'running' if running or external else 'idle', 'writer_busy': bool(opened), 'pending': pending}
+    def read():
+        result = codex_native.get_goal(native_sessions.codex_binary(), native_id)
+        if not result.get('warning') and 'goal' in result:
+            with LOCK:
+                if tid in STATE['threads']: STATE['threads'][tid]['goal'] = result['goal']
+        return result
+    def write(fields):
+        result = codex_native.set_goal(native_sessions.codex_binary(), native_id, **fields)
+        with LOCK:
+            if tid in STATE['threads']:
+                STATE['threads'][tid]['goal'] = result.get('goal')
+                save({'projects': True, 'history': True}, thread_ids={tid})
+        return result
+    def clear():
+        result = codex_native.clear_goal(native_sessions.codex_binary(), native_id)
+        if result.get('cleared'):
+            with LOCK:
+                if tid in STATE['threads']:
+                    STATE['threads'][tid].pop('goal', None)
+                    save({'projects': True, 'history': True}, thread_ids={tid})
+        return result
+    def start(goal, model, operation):
+        post_turn(tid, {'confirmed': True, 'mode': 'immediate', 'model': model or item.get('model', 'default'),
+            'permission': item.get('permission', 'full'), 'goal_mode': True,
+            'text': "请围绕以下原生目标持续推进直到达成或被暂停：\n" + goal['objective']})
+        return True
+    return goal_control.GoalControl(STATE_FILE.parent / 'goal-operations', tid,
+        read, runtime, write, clear, start)
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -2485,24 +2530,8 @@ class Handler(BaseHTTPRequestHandler):
             force = parse_qs(url.query).get('refresh', [''])[0] == '1'
             cbin = native_sessions.codex_binary() if MULTI else None
             return self.send_json(200, codex_native.probe_capabilities(cbin, force=force))
-        goal_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal', url.path)
-        if goal_match:
-            with LOCK:
-                item = STATE['threads'].get(goal_match[1])
-                native_id = item.get('native_id', goal_match[1]) if item else None
-                provider = item.get('provider') if item else None
-            if not item:
-                return self.send_json(404, {'error': '会话不存在'})
-            if provider != 'codex':
-                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
-            try:
-                res = codex_native.get_goal(native_sessions.codex_binary(), native_id)
-                with LOCK:
-                    if goal_match[1] in STATE['threads']:
-                        STATE['threads'][goal_match[1]]['goal'] = res.get('goal')
-                return self.send_json(200, res)
-            except codex_native.CodexRpcError as exc:
-                return self.send_json(502, {'error': str(exc)})
+        if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
+            return
         if url.path == '/plugins/search':
             if not MULTI:
                 return self.send_json(400, {'error': '当前设备未启用 Codex'})
@@ -2563,98 +2592,8 @@ class Handler(BaseHTTPRequestHandler):
             return RELAYS.proxy(self, 'POST')
         if self.path == '/relays' or re.fullmatch(r'/relays/[a-z0-9-]{1,24}/remove', self.path):
             return self.relay_settings()
-        goal_clear = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal/clear', self.path)
-        if goal_clear:
-            tid = goal_clear[1]
-            with LOCK:
-                item = STATE['threads'].get(tid)
-                native_id = item.get('native_id', tid) if item else None
-                provider = item.get('provider') if item else None
-            if not item:
-                return self.send_json(404, {'error': '会话不存在'})
-            if provider != 'codex':
-                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
-            stop_thread(tid)
-            try:
-                res = codex_native.clear_goal(native_sessions.codex_binary(), native_id)
-                with LOCK:
-                    if tid in STATE['threads']:
-                        STATE['threads'][tid].pop('goal', None)
-                        save({'projects': True, 'history': True}, thread_ids={tid})
-                return self.send_json(200, res)
-            except codex_native.CodexRpcError as exc:
-                return self.send_json(502, {'error': str(exc)})
-        goal_set = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal', self.path)
-        if goal_set:
-            if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
-                return self.send_json(415, {'error': 'JSON required'})
-            tid = goal_set[1]
-            with LOCK:
-                item = STATE['threads'].get(tid)
-                native_id = item.get('native_id', tid) if item else None
-                provider = item.get('provider') if item else None
-                ext_active = bool(item.get('external_active')) if item else False
-                model = item.get('model') if item else 'default'
-                perm = item.get('permission', 'full') if item else 'full'
-                busy = any(j['thread_id'] == tid and j['status'] in ('running', 'waiting') for j in STATE['jobs'].values())
-            if not item:
-                return self.send_json(404, {'error': '会话不存在'})
-            if provider != 'codex':
-                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
-            if ext_active or (not busy and native_sessions.codex_thread_open(native_id)):
-                return self.send_json(409, {'error': CODEX_OPEN_ELSEWHERE})
-            try:
-                length = int(self.headers.get('Content-Length', '0'))
-                if not 1 <= length <= 16384:
-                    raise ValueError('请求体无效')
-                payload = json.loads(self.rfile.read(length))
-                objective = payload.get('objective')
-                if objective is not None:
-                    if not isinstance(objective, str) or not objective.strip() or len(objective) > 4000:
-                        raise ValueError('目标描述需为 1-4000 字')
-                    objective = objective.strip()
-                token_budget = codex_native.UNSET
-                if 'token_budget' in payload:
-                    raw_b = payload['token_budget']
-                    if raw_b is None or raw_b == '':
-                        token_budget = None
-                    else:
-                        token_budget = int(raw_b)
-                        if token_budget <= 0:
-                            raise ValueError('Token 预算必须是正整数')
-                status = payload.get('status')
-                if status is not None and status not in codex_native.VALID_GOAL_STATUSES:
-                    raise ValueError('无效的目标状态')
-                start_flag = bool(payload.get('start'))
-                req_model = payload.get('model') or model
-            except (ValueError, TypeError) as exc:
-                return self.send_json(400, {'error': str(exc)})
-            if status in ('paused', 'complete', 'blocked'):
-                stop_thread(tid)
-            try:
-                res = codex_native.set_goal(native_sessions.codex_binary(), native_id, objective=objective, token_budget=token_budget, status=status)
-            except (ValueError, codex_native.CodexRpcError) as exc:
-                return self.send_json(502, {'error': str(exc)})
-            goal_obj = res.get('goal')
-            with LOCK:
-                if tid in STATE['threads']:
-                    STATE['threads'][tid]['goal'] = goal_obj
-                    save({'projects': True, 'history': True}, thread_ids={tid})
-            started = False
-            note = ''
-            if start_flag and goal_obj and goal_obj.get('status') == 'active':
-                if busy:
-                    note = '目标已更新到当前运行中的会话（未重复启动）'
-                else:
-                    try:
-                        post_turn(tid, {
-                            'confirmed': True, 'mode': 'immediate', 'model': req_model, 'permission': perm, 'goal_mode': True,
-                            'text': f"请围绕以下原生目标持续推进直到达成或被暂停：\n{goal_obj['objective']}",
-                        })
-                        started = True
-                    except (ValueError, RuntimeError) as exc:
-                        note = str(exc)
-            return self.send_json(200, {'goal': goal_obj, 'started': started, 'note': note})
+        if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
+            return
         if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
             return
         rename = re.fullmatch(r'/threads/([0-9a-f-]{36})/rename', self.path)

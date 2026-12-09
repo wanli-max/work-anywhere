@@ -753,7 +753,10 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             denied = self._check_shared_thread(m_chk, goal_get.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal")
+            op = parse_qs(urlsplit(self.path).query).get('operation_id', [None])[0]
+            if op is not None and not re.fullmatch(r'[0-9a-f]{32}', op):
+                return self.send_json(400, {'error': '无效的目标操作标识'})
+            code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal" + ('?operation_id=' + op if op else ''))
             return self.send_json(code, data)
         attachment = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/attachments/([0-9a-f]{32})", path)
         if attachment:
@@ -1044,7 +1047,15 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             denied = self._check_shared_thread(m_chk, goal_clear.group(1))
             if denied:
                 return self.send_json(*denied)
-            return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", {}))
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 1 <= length <= 16384: raise ValueError('Invalid length')
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict): raise ValueError('Invalid payload')
+                json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            except (ValueError, TypeError):
+                return self.send_json(400, {'error': '无效的目标参数'})
+            return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", payload))
         goal_set = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
         if goal_set:
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
@@ -1064,6 +1075,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("Invalid payload")
+                json.dumps(payload, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError):
                 return self.send_json(400, {"error": "无效的目标参数"})
             return self.send_json(*self.bridge_request("/threads/" + goal_set.group(1) + "/goal", payload))

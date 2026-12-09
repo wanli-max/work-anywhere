@@ -1122,6 +1122,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .goal-stats{font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
 .goal-objective{font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .goal-card.expanded .goal-objective{-webkit-line-clamp:unset}
+#goalRuntimeText{white-space:normal;overflow-wrap:anywhere;margin-left:0}
 .goal-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .goal-actions button{min-height:30px;padding:4px 10px;font-size:12px;border-radius:10px}
 .goal-actions .goal-clear{color:#c5221f;border-color:transparent;background:transparent}
@@ -1288,7 +1289,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <section id="goalCard" class="goal-card hidden" aria-label="原生 Codex 目标">
       <div class="goal-card-top"><span id="goalStatusPill" class="goal-pill"></span><span id="goalStats" class="goal-stats"></span></div>
       <div id="goalObjectiveText" class="goal-objective"></div>
-      <div class="goal-actions"><button id="goalEditBtn" class="secondary" type="button">修改目标</button><button id="goalToggleBtn" class="secondary" type="button">暂停</button><button id="goalRefreshBtn" class="secondary" type="button">刷新状态</button><button id="goalClearBtn" class="secondary goal-clear" type="button">清除</button></div>
+      <div id="goalRuntimeText" class="goal-stats" role="status"></div>
+      <div class="goal-actions"><button id="goalEditBtn" class="secondary" type="button">修改目标</button><button id="goalToggleBtn" class="secondary" type="button">暂停</button><button id="goalContinueBtn" class="secondary hidden" type="button">继续推进</button><button id="goalRefreshBtn" class="secondary" type="button">刷新状态</button><button id="goalClearBtn" class="secondary goal-clear" type="button">清除</button></div>
     </section>
     <div id="forwardSelectionBar" class="hidden" role="region" aria-label="选择要转发的消息"><span id="forwardSelectionCount" aria-live="polite"></span><button id="forwardSelectionCancel" class="secondary" type="button">取消多选</button><button id="forwardSelectionNext" class="primary" type="button">选好了，下一步</button></div>
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
@@ -1381,6 +1383,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <input id="goalBudget" type="number" min="1000" step="1000" placeholder="留空表示不限，例如 200000">
     <label class="goal-start-check"><input id="goalStartNow" type="checkbox" checked><span>保存后立即在当前设备后台推进（关闭手机不中断）</span></label>
     <div id="goalError" class="compose-error" role="alert"></div>
+    <div id="goalConflict" class="hidden"><button id="goalReviewLatest" class="secondary" type="button">核对最新目标</button><p id="goalLatest" class="hidden" style="white-space:pre-wrap;overflow-wrap:anywhere"></p><button id="goalAcceptLatest" class="secondary hidden" type="button">已核对，保留编辑并重试</button></div>
     <div class="dialog-actions"><button id="goalCancel" class="secondary" type="button">取消</button><button id="goalSave" class="primary" type="submit">保存目标</button></div>
   </form>
 </dialog>
@@ -5610,6 +5613,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function formatGoalTokens(n){if(!n)return '0';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'K';return String(n)}
   function formatGoalDuration(sec){sec=Math.max(0,Math.floor(sec||0));if(sec<60)return sec+'s';const m=Math.floor(sec/60),s=sec%60;if(m<60)return m+'m '+s+'s';return Math.floor(m/60)+'h '+(m%60)+'m'}
   function renderGoalCard(goal){
+    goalBusy=goalPending.has(goalKey());
     const card=$('goalCard');
     if(!card)return;
     if(!selectedThread||!isCodexThread(selectedThread)||!goal){card.classList.add('hidden');return}
@@ -5623,83 +5627,140 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const toggle=$('goalToggleBtn');
     toggle.textContent=st==='active'?'暂停':'恢复推进';
     toggle.dataset.nextStatus=st==='active'?'paused':'active';
+    const state=goalStates.get(goalKey()),runtime=state?.runtime;
+    $('goalRuntimeText').textContent=(runtime?('当前回合：'+({running:'运行中',idle:'空闲',unknown:'待确认'}[runtime.state]||'待确认')+(runtime.pending?' · 有等待任务':'')+(runtime.writer_busy?' · 写入占用':'')):'当前回合：待刷新确认')+(state?.warning?' · '+state.warning:'');
+    $('goalContinueBtn').classList.toggle('hidden',st!=='active'||runtime?.state!=='idle'||Boolean(runtime?.pending));
+    $('goalContinueBtn').disabled=goalBusy;
     $('goalEditBtn').disabled=goalBusy;toggle.disabled=goalBusy;$('goalClearBtn').disabled=goalBusy;
   }
+  const goalPending=new Map(),goalStates=new Map(),goalReadVersions=new Map(),goalRetries=new Map();
+  let goalDialogContext=null,goalDialogGeneration=0;
+  function goalKey(machine=currentMachine,tid=selectedThread?.id){return machine+'|'+tid}
+  function goalContext(){return {machine:currentMachine,tid:selectedThread?.id,epoch:machineEpoch,key:goalKey()}}
+  function goalCurrent(ctx){return ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id}
+  function goalApply(ctx,data){
+    if(!goalCurrent(ctx))return;
+    goalReadVersions.set(ctx.key,(goalReadVersions.get(ctx.key)||0)+1);
+    goalStates.set(ctx.key,data);
+    if(data.goal_known!==false&&Object.hasOwn(data,'goal'))selectedThread.goal=data.goal||null;
+    renderGoalCard(selectedThread.goal);
+  }
   async function refreshThreadGoal(threadId){
-    if(!threadId||!selectedThread||selectedThread.id!==threadId||!isCodexThread(selectedThread))return;
-    const machine=currentMachine,epoch=machineEpoch;
+    if(!threadId||selectedThread?.id!==threadId||!isCodexThread(selectedThread))return;
+    const ctx=goalContext(),version=(goalReadVersions.get(ctx.key)||0)+1;
+    goalReadVersions.set(ctx.key,version);
     try{
-      const data=await api('/api/codex/threads/'+threadId+'/goal',{machine});
-      if(epoch!==machineEpoch||selectedThread?.id!==threadId)return;
-      selectedThread.goal=data.goal||null;
-      renderGoalCard(selectedThread.goal);
-    }catch{}
+      const data=await api('/api/codex/threads/'+ctx.tid+'/goal',{machine:ctx.machine});
+      if(goalReadVersions.get(ctx.key)===version)goalApply(ctx,data);
+    }catch(error){if(goalCurrent(ctx))composeError('目标状态暂不可确认：'+error.message)}
+  }
+  async function mutateGoal(payload,{clear=false,dialog=null}={}){
+    const ctx=dialog||goalContext();
+    if(!ctx.tid||!goalCurrent(ctx)||goalPending.has(ctx.key))return false;
+    const valid=()=>goalCurrent(ctx)&&(!dialog||(goalDialogContext===dialog&&$('goalDialog').open));
+    const operation={phase:'preparing'};goalPending.set(ctx.key,operation);
+    goalReadVersions.set(ctx.key,(goalReadVersions.get(ctx.key)||0)+1);
+    renderGoalCard(selectedThread.goal);
+    if(dialog){$('goalSave').disabled=true;$('goalSave').textContent='核对中…';$('goalError').textContent=''}else composeError('');
+    const semantic=JSON.stringify({clear,...payload}),prior=goalRetries.get(ctx.key);
+    const id=prior?.semantic===semantic?prior.id:crypto.randomUUID().replaceAll('-','');
+    try{
+      const before=await api('/api/codex/threads/'+ctx.tid+'/goal',{machine:ctx.machine});
+      if(!valid())return false;
+      goalApply(ctx,before);
+      if(before.control_version!==1)throw new Error('当前设备的桥接尚不支持安全目标控制，请升级桥接后重试；没有修改或启动任务');
+      if(before.verified===false)throw new Error(before.warning||'尚未确认原生目标，请刷新后重试');
+      const body={...payload,operation_id:id,expected_revision:dialog?.revision??before.revision};
+      operation.phase='posting';goalRetries.set(ctx.key,{id,semantic});
+      if(dialog){$('goalClose').disabled=true;$('goalCancel').disabled=true;$('goalSave').textContent='保存中…'}
+      let data;
+      try{
+        data=await api('/api/codex/threads/'+ctx.tid+'/goal'+(clear?'/clear':''),{machine:ctx.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      }catch(error){
+        if(error.data){goalApply(ctx,error.data);if(dialog&&valid()&&error.data.code==='goal_revision_conflict')$('goalConflict').classList.remove('hidden');if(error.data.operation?.phase==='done')goalRetries.delete(ctx.key);throw error}
+        const actual=await api('/api/codex/threads/'+ctx.tid+'/goal?operation_id='+id,{machine:ctx.machine});
+        goalApply(ctx,actual);
+        if(actual.operation?.phase==='done'&&actual.operation.code===200)data={...actual.operation.result,...actual,note:'响应曾中断，已回读实际结果；没有重复发送启动请求。'};
+        else throw new Error('操作结果尚未确认，请刷新核对；编辑内容已保留，未重复启动任务');
+      }
+      goalRetries.delete(ctx.key);
+      if(!valid())return false;
+      goalApply(ctx,data);
+      if(dialog){$('goalDialog').close();goalDialogContext=null;goalDialogGeneration++}
+      if(data.note)composeError(data.note);
+      queueSync({projects:true,history:true});return true;
+    }catch(error){
+      if(valid()){if(dialog)$('goalError').textContent=error.message;else composeError(error.message)}
+      return false;
+    }finally{
+      if(goalPending.get(ctx.key)===operation)goalPending.delete(ctx.key);
+      if(goalKey()===ctx.key)renderGoalCard(selectedThread?.goal||null);
+      if(dialog&&goalDialogContext===dialog){$('goalSave').disabled=false;$('goalSave').textContent='保存目标';$('goalClose').disabled=false;$('goalCancel').disabled=false}
+    }
   }
   $('goalObjectiveText').onclick=()=>$('goalCard').classList.toggle('expanded');
   $('goalRefreshBtn').onclick=()=>{if(selectedThread)void refreshThreadGoal(selectedThread.id)};
   $('goalEditBtn').onclick=()=>openGoalDialog();
-  $('goalToggleBtn').onclick=async()=>{
-    if(!selectedThread||goalBusy)return;
-    const next=$('goalToggleBtn').dataset.nextStatus||'paused',tid=selectedThread.id,machine=currentMachine,epoch=machineEpoch;
-    goalBusy=true;renderGoalCard(selectedThread.goal);composeError('');
-    try{
-      const data=await api('/api/codex/threads/'+tid+'/goal',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:next,start:next==='active',model:$('modelSelect').value||undefined})});
-      if(epoch!==machineEpoch)return;
-      if(selectedThread?.id===tid){selectedThread.goal=data.goal||null;renderGoalCard(selectedThread.goal)}
-      if(data.note)composeError(data.note);
-      queueSync({projects:true,history:true});
-    }catch(error){composeError('更新目标状态失败：'+error.message)}
-    finally{goalBusy=false;renderGoalCard(selectedThread?.goal||null)}
-  };
-  $('goalClearBtn').onclick=async()=>{
-    if(!selectedThread||goalBusy)return;
-    if(!confirm('确定清除当前会话的原生 Goal 吗？'))return;
-    const tid=selectedThread.id,machine=currentMachine,epoch=machineEpoch;
-    goalBusy=true;renderGoalCard(selectedThread.goal);composeError('');
-    try{
-      await api('/api/codex/threads/'+tid+'/goal/clear',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-      if(epoch!==machineEpoch)return;
-      if(selectedThread?.id===tid){selectedThread.goal=null;renderGoalCard(null)}
-      queueSync({projects:true,history:true});
-    }catch(error){composeError('清除目标失败：'+error.message)}
-    finally{goalBusy=false;renderGoalCard(selectedThread?.goal||null)}
-  };
+  $('goalToggleBtn').onclick=()=>mutateGoal({status:$('goalToggleBtn').dataset.nextStatus||'paused',start:$('goalToggleBtn').dataset.nextStatus==='active',model:$('modelSelect').value||undefined});
+  $('goalContinueBtn').onclick=()=>mutateGoal({status:'active',start:true,model:$('modelSelect').value||undefined});
+  $('goalClearBtn').onclick=()=>{if(selectedThread&&!goalPending.has(goalKey())&&confirm('确定清除当前会话的原生 Goal 吗？'))void mutateGoal({},{clear:true})};
   async function openGoalDialog(prefillObjective=''){
     hideSlashMenu();
     if(!selectedThread||!isCodexThread(selectedThread)){composeError('原生 /goal 仅支持 Codex 会话');return}
+    const ctx=goalContext(),generation=++goalDialogGeneration;
     const caps=await loadCapabilities(false);
+    if(!goalCurrent(ctx)||generation!==goalDialogGeneration)return;
+    try{
+      const state=await api('/api/codex/threads/'+ctx.tid+'/goal',{machine:ctx.machine});
+      if(!goalCurrent(ctx)||generation!==goalDialogGeneration)return;
+      goalApply(ctx,state);ctx.revision=state.revision;
+    }catch(error){if(goalCurrent(ctx))composeError('目标状态暂不可确认：'+error.message);return}
     const feat=caps?.codex?.features?.goals;
     const deviceText=(machineLabel()||projectDeviceLabel||'当前设备')+(caps?.codex?.version?' · '+caps.codex.version:'');
     $('goalCapNote').textContent=feat&&!feat.supported?deviceText+' · 不支持：'+feat.reason:deviceText+' · 原生 Codex Goal 协议';
     $('goalError').textContent=feat&&!feat.supported?feat.reason:'';
-    $('goalSave').disabled=Boolean(feat&&!feat.supported);
+    $('goalSave').disabled=Boolean(feat&&!feat.supported);$('goalSave').textContent='保存目标';$('goalClose').disabled=false;$('goalCancel').disabled=false;
     const existing=selectedThread.goal;
     $('goalDialogTitle').textContent=existing?'修改原生 Codex 目标 (/goal)':'创建原生 Codex 目标 (/goal)';
     $('goalObjective').value=prefillObjective||(existing?.objective||'');
     $('goalBudget').value=existing?.token_budget?String(existing.token_budget):'';
     $('goalStartNow').checked=!existing||existing.status!=='paused';
-    $('goalDialog').showModal();
-    $('goalObjective').focus();
+    goalDialogContext=ctx;$('goalConflict').classList.add('hidden');$('goalLatest').classList.add('hidden');$('goalAcceptLatest').classList.add('hidden');$('goalDialog').showModal();$('goalObjective').focus();
   }
-  $('goalClose').onclick=$('goalCancel').onclick=()=>$('goalDialog').close();
+  function closeGoalDialog(){
+    if(goalDialogContext&&goalPending.get(goalDialogContext.key)?.phase==='posting')return;
+    goalDialogGeneration++;goalDialogContext=null;$('goalDialog').close();
+  }
+  $('goalReviewLatest').onclick=async()=>{
+    const ctx=goalDialogContext;if(!ctx||!goalCurrent(ctx)||goalPending.has(ctx.key))return;
+    $('goalReviewLatest').disabled=true;
+    try{
+      const state=await api('/api/codex/threads/'+ctx.tid+'/goal',{machine:ctx.machine});
+      if(goalDialogContext!==ctx||!goalCurrent(ctx))return;
+      goalApply(ctx,state);
+      if(!state.verified||!state.revision)throw new Error(state.warning||'最新目标尚未确认，请稍后刷新');
+      ctx.reviewedRevision=state.revision;
+      $('goalLatest').textContent='最新目标：'+(state.goal?(GOAL_STATUS_LABELS[state.goal.status]||state.goal.status)+'\n'+state.goal.objective:'已清除');
+      $('goalLatest').classList.remove('hidden');$('goalAcceptLatest').classList.remove('hidden');
+    }catch(error){if(goalDialogContext===ctx&&goalCurrent(ctx))$('goalError').textContent=error.message}
+    finally{if(goalDialogContext===ctx)$('goalReviewLatest').disabled=false}
+  };
+  $('goalAcceptLatest').onclick=()=>{
+    const ctx=goalDialogContext;if(!ctx||!goalCurrent(ctx)||!ctx.reviewedRevision)return;
+    ctx.revision=ctx.reviewedRevision;delete ctx.reviewedRevision;
+    $('goalConflict').classList.add('hidden');$('goalError').textContent='已保留编辑，请再次点击保存目标；若其他窗口再次更新，仍会提示冲突。';
+  };
+  $('goalClose').onclick=$('goalCancel').onclick=closeGoalDialog;
+  $('goalDialog').addEventListener('cancel',event=>{event.preventDefault();closeGoalDialog()});
   $('goalForm').onsubmit=async event=>{
     event.preventDefault();
-    if(!selectedThread||goalBusy)return;
+    if(!goalDialogContext||!goalCurrent(goalDialogContext)){$('goalError').textContent='会话已切换，请关闭窗口后在目标会话重新打开';return}
     const objective=$('goalObjective').value.trim(),budgetRaw=$('goalBudget').value.trim();
     if(!objective){$('goalError').textContent='请输入目标内容';$('goalObjective').focus();return}
     const token_budget=budgetRaw?Number(budgetRaw):null;
     if(budgetRaw&&(!Number.isInteger(token_budget)||token_budget<=0)){$('goalError').textContent='Token 预算必须是正整数';return}
-    const start=$('goalStartNow').checked,tid=selectedThread.id,machine=currentMachine,epoch=machineEpoch;
-    goalBusy=true;$('goalSave').disabled=true;$('goalSave').textContent='保存中…';$('goalError').textContent='';
-    try{
-      const data=await api('/api/codex/threads/'+tid+'/goal',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({objective,token_budget,status:start?'active':'paused',start,model:$('modelSelect').value||undefined})});
-      if(epoch!==machineEpoch)return;
-      if(selectedThread?.id===tid){selectedThread.goal=data.goal||null;renderGoalCard(selectedThread.goal)}
-      $('goalDialog').close();
-      if(data.note)composeError(data.note);
-      queueSync({projects:true,history:true});
-    }catch(error){$('goalError').textContent=error.message}
-    finally{goalBusy=false;$('goalSave').disabled=false;$('goalSave').textContent='保存目标'}
+    const start=$('goalStartNow').checked;
+    void mutateGoal({objective,token_budget,status:start?'active':'paused',start,model:$('modelSelect').value||undefined},{dialog:goalDialogContext});
   };
   function renderAttachedMentions(){
     const box=$('attachedMentions');if(!box)return;
