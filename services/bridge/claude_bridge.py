@@ -512,7 +512,7 @@ def snapshot():
     signed_out = bool(GEMINI and GEMINI_ACCOUNT is not None and GEMINI_ACCOUNT.usage.get('signedOut'))
     gemini = {'id': 'gemini', 'name': 'Gemini · 待登录', 'ready': False, 'status': 'signed_out'} if signed_out else \
         {'id': 'gemini', 'name': 'Gemini', 'ready': GEMINI}
-    return {'image_paste': True, 'file_attachments': True, 'attachment_schema': 1, 'shared_project_exports': 1, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
+    return {'image_paste': True, 'file_attachments': True, 'attachment_schema': 1, 'shared_project_exports': 1, 'message_image_exports': 1, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
             'providers': [{'id': 'claude', 'name': 'Claude Code', 'ready': True}, {'id': 'codex', 'name': 'Codex', 'ready': MULTI},
                           gemini], 'projects': list(projects.values()),
             **({'relays': RELAYS.listing()} if RELAYS.items else {})}

@@ -1432,7 +1432,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const imageRender=markdown.renderer.rules.image;
     markdown.renderer.rules.image=(tokens,index,options,env,self)=>{
       const token=tokens[index],source=token.attrGet('src')||'',path=localTextPath(source);
-      if(path!==null){token.attrs=(token.attrs||[]).filter(([key])=>key!=='src');token.attrSet('data-local-image-path',path)}
+      if(path!==null){token.attrs=(token.attrs||[]).filter(([key])=>key!=='src');token.attrSet('data-local-image-path',path);try{token.attrSet('data-local-image-href',decodeURIComponent(source))}catch{}}
       else if(!/^https?:\/\//i.test(source)){token.attrs=(token.attrs||[]).filter(([key])=>key!=='src');token.attrSet('data-local-image-path','')}
       return imageRender(tokens,index,options,env,self);
     };
@@ -2072,7 +2072,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(node.dataset.role!=='assistant'||!node._assetThread)return;
     const thread=node._assetThread,machine=node._assetMachine;
     for(const img of node.querySelectorAll('img[data-local-image-path]')){
-      const identity=JSON.stringify([thread,machine,img.dataset.localImagePath]);
+      const shared=String(machine||'').startsWith('team-'),messageId=node.dataset.messageId;
+      const identity=JSON.stringify([thread,machine,messageId,node.classList.contains('streaming'),img.dataset.localImagePath,img.dataset.localImageHref]);
       if(img._localIdentity===identity)continue;
       img._localIdentity=identity;img._imageState?.remove();
       const status=document.createElement('span'),retry=document.createElement('button'),state=document.createElement('span');
@@ -2083,7 +2084,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(!path||/^\/\/(?![a-z]:)/i.test(path)||/^\/(?:api|assets)(?:\/|$)/i.test(path)){
         img.hidden=true;status.textContent='此图片链接不可直接读取';retry.hidden=true;continue;
       }
-      const url=machineUrl('/api/codex/threads/'+encodeURIComponent(thread)+'/image?path='+encodeURIComponent(path),machine);
+      if(shared&&(!messageId||node.classList.contains('streaming')||!img.dataset.localImageHref)){
+        img.hidden=true;status.textContent='等待原消息图片关联';retry.hidden=true;continue;
+      }
+      const query=shared?'message_id='+encodeURIComponent(messageId)+'&image_href='+encodeURIComponent(img.dataset.localImageHref):'path='+encodeURIComponent(path);
+      const url=machineUrl('/api/codex/threads/'+encodeURIComponent(thread)+'/image?'+query,machine);
       let attempt=0;
       const current=version=>img.isConnected&&img._localIdentity===identity&&attempt===version;
       function load(){
@@ -2104,6 +2109,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   function setBubbleAttachments(node,assets,threadId=selectedThread?.id||jobThreadId,machine=currentMachine){
+    machine=machine||machines[0]?.id||'';
     const clean=messageAssets(assets),signature=JSON.stringify([machine,threadId,clean]);
     node._assetThread=threadId;node._assetMachine=machine;hydrateLocalImages(node);
     if(node._assetSignature===signature)return false;

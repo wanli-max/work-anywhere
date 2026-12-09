@@ -16,6 +16,23 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const page=await context.newPage(),errors=[];page.setDefaultTimeout(10000);page.on('pageerror',e=>errors.push(e.message));
    await page.addInitScript(()=>localStorage.setItem('workanywhere-provider','claude'));
    await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();await page.fill('#reply','keep unrelated draft');
+   const originalImage=page.locator('[data-message-id="guest-output"] img[data-local-image-path]');
+   await originalImage.locator('xpath=..').scrollIntoViewIfNeeded();
+   await page.waitForFunction(()=>document.querySelector('[data-message-id="guest-output"] img')?.naturalWidth===320).catch(async e=>{console.error(await page.locator('[data-message-id="guest-output"]').evaluate(n=>n.outerHTML));throw e});
+   await page.evaluate(fixture=>{
+     const pending=bubble('assistant','![图片](图片.png)',document.getElementById('messages'),'guest-output','final_answer',true);
+     pending.id='shared-stream-test';setBubbleAttachments(pending,[],fixture.thread,fixture.machine);
+     if(pending.querySelector('img').hasAttribute('src'))throw Error('streaming image must await native association');
+     updateBubble(pending,'assistant','![图片](图片.png)','final_answer',false);
+     setBubbleAttachments(pending,[],fixture.thread,fixture.machine);
+   },fixture);
+   await page.waitForFunction(()=>document.querySelector('#shared-stream-test img')?.naturalWidth===320);
+   await page.evaluate(()=>document.getElementById('shared-stream-test').remove());
+   const originalURL=await originalImage.getAttribute('src');
+   assert(originalURL.includes('message_id=guest-output')&&originalURL.includes('image_href=')&&!originalURL.includes('path='));
+   assert.deepEqual(await (await context.request.get(base+originalURL)).body(),Buffer.from(fixture.png,'base64'));
+   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/shared-original-image-'+width+'.png',fullPage:true})}
+   await page.reload();await page.waitForFunction(()=>document.querySelector('[data-message-id="guest-output"] img')?.naturalWidth===320);await page.fill('#reply','keep unrelated draft');
    const raw=await context.request.get(base+'/api/codex/threads/'+fixture.thread+'/image?machine='+fixture.machine+'&path='+encodeURIComponent('图片.png'));
    assert.equal(raw.status(),403,'shared raw path remains denied');
    await page.locator('[data-message-id="guest-output"] .forward-message').click();await page.click('#forwardSelectionNext');
@@ -25,7 +42,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const prepared=await page.evaluate(()=>forwardPrepared);assert.deepEqual(prepared.package.issues,[]);
    for(const asset of prepared.package.assets){const resource=await context.request.get(base+'/api/inbox/drafts/'+prepared.id+'/attachments/'+asset.id);assert.equal(resource.status(),200);assert.deepEqual(await resource.body(),Buffer.from(asset.kind==='image'?fixture.png:fixture.pdf,'base64'))}
    await page.selectOption('#forwardTo','carol');await page.fill('#forwardNote','shared-output-'+width);
-   await command('offline');await page.click('#forwardSend');await page.waitForFunction(()=>!document.getElementById('forwardDialog').open);
+   await command('offline');assert.deepEqual(await (await context.request.get(base+originalURL)).body(),Buffer.from(fixture.png,'base64'));await page.click('#forwardSend');await page.waitForFunction(()=>!document.getElementById('forwardDialog').open);
    assert.equal(await page.locator('#reply').inputValue(),'keep unrelated draft');
    const recipient=await browser.newContext({viewport:{width,height:900}});
    await recipient.addCookies([{name:'lab-session',value:fixture.recipient_session,domain:'127.0.0.1',path:'/',httpOnly:true}]);

@@ -1343,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self.send_json(400, {"error": str(exc)})
             if url.path == "/projects":
-                return self.send_json(200, {**get_projects_snapshot(), 'shared_project_exports': 1})
+                return self.send_json(200, {**get_projects_snapshot(), 'shared_project_exports': 1, 'message_image_exports': 1})
             match = re.fullmatch(r"/threads/([0-9a-f-]{36})", url.path)
             if match:
                 cursor = parse_qs(url.query).get("cursor", [None])[0]

@@ -71,7 +71,7 @@ def exclusive_guest_project(project, projects, user, host):
     return True
 
 
-def shared_project_scope(handler, machine, thread_id, provider):
+def shared_project_scope(handler, machine, thread_id, provider, require_images=False):
     share = machine.get('shared_share')
     if not share: return None
     user = handler.workspace()[0]
@@ -84,6 +84,8 @@ def shared_project_scope(handler, machine, thread_id, provider):
     except (OSError, ValueError, urllib.error.URLError, zlib.error):
         raise ForwardError(503, '无法核对共享来源项目，请稍后重试') from None
     if type(data.get('shared_project_exports')) is not int or data['shared_project_exports'] != 1: return None
+    if require_images and (type(data.get('message_image_exports')) is not int or data['message_image_exports'] != 1):
+        raise ForwardError(409, '源桥接不支持消息图片引用，请升级后重试')
     projects = data.get('projects')
     if not isinstance(projects, list): raise ForwardError(502, '共享来源项目列表格式无效')
     actual = set()

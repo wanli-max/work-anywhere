@@ -782,7 +782,25 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             machine, _, error = self.machine_target()
             if error: return self.send_json(*error)
             if machine.get('shared_share'):
-                return self.send_json(403, {'error': '团队共享设备仅支持已关联的图片附件，不直接读取宿主机图片路径'})
+                query = parse_qs(url.query)
+                if 'path' in query or not query.get('message_id') or not (query.get('reference') or query.get('image_href')):
+                    return self.send_json(403, {'error': '团队共享设备仅支持已关联的图片附件，不直接读取宿主机图片路径'})
+                import hashlib
+                reference = query.get('reference', [''])[0]
+                if not reference:
+                    href = query.get('image_href', [''])[0]
+                    if not href or len(href) > 4096: return self.send_json(400, {'error': '无效的消息图片引用'})
+                    reference = hashlib.sha256((query['message_id'][0] + '\0' + href).encode()).hexdigest()
+                from shared_images import read as read_shared_image
+                from forward_store import ForwardError
+                from inbox import INBOX_DIR
+                try:
+                    metadata, raw = read_shared_image(self, machine, image_match[1], query['message_id'][0],
+                                                      reference, INBOX_DIR / 'shared-images')
+                    return self._write_body(200, metadata['mime_type'], raw, 'no-store',
+                                            [('X-Content-Type-Options', 'nosniff'), ('Content-Disposition', 'inline')])
+                except ForwardError as error: return self.send_json(error.status, {'error': str(error)})
+                except (OSError, sqlite3.Error, ValueError): return self.send_json(503, {'error': '图片快照暂不可用，请重试'})
             target = parse_qs(url.query).get('path', [''])[0]
             if not target or len(target) > 4096: return self.send_json(400, {'error': '无效图片路径'})
             code, body, resource = bridge_attachment('/threads/' + image_match[1] + '/image?' + urlencode({'path': target}),

@@ -35,6 +35,60 @@ class SharedSourceOutputTests(unittest.TestCase):
             'source_machine_id': self.share['machine_id'], 'source_thread_id': self.tid,
             'message_ids': ['guest-output'], **extra}, user='bob')
 
+    def image_url(self, mid='guest-output', href='图片.png'):
+        from urllib.parse import urlencode
+        reference = hashlib.sha256((mid + '\0' + href).encode()).hexdigest()
+        return '/api/codex/threads/' + self.tid + '/image?' + urlencode({
+            'machine': self.share['machine_id'], 'message_id': mid, 'reference': reference})
+
+    def test_shared_original_image_is_scoped_retained_and_revocable(self):
+        with patch('forward_export.read_link', wraps=forward_export.read_link) as reader:
+            code, raw, headers = self.fx.case.call(self.image_url(), user='bob')
+        self.assertEqual(code, 200, raw); self.assertEqual(raw, self.picture.read_bytes())
+        self.assertEqual(reader.call_count, 1)
+        self.assertEqual(headers['Content-Type'], 'image/png')
+        self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+        self.assertIn(self.fx.case.call(self.image_url(), user='carol')[0], (403,404,503))
+        self.picture.unlink()
+        with patch.object(self.b, 'export_forward', side_effect=AssertionError('use immutable cached copy')):
+            self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[1], raw)
+        self.team.revoke_share('alice', self.share['id'])
+        self.assertIn(self.fx.case.call(self.image_url(), user='bob')[0], (403,404,503))
+
+    def test_shared_image_href_encoding_and_unknown_message(self):
+        from urllib.parse import urlencode
+        url = '/api/codex/threads/' + self.tid + '/image?' + urlencode({
+            'machine': self.share['machine_id'], 'message_id': 'guest-output', 'image_href': '图片.png'})
+        self.assertEqual(self.fx.case.call(url, user='bob')[1], self.picture.read_bytes())
+        with patch('forward_export.read_link', side_effect=AssertionError('unknown message cannot read')):
+            self.assertEqual(self.fx.case.call(self.image_url(mid='not-native'), user='bob')[0], 409)
+
+    def test_cached_image_provider_revocation_and_bad_bytes(self):
+        original = self.b.export_forward
+        def damaged(tid, payload):
+            result = original(tid, payload)
+            if result.get('assets'): result['assets'][0]['sha256'] = '0' * 64
+            return result
+        with patch.object(self.b, 'export_forward', side_effect=damaged):
+            self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[0], 502)
+        self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[0], 200)
+        self.team.upsert_share('alice', 'host', 'bob', ['codex'])
+        with patch.object(self.b, 'export_forward', side_effect=AssertionError('revoked provider no read')):
+            self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[0], 403)
+
+    def test_shared_image_old_cap_and_missing_ack_fail_closed(self):
+        original = self.b.snapshot
+        def old():
+            result = original(); result.pop('message_image_exports', None); return result
+        with patch.object(self.b, 'snapshot', side_effect=old), patch.object(self.b, 'export_forward', side_effect=AssertionError('old bridge no reads')):
+            self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[0], 409)
+        exporter = self.b.export_forward
+        def no_ack(tid, payload):
+            result = exporter(tid, payload); result.pop('image_reference_enforced', None); return result
+        with patch.object(self.b, 'export_forward', side_effect=no_ack):
+            self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[0], 502)
+        self.assertEqual(self.fx.case.call(self.image_url(href='not-linked.png'), user='bob')[0], 409)
+
     def test_guest_project_assistant_outputs_become_exact_private_copies(self):
         code, draft, _ = self.prepare()
         self.assertEqual(code, 200, draft)

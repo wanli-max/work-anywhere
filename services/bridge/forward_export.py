@@ -229,8 +229,8 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
             raise ExportError(400, '图片引用选择无效')
         row = rows[0]
         if row['role'] != 'assistant': raise ExportError(409, '图片必须关联实际助手消息')
-        matches = {href for href, _ in local_links(row.get('text', ''), images_only=True)
-                   if hashlib.sha256((wanted[0] + '\0' + href).encode('utf-8')).hexdigest() == image_reference}
+        matches = {href for href, decoded in local_links(row.get('text', ''), images_only=True)
+                   if hashlib.sha256((wanted[0] + '\0' + decoded).encode('utf-8')).hexdigest() == image_reference}
         if len(matches) != 1: raise ExportError(409, '消息图片引用已变化，请刷新核对')
         image_href = matches.pop()
     assets, failures, exported, known = {}, {}, [], set()
@@ -289,6 +289,7 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
     if not omitted <= known: raise ExportError(409, '附件选择已变化，请重新核对预览')
     result = {'version': 1, 'package': {'version': 1, 'source_thread_id': thread_id, 'source_title': title[:120],
             'messages': exported, 'issues': list(failures.values())}, 'assets': list(assets.values())}
+    if image_reference is not None: result['image_reference_enforced'] = image_reference
     if frozen_root is not None and payload.get('shared_scope') is not None:
         result['shared_scope_enforced'] = hashlib.sha256(json.dumps(payload['shared_scope'], sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
     return result
