@@ -10,6 +10,7 @@ import hmac
 import copy
 import queue_edit
 import forward_export
+import forward_delivery
 import json
 import os
 import queue
@@ -453,7 +454,7 @@ class GeminiBridge:
             self._notify({'history': True, 'jobs': True})
             return queue_edit.snapshot(updated, self.user_text)
 
-    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None) -> dict:
+    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None, delivery=None) -> dict:
         chosen_model = model or "default"
         if chosen_model not in {m["id"] for m in self.models()}:
             raise ValueError("所选 Gemini 模型不可用，请刷新模型列表后重试")
@@ -477,11 +478,12 @@ class GeminiBridge:
                     "cwd": str(Path(cwd).resolve()), "title": (prompt.strip().splitlines() or ["附件消息"])[0][:80],
                     "updated_at": time.time(), "model": chosen_model, "resumable": False, "messages": [],
                 }
-            job_id = uuid.uuid4().hex
+            job_id = delivery["id"] if delivery else uuid.uuid4().hex
             self.state["jobs"][job_id] = {
                 "id": job_id, "thread_id": thread_id, "status": "waiting",
                 "input_text": bundle["input_text"] if bundle else prompt, "draft_text": prompt,
                 "attachments": bundle["attachments"] if bundle else [], "attachment_schema": 1, "model": chosen_model, "created_at": time.time(),
+                **({"_forward_delivery": delivery["fingerprint"]} if delivery else {}),
             }
             try:
                 if bundle and bundle['attachments']:
@@ -517,7 +519,8 @@ class GeminiBridge:
         waiting = sorted(
             (j for j in self.state["jobs"].values()
              if j.get("status") == "waiting" and j["thread_id"] not in busy
-             and not self.state["threads"].get(j["thread_id"], {}).get("external_active")),
+             and not self.state["threads"].get(j["thread_id"], {}).get("external_active")
+             and delivery_admitted(j)),
             key=lambda j: j.get("created_at", 0),
         )
         if not waiting:
@@ -693,6 +696,7 @@ class GeminiBridge:
                 elif final:
                     item["messages"].append({"id": job["id"] + ":final", "role": "assistant", "phase": "final_answer", "text": final[:30000]})
                 if final:
+                    job['reply_message_id'] = ex['id'] if ex else job['id'] + ':final'
                     job['reply_snapshot'] = {'id': ex['id'] if ex else job['id'] + ':final', 'role': 'assistant',
                                              'phase': 'final_answer', 'text': final[:forward_export.MAX_TEXT + 1]}
                 job.update(status="completed", final_message=(final[:4000] if final else ""), finished_at=time.time())
@@ -723,6 +727,65 @@ class GeminiBridge:
                 self._save()
 
 
+def forward_delivery_store():
+    return forward_delivery.DeliveryStore(CFG_DIR / 'forward-deliveries')
+
+
+def delivery_admitted(job):
+    intent = job.get('_forward_delivery')
+    if not intent: return True
+    try: return forward_delivery_store().admitted(job['id'], intent)
+    except (OSError, sqlite3.Error): return False
+
+
+def forward_delivery_receipt(ident, intent):
+    with BRIDGE.lock:
+        try: saved = json.loads(STATE_FILE.read_text(encoding='utf-8'))
+        except FileNotFoundError: return None
+        except (ValueError, UnicodeError): raise RuntimeError('目标任务状态文件不可用') from None
+        if not isinstance(saved, dict) or not isinstance(saved.get('jobs'), dict) or not isinstance(saved.get('threads'), dict):
+            raise RuntimeError('目标任务状态文件不可用')
+        job = saved['jobs'].get(ident)
+        if not job or job.get('_forward_delivery') != intent or job.get('thread_id') not in saved['threads']: return None
+        return {'job_id': ident, 'thread_id': job['thread_id'], 'status': job['status'],
+                'attachments': job.get('attachments', []), 'attachment_schema': 1}
+
+
+def accept_forward_delivery(ident, intent, packet):
+    with BRIDGE.lock:
+        if ident in BRIDGE.state['jobs']:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, '任务身份已有记录，未重复创建', uncertain=True)
+        target, turn = packet['target'], packet['turn']
+        tid, cwd = None, ''
+        if target['kind'] == 'thread':
+            tid = target['thread_id']
+            if tid not in BRIDGE.state['threads']: raise forward_delivery.DeliveryError(404, '目标会话不存在')
+        elif target['kind'] == 'project':
+            project = next((p for p in BRIDGE.projects_snapshot()['projects'] if p['id'] == target['project_id']), None)
+            if not project: raise forward_delivery.DeliveryError(404, '目标项目不存在')
+            cwd = project['root']
+        else:
+            if target['provider'] != 'gemini': raise forward_delivery.DeliveryError(501, '此桥接仅支持Gemini交付，未改投其他工具')
+            root = HOME / '.workanywhere-chat'; root.mkdir(parents=True, exist_ok=True); cwd = str(root.resolve())
+        try:
+            bundle = asset_store().prepare_tool_input(turn['text'], turn.get('images'), turn.get('files'),
+                                                     forwarded=True, forward_context=turn.get('forward_context'))
+            return BRIDGE.submit(tid, cwd, turn['text'], turn.get('model'), 'queue', bundle=bundle,
+                                 delivery={'id': ident, 'fingerprint': intent})
+        except Exception as error:
+            try: prior = forward_delivery_receipt(ident, intent)
+            except (OSError, RuntimeError):
+                raise forward_delivery.DeliveryError(503, '交付结果尚未确认，请核对回执', uncertain=True) from None
+            if prior: return prior
+            if isinstance(error, forward_delivery.DeliveryError): raise
+            if isinstance(error, AttachmentError): raise forward_delivery.DeliveryError(error.status, str(error)) from None
+            if isinstance(error, ValueError): raise forward_delivery.DeliveryError(400, str(error)) from None
+            if isinstance(error, RuntimeError): raise forward_delivery.DeliveryError(409, str(error)) from None
+            raise forward_delivery.DeliveryError(503, '交付尚未受理，请稍后重试') from None
+
+
 BRIDGE = GeminiBridge()
 
 
@@ -745,6 +808,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery,
+                                       forward_delivery_receipt, method='GET'): return
             if queue_edit.handle(self, url.path, BRIDGE.edit_waiting_job): return
             file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
             if file_match:
@@ -822,6 +887,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if forward_delivery.handle(self, urlsplit(self.path).path, forward_delivery_store(), accept_forward_delivery,
+                                   forward_delivery_receipt): return
         if forward_export.handle(self, urlsplit(self.path).path, BRIDGE.export_forward): return
         if queue_edit.handle(self, urlsplit(self.path).path, BRIDGE.edit_waiting_job, post=True): return
         m = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)

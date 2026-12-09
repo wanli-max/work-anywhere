@@ -206,6 +206,66 @@ class StandaloneAttachments(unittest.TestCase):
         with patch.object(self.bridge, 'history', return_value={'messages': [], 'next_cursor': 'repeated'}):
             self.assertEqual(self.call(path, payload)[0], 503)
 
+    def delivery_packet(self):
+        return {'version': 1, 'target': {'kind': 'thread', 'thread_id': TID}, 'turn': {
+            'text': '![source](file:///source/image.png)', 'images': self.payload()['images'],
+            'forward_context': {'messages': [{'id': 'origin-message', 'role': 'assistant', 'attachments': ['a'*32],
+                'links': [{'href': 'file:///source/image.png', 'attachment_id': 'a'*32}]}]}}}
+
+    def test_target_delivery_replay_and_private_file_mapping(self):
+        import uuid
+        ident = uuid.uuid4().hex; path = '/forward-deliveries/' + ident; packet = self.delivery_packet()
+        code, accepted, _ = self.call(path, packet); self.assertEqual(code, 202, accepted)
+        self.assertEqual(accepted['job_id'], ident); self.assertEqual(accepted['thread_id'], TID)
+        job = self.module.GeminiBridge().state['jobs'][ident]
+        self.assertEqual(job['draft_text'], packet['turn']['text'])
+        self.assertNotIn('/source/image.png', job['input_text'])
+        self.assertEqual(job['attachments'][0]['delivery'], 'file_tool')
+        self.assertEqual(self.call(path, packet)[0], 202)
+        self.assertEqual(self.call(path)[0], 200)
+        self.assertEqual(len(self.bridge.state['jobs']), 1)
+        changed = {**packet, 'target': {'kind': 'quick', 'provider': 'gemini'}}
+        self.assertEqual(self.call(path, changed)[0], 409)
+        with self.bridge.lock: claimed = self.bridge._claim_job()
+        self.assertEqual(claimed['id'], ident)
+
+    def test_target_delivery_lost_receipt_gates_worker_and_recovers(self):
+        import uuid
+        ident = uuid.uuid4().hex; path = '/forward-deliveries/' + ident
+        packet = {**self.delivery_packet(), 'target': {'kind': 'quick', 'provider': 'gemini'}}
+        with patch.object(self.module.forward_delivery.DeliveryStore, '_accepted', side_effect=OSError('synthetic ledger interruption')):
+            code, failure, _ = self.call(path, packet)
+            self.assertEqual(code, 503, failure); self.assertTrue(failure['uncertain'])
+            with self.bridge.lock: self.assertIsNone(self.bridge._claim_job())
+        saved = self.module.GeminiBridge().state['jobs'][ident]
+        code, recovered, _ = self.call(path); self.assertEqual(code, 200, recovered)
+        self.assertEqual(recovered['thread_id'], saved['thread_id'])
+        self.assertEqual(self.call(path, packet)[0], 202)
+        self.assertEqual(len(self.bridge.state['jobs']), 1)
+        with self.bridge.lock: self.assertEqual(self.bridge._claim_job()['id'], ident)
+
+    def test_target_concurrent_delivery_and_instance_change(self):
+        import uuid
+        from concurrent.futures import ThreadPoolExecutor
+        ident = uuid.uuid4().hex; path = '/forward-deliveries/' + ident; packet = self.delivery_packet()
+        self.assertEqual(self.call(path, {**packet, 'instance_id': '0'*32})[0], 409)
+        self.assertEqual(len(self.bridge.state['jobs']), 0)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            codes = list(pool.map(lambda _: self.call(path, packet)[0], range(4)))
+        self.assertTrue(all(code in (202,409) for code in codes), codes)
+        self.assertEqual(self.call(path)[0], 200); self.assertEqual(len(self.bridge.state['jobs']), 1)
+
+    def test_known_rejected_model_can_retry_same_operation(self):
+        import uuid
+        ident = uuid.uuid4().hex; path = '/forward-deliveries/' + ident; packet = self.delivery_packet()
+        packet['turn']['model'] = 'later-valid'
+        code, failure, _ = self.call(path, packet)
+        self.assertEqual(code, 400, failure); self.assertEqual(failure['delivery_state'], 'rejected')
+        self.assertEqual(len(self.bridge.state['jobs']), 0)
+        with patch.object(self.bridge, 'models', return_value=[{'id': 'later-valid'}]):
+            self.assertEqual(self.call(path, packet)[0], 202)
+        self.assertEqual(len(self.bridge.state['jobs']), 1)
+
     def test_attachment_only_and_storage_failure_rollback(self):
         accepted = self.call('/quick-chat', self.payload(''))[1]
         self.assertEqual(self.bridge.state['threads'][accepted['thread_id']]['title'], '附件消息')
@@ -254,6 +314,61 @@ class StandaloneSharedExport(unittest.TestCase):
         self.assertEqual(self.api.case.call(image, user='bob')[0], 403)
 
 
+class StandaloneTargetIntegration(unittest.TestCase):
+    def setUp(self):
+        import test_forward_dispatch_http
+        self.fx = test_forward_dispatch_http.ForwardDispatchHTTPTests(); self.fx.setUp(); self.addCleanup(self.fx.doCleanups)
+        self.local = StandaloneAttachments(); self.local.setUp(); self.addCleanup(self.local.doCleanups)
+        users = json.loads(self.fx.workspaces.read_text())
+        users['bob']['machines'] = [{'id': 'receiver', 'bridge_port': self.local.server.server_port, 'bridge_token_file': str(self.local.token)}]
+        self.fx.workspaces.write_text(json.dumps(users))
+
+    def test_independent_source_cloud_copy_to_standalone_target(self):
+        from test_attachment_store import PNG
+        mid = self.fx.received()
+        request = self.fx.body(); request['target']['thread_id'] = TID
+        code, result = self.fx.dispatch(mid, request); self.assertEqual(code, 202, result)
+        job = self.local.bridge.state['jobs'][result['job_id']]
+        self.assertEqual(len(job['attachments']), 3)
+        for asset, expected in zip(job['attachments'], [PNG, b'%PDF-synthetic\0exact bytes', b'distinct same-name bytes']):
+            self.assertEqual(self.local.module.asset_store().read(TID, asset['id'])[1], expected)
+        self.assertEqual(job['attachments'][0]['delivery'], 'file_tool')
+        self.assertIn('[报告](<报告 空格 (v2).pdf>)', job['draft_text'])
+        self.assertNotIn('[报告](<报告 空格 (v2).pdf>)', job['input_text'])
+        self.assertEqual(self.fx.dispatch(mid, request)[0], 202)
+        self.assertEqual(len(self.local.bridge.state['jobs']), 1)
+
+
+def target_browser_fixture():
+    import sys
+    import super_agent
+    case = StandaloneTargetIntegration()
+    try:
+        case.setUp(); mid = case.fx.received()
+        users = json.loads(case.fx.workspaces.read_text()); users['bob']['machines'].append({**users['bob']['machines'][0], 'id': 'mirror'})
+        case.fx.workspaces.write_text(json.dumps(users))
+        agent = super_agent.SuperAgentStore(case.fx.workspaces.parent / 'browser-agent.sqlite3')
+        agent.set_config('bob', enabled=True, auto_reply=False)
+        target = {'machine_id': 'receiver', 'machine_label': 'synthetic Gemini receiver', 'project_id': '',
+                  'project_name': 'synthetic target', 'thread_id': TID, 'title': 'hello', 'provider': 'gemini',
+                  'running': False, 'model': 'default', 'machine': {'base': 'http://127.0.0.1:' + str(case.local.server.server_port), 'token_file': case.local.token}}
+        for active in (patch.object(case.fx.fx.case.api_module.Handler, 'super_agent_store', agent),
+                       patch.object(super_agent, 'collect_user_targets', return_value=([target], [])),
+                       patch.object(super_agent, 'call_router_llm', return_value={'action': 'route_thread', 'target_index': 1}),
+                       patch.object(super_agent, 'call_summarizer_llm', side_effect=AssertionError('no real summarizer'))):
+            active.start(); case.addCleanup(active.stop)
+        print(json.dumps({'port': case.fx.fx.case.api.server_port, 'mid': mid, 'thread': TID,
+            'session': case.fx.fx.case.api_module.Handler.session_store.create('bob', False)}), flush=True)
+        for line in sys.stdin:
+            command = json.loads(line)
+            if command['op'] == 'stop': break
+            if command['op'] == 'new': mid = case.fx.received()
+            jobs = case.local.bridge.state['jobs']
+            print(json.dumps({'mid': mid, 'count': len(case.fx.store.list_messages('bob')), 'new_jobs': len(jobs),
+                'attachments': [len(job.get('attachments', [])) for job in jobs.values()]}), flush=True)
+    finally: case.doCleanups()
+
+
 def shared_browser_fixture():
     import sys
     case = StandaloneSharedExport()
@@ -299,6 +414,7 @@ def browser_fixture():
 
 if __name__ == '__main__':
     import sys
-    if '--shared-browser-fixture' in sys.argv: shared_browser_fixture()
+    if '--target-browser-fixture' in sys.argv: target_browser_fixture()
+    elif '--shared-browser-fixture' in sys.argv: shared_browser_fixture()
     elif '--browser-fixture' in sys.argv: browser_fixture()
     else: unittest.main()

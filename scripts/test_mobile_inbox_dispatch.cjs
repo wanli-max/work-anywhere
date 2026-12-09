@@ -2,7 +2,9 @@
 const {spawn}=require('child_process'),readline=require('readline'),assert=require('node:assert/strict'),fs=require('fs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const child=spawn(process.env.PYTHON||'python',['-u','scripts/test_forward_dispatch_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
+ const standalone=process.env.TARGET_BACKEND==='gemini-standalone';
+ const shots=standalone?'artifacts/standalone-target':'artifacts';fs.mkdirSync(shots,{recursive:true});
+ const child=spawn(process.env.PYTHON||'python',['-u',standalone?'scripts/test_gemini_standalone_attachments.py':'scripts/test_forward_dispatch_http.py',standalone?'--target-browser-fixture':'--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='',browser;child.stderr.on('data',data=>stderr+=data);
  const pending=[];readline.createInterface({input:child.stdout}).on('line',line=>pending.shift()?.(JSON.parse(line)));
  const next=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr||'fixture timeout')),25000);pending.push(data=>{clearTimeout(timer);resolve(data)})});
@@ -55,7 +57,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(posts.length,1,'refresh does not resubmit');
    await page.locator('#inboxDeliveryStatus').scrollIntoViewIfNeeded();
    assert(await page.locator('#inboxDeliveryOpen').isVisible());assert(await page.locator('#inboxDeliveryOpen').getAttribute('href').then(href=>href.includes('machine=mirror')));
-   fs.mkdirSync('artifacts',{recursive:true});await page.screenshot({path:'artifacts/inbox-dispatch-'+width+'.png',animations:'disabled'});
+   fs.mkdirSync('artifacts',{recursive:true});await page.screenshot({path:shots+'/inbox-dispatch-'+width+'.png',animations:'disabled'});
    const box=await page.locator('#inboxTargetMachine').boundingBox();assert(box.x>=0&&box.x+box.width<=width);
    page.once('dialog',dialog=>dialog.accept());await page.click('#inboxDeliveryAgain');
    assert(await page.locator('#inboxDispatch').isEnabled());await page.click('#inboxDispatch');
@@ -77,7 +79,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(posts.length,2,'automatic callback never falls back to manual text POST');
    assert.equal((await command({op:'stats'})).new_jobs,++expected);
    await page.locator('#inboxDeliveryStatus').scrollIntoViewIfNeeded();
-   await page.screenshot({path:'artifacts/inbox-ai-dispatch-'+width+'.png',animations:'disabled'});
+   await page.screenshot({path:shots+'/inbox-ai-dispatch-'+width+'.png',animations:'disabled'});
    await page.click('#inboxAutoRoute');await page.waitForFunction(()=>!document.querySelector('#inboxAutoRoute').disabled);
    assert.equal((await command({op:'stats'})).new_jobs,expected,'AI retry uses original delivery');
    const competing=await command({op:'new'});await page.click('#inboxClose');await page.click('#inboxButton');
