@@ -28,7 +28,7 @@ const ADMIN_LIVE='ada3b8b';
   providers:[{id:'codex',name:'Codex',ready:true},{id:'gemini',name:'Gemini',ready:true},{id:'claude',name:'Claude Code',ready:false}],
   projects:[{id:'p1',name:'work-anywhere',provider:'codex',threads:[thread(idle,'整理首页布局',{provider:'codex'}),thread(busy,'修复同步问题',{provider:'codex',status:{type:'active'},updated_at:now-60}),
    thread(waiting,'需要确认的会话',{provider:'codex',updated_at:now-1200}),thread(asking,'请选择方案',{provider:'codex',updated_at:now-1800})]},
-   {id:'g1',name:'work-anywhere',provider:'gemini',threads:[thread(gemini,'Gemini 长任务',{provider:'gemini',model:'gemini-3',status:{type:'active'},updated_at:now-90,can_stop:true})]}]});
+   {id:'g1',name:'work-anywhere',provider:'gemini',threads:[thread(gemini,'Gemini 长任务',{provider:'gemini',model:'gemini-3',status:{type:'active'},updated_at:now-90,can_stop:true,can_stop_current:true,interrupt_control:{job_id:'a'.repeat(32),turn_id:'turn-1'}})]}]});
  const windows=(session,weekly)=>({rateLimitsByLimitId:{codex:{limitName:'Codex',primary:{windowDurationMins:300,usedPercent:session,resetsAt:now+3600},secondary:{windowDurationMins:10080,usedPercent:weekly,resetsAt:now+86400*2}}}});
  const hex=n=>n.toString(16).padStart(32,'0');
  // The bridge as far as the page can tell: it renames, forks, queues (mode 'queue' waits), cancels and runs queued jobs.
@@ -174,9 +174,9 @@ const ADMIN_LIVE='ada3b8b';
 
  // A running conversation: still 发送 and the dialog, never ■ 停止 or 排队发送.
  await open(busy);
- assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:false},'a running conversation keeps 发送');
+ assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:true},'a running conversation keeps 发送');
  await page.fill('#reply','继续');await frames();
- assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:false});
+ assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:true});
  await page.click('#send');assert.equal(await page.evaluate(()=>document.querySelector('#confirmDialog').open),true);
  await page.click('#confirmBack');await page.fill('#reply','');
  // Settings: the themes, no 运行中发送.
@@ -201,16 +201,16 @@ const ADMIN_LIVE='ada3b8b';
  assert.deepEqual([await shown('#renameThread'),await shown('#forkThread')],[true,true]);
  // A running Codex Desktop session cannot be stopped from the web; a Gemini one can.
  await open(busy);await page.fill('#reply','继续');await frames();
- assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:false},'Codex Desktop: no 停止');
+ assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:true},'Codex Desktop: explicit unsupported control');
  await page.fill('#reply','');await frames();
- assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:false});
+ assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:true});
  // Pressing Gemini drops it from his picked tools (Codex stays); its session still opens.
  await page.locator('#providerSwitch button[data-provider="gemini"]').click();
  assert.deepEqual(await page.locator('#providerSwitch button[aria-pressed="true"]').evaluateAll(list=>list.map(b=>b.dataset.provider)),['codex'],'his multi-select drops a picked tool');
  await open(gemini);await frames();
  assert.deepEqual(await composer(),{tool:false,fit:false,send:'■ 停止',stop:false},'a stoppable session: an empty box\'s button stops it');
  await page.fill('#reply','继续');await frames();
- assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:false},'with text: 发送, never 排队发送; his page hides 停止 beside it while typing (4569190)');
+ assert.deepEqual(await composer(),{tool:false,fit:false,send:'发送',stop:true},'with text: send and current-turn stop remain separate and reachable');
  await page.click('#send');
  assert.equal(await page.locator('input[name=deliveryMode][value="queue"]').isChecked(),true,'a running session defaults to 排队执行');
  await page.click('#confirmBack');

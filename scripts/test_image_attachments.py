@@ -49,7 +49,10 @@ class ImageTests(unittest.TestCase):
         try:
             result = fixture.submit(text='', images=[image()])
             job = fixture.bridge.STATE['jobs'][result['job_id']]
-            self.assertIn('请使用图片查看工具', job['input_text'])
+            self.assertEqual(job['input_text'], '', 'image input is separate from the original empty text')
+            self.assertEqual(job['draft_text'], '')
+            self.assertEqual(job['attachments'][0]['kind'], 'image')
+            self.assertEqual(result['attachments'], job['attachments'])
             files = list(Path(fixture.tmp.name).rglob('*.png'))
             self.assertEqual(len(files), 1)
             self.assertEqual(files[0].read_bytes(), PNG)
@@ -84,7 +87,8 @@ class ImageTests(unittest.TestCase):
                     files = list(home.rglob('*.png'))
                     self.assertEqual(len(files), 1)
                     self.assertEqual(files[0].read_bytes(), PNG)
-                    self.assertIn(str(files[0].resolve()), saved['input_text'])
+                    paths=[json.loads(line)['path'] for line in saved['input_text'].splitlines() if line.startswith('{')]
+                    self.assertIn(str(files[0].resolve()), paths)
                 finally:
                     server.shutdown()
                     server.server_close()

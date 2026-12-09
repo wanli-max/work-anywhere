@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,50 @@ import team_share
 
 
 class SuperAgentTests(unittest.TestCase):
+    def test_peer_delegation_preserves_packages_in_original_inbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = super_agent.SuperAgentStore(Path(tmp) / "agent.sqlite3")
+            store.set_config("carol", enabled=False, allow_new_thread=False, rules="")
+            msg = {"id": "package-delegate", "from": "alice", "text": "请交给负责人处理", "collab_id": "package-collab",
+                   "forward_package": {"version": 1, "messages": [{"id": "a1", "text": "文件在附件"}],
+                                       "assets": [{"id": "asset1", "name": "report.pdf"}]}}
+            with patch.object(super_agent, "collect_user_targets", return_value=([], [])), \
+                 patch.object(super_agent, "_known_users", return_value={"alice", "bob", "carol"}), \
+                 patch.object(super_agent, "_update_inbox_agent_state") as updated, \
+                 patch.object(super_agent, "deliver_inbox_message") as deliver:
+                info = super_agent.route_inbox_message("bob", msg, store=store,
+                    lookup_workspace=lambda user: {"id": "synthetic"}, workspace_machines_fn=lambda entry: [{"id": "local"}],
+                    bridge_request_fn=lambda *args, **kwargs: None, team_store=None, machine_names=None, archive_store=None,
+                    package_dispatch_fn=lambda *args: None,
+                    router_fn=lambda prompt: {"action": "delegate_peer", "delegate_to": "carol"})
+            self.assertEqual(info["status"], "held")
+            self.assertIn("完整消息包", info["reason"])
+            deliver.assert_not_called()
+            self.assertEqual(msg["forward_package"]["assets"][0]["name"], "report.pdf")
+            self.assertTrue(any(call.args[2].get("status") == "held" for call in updated.call_args_list))
+
+    def test_text_peer_delegation_advances_bounded_collaboration_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = super_agent.SuperAgentStore(Path(tmp) / "agent.sqlite3")
+            store.set_config("carol", enabled=False, allow_new_thread=False, rules="")
+            msg = {"id": "package-delegate", "from": "alice", "text": "请交给负责人处理", "collab_id": "package-collab", "collab_round": 7,
+                   "forward_package": {"version": 1, "messages": [{"id": "a1", "text": "文件在附件"}],
+                                       "assets": [{"id": "asset1", "name": "report.pdf"}]}}
+            msg.pop("forward_package")
+            with patch.object(super_agent, "collect_user_targets", return_value=([], [])), \
+                 patch.object(super_agent, "_known_users", return_value={"alice", "bob", "carol"}), \
+                 patch.object(super_agent, "_update_inbox_agent_state") as updated, \
+                 patch.object(super_agent, "deliver_inbox_message") as deliver:
+                info = super_agent.route_inbox_message("bob", msg, store=store,
+                    lookup_workspace=lambda user: {"id": "synthetic"}, workspace_machines_fn=lambda entry: [{"id": "local"}],
+                    bridge_request_fn=lambda *args, **kwargs: None, team_store=None, machine_names=None, archive_store=None,
+                    package_dispatch_fn=lambda *args: None,
+                    router_fn=lambda prompt: {"action": "delegate_peer", "delegate_to": "carol"})
+            self.assertEqual(info["status"], "delegated")
+            deliver.assert_called_once()
+            self.assertEqual(deliver.call_args.kwargs["collab_round"], 8)
+            self.assertEqual(deliver.call_args.kwargs["collab_id"], "package-collab")
+
     def test_store_config_and_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = super_agent.SuperAgentStore(Path(tmp) / "sa.sqlite3")
@@ -106,12 +151,20 @@ class SuperAgentTests(unittest.TestCase):
                         "thread_id": t_work,
                         "status": job_state["status"],
                         "final_message": job_state["final_message"],
+                        "reply_message_id": job_state.get("reply_message_id"),
                     })
                 return self._send(404, {"error": "Not found"})
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length)) if length else {}
+                if self.path == f"/threads/{t_work}/forward":
+                    ids = body.get('message_ids') or []
+                    selected = [row for row in thread_history if row['id'] in ids]
+                    if len(selected) != len(ids): return self._send(409, {'error': 'Message unavailable'})
+                    return self._send(200, {'version': 1, 'package': {'version': 1, 'source_thread_id': t_work,
+                        'messages': [{key: row[key] for key in ('id', 'role', 'text')} | {'attachments': [], 'links': []}
+                                     for row in selected], 'issues': []}, 'assets': []})
                 if self.path == f"/threads/{t_work}/turns":
                     # Simulate a 409 race on immediate -> Super Agent must auto-retry with queue!
                     if body.get("mode") == "immediate" and not received_turns:
@@ -269,12 +322,17 @@ class SuperAgentTests(unittest.TestCase):
 
                     # 2c. Manual one-click reply forward endpoint works too
                     thread_history.append({"id": "a-new-2", "role": "assistant", "phase": "final_answer", "text": "补充：手机端也已验证通过"})
-                    st_man, man_res = req_json("wanli", f"/api/super-agent/reply/{msg_id}", {"to": "yuhao"})
+                    job_state['reply_message_id'] = 'a-new-2'
+                    st_man, man_res = req_json("wanli", f"/api/super-agent/reply/{msg_id}", {
+                        'to': 'yuhao', 'request_id': uuid.uuid4().hex, 'repeat_of': reply_msg['id']})
                     self.assertEqual(st_man, 200)
                     self.assertTrue(man_res["ok"])
                     _, yuhao_ib2 = req_json("yuhao", "/api/inbox")
                     self.assertEqual(len(yuhao_ib2["messages"]), 2)
-                    self.assertEqual(yuhao_ib2["messages"][0]["text"], "补充：手机端也已验证通过")
+                    manual = yuhao_ib2['messages'][0]
+                    self.assertEqual(manual['forward_package']['messages'][0]['text'], '补充：手机端也已验证通过')
+                    self.assertEqual(manual['forward_package']['messages'][0]['id'], 'a-new-2')
+                    self.assertEqual(manual['forward_package']['assets'], [])
 
                     # 3. Trivial confirmation message -> zero-token no_action, NOT dispatched!
                     prompts_before_ack = len(seen_prompts)
@@ -542,6 +600,9 @@ class SuperAgentTests(unittest.TestCase):
             with patch.object(api_app, "WORKSPACES", ws_file), \
                  patch.object(inbox_mod, "WORKSPACES_FILE", ws_file), \
                  patch.object(inbox_mod, "INBOX_DIR", inbox_dir), \
+                 patch.object(api_app.Handler, "team_store", api_app.TeamShareStore(tmp_path / "team.sqlite3")), \
+                 patch.object(api_app.Handler, "machine_names", api_app.MachineNames(tmp_path / "preferences")), \
+                 patch.object(api_app.Handler, "archive_store", api_app.ArchiveStore(tmp_path / "preferences")), \
                  patch.object(api_app.Handler, "super_agent_store", sa_store), \
                  patch.object(api_app.Handler, "super_agent_bridge_request", staticmethod(fake_bridge)), \
                  patch.object(api_app.Handler, "super_agent_workspace_machines", staticmethod(lambda e: e["machines"])), \

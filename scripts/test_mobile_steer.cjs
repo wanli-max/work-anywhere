@@ -8,12 +8,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  try{
  const errors=[],posts=[];
  const busy='22222222-2222-2222-2222-222222222222',idle='11111111-1111-1111-1111-111111111111',gemini='33333333-3333-3333-3333-333333333333';
- const thread=(id,title,running,extra={})=>({id,title,provider:'claude',model:'default',status:{type:running?'active':'idle'},runtime_phase:running?'running':'idle',queued_count:0,updated_at:300,...extra});
+ const thread=(id,title,running,extra={})=>({id,title,provider:'claude',model:'default',status:{type:running?'active':'idle'},runtime_phase:running?'running':'idle',queued_count:0,can_stop_current:running,interrupt_control:running?{job_id:'a'.repeat(32),turn_id:'turn-1'}:null,updated_at:300,...extra});
  const providers=[{id:'claude',name:'Claude Code',ready:true},{id:'codex',name:'Codex',ready:true},{id:'gemini',name:'Gemini',ready:true}];
  const cli={provider:'multi',device:'217',providers,projects:[{id:'claude-mat',name:'mat_llm',provider:'claude',root:'/home/u/mat_llm',threads:[thread(busy,'Busy chat',true),thread(idle,'Idle chat',false)]},
   {id:'gemini-notes',name:'notes',provider:'gemini',root:'/home/u/notes',threads:[{...thread(gemini,'Gemini chat',true),provider:'gemini'}]}]};
- const windows={provider:'codex',device:'Windows',projects:[{id:'p1',name:'work',threads:[{...thread(busy,'Busy desktop chat',true),provider:'codex'}]}]};
- const stopped={json:{stopped:'r'.repeat(32),cancelled:[]}};
+ const windows={provider:'codex',device:'Windows',projects:[{id:'p1',name:'work',threads:[{...thread(busy,'Busy desktop chat',true),provider:'codex',can_stop_current:false,interrupt_control:null}]}]};
+ const stopped={json:{job_id:'a'.repeat(32),turn_id:'turn-1',status:'interrupt_requested',queue_preserved:true}};
  let listing=cli,answer=null,stopReply=stopped,hold=null;
  const history={[busy]:[{id:'a1',role:'assistant',text:'进行中的回复'}],[idle]:[{id:'a1',role:'assistant',text:'上一轮的回复'}],[gemini]:[{id:'a1',role:'assistant',text:'Gemini 的回复'}]};
  const openPage=async(init='')=>{
@@ -31,7 +31,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    if(request.method()==='POST'){
     const body=JSON.parse(request.postData()||'null');posts.push({path,body});
     if(path==='/api/auth/logout')return route.fulfill({json:{}});
-    if(path.endsWith('/stop'))return route.fulfill(stopReply);
+    if(path.endsWith('/interrupt'))return route.fulfill(stopReply);
     const reply=answer?answer(body,path):null;answer=null;
     if(hold){const wait=hold;hold=null;await wait}
     if(reply)return route.fulfill(reply);
@@ -89,16 +89,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.evaluate(()=>queueSync({history:true}));
  await page.waitForFunction(()=>document.querySelector('[data-message-id="m-1"]'));
  assert.equal(await userBubbles(page,'顺便把测试也跑一遍').count(),1,'no duplicate once the history has it');
- // Stopped before the turn took it: like a queued message it goes back into the box, and its bubble goes.
+ // A current-turn interrupt does not withdraw a steered message or manufacture a new draft.
  answer=steered(busy,'m-2');
  await page.fill('#reply','还没被接收的');await page.click('#send');
  await page.waitForFunction(()=>document.querySelector('[data-message-id="local:steer:m-2"]'));
- stopReply={json:{stopped:'r'.repeat(32),cancelled:['还没被接收的'],withdrawn:['m-2']}};
- assert.equal(await sendText(page),'■ 停止');await page.click('#send');
- await page.waitForFunction(()=>document.querySelector('#reply').value==='还没被接收的');
- assert.equal(await userBubbles(page,'还没被接收的').count(),0,'its bubble is gone');
- assert.equal(await page.evaluate(id=>threadCache.get(id).messages.some(m=>m.text==='还没被接收的'),busy),false);
- assert.equal(await userBubbles(page,'顺便把测试也跑一遍').count(),1,'one the turn took stays');
+ assert.equal(await sendText(page),'■ 停止');await page.click('#send');await page.waitForFunction(()=>!stopBusy);
+ assert.equal(await page.inputValue('#reply'),'');
+ assert.equal(await page.locator('[data-message-id="local:steer:m-2"]').count(),1);
  stopReply=stopped;await page.fill('#reply','');
  // The history can bring it in before the bridge has answered (a Codex turn has to take it first): still one bubble.
  answer=steered(busy,'m-3');let release;hold=new Promise(resolve=>release=resolve);
@@ -196,6 +193,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.close();
 
  assert.deepEqual(errors,[]);
- console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or as queued when the bridge queued it; a stop gives it back; old bridges fall back to queue); Gemini and 排队 queue; idle sessions unchanged; setting kept across reload and sign-out; not on the desktop workspace');
+ console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or as queued when the bridge queued it; a stop preserves it; old bridges fall back to queue); Gemini and 排队 queue; idle sessions unchanged; setting kept across reload and sign-out; not on the desktop workspace');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

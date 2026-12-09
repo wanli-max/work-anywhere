@@ -52,7 +52,7 @@ def result_data(result):
     return json.loads(next(item['text'] for item in result['contentItems'] if item.get('text')))
 
 
-def create(thread_id: str, cwd: str, prompt: str, model: str | None = None) -> dict:
+def create(thread_id: str, cwd: str, prompt: str, model: str | None = None, title: str | None = None) -> dict:
     from pathlib import Path
     projects = result_data(call_tool(thread_id, 'list_projects', {}))['projects']
     target = next((p for p in projects if p.get('projectKind') == 'local'
@@ -61,6 +61,7 @@ def create(thread_id: str, cwd: str, prompt: str, model: str | None = None) -> d
         raise RuntimeError('桌面中找不到对应项目，请在电脑端打开该项目后重试')
     data = result_data(call_tool(thread_id, 'create_thread', {
         'prompt': prompt, **({'model': model} if model else {}),
+        **({'title': title} if title else {}),
         'target': {'type': 'project', 'projectId': target['projectId'],
                    'environment': {'type': 'local'}}}))
     if not data.get('threadId'):
@@ -85,7 +86,7 @@ def statuses(thread_id: str) -> dict:
 if __name__ == "__main__":
     try:
         request = json.loads(sys.stdin.buffer.read())
-        result = (create(request["thread_id"], request["cwd"], request["text"], request.get("model")) if request.get("action") == "create"
+        result = (create(request["thread_id"], request["cwd"], request["text"], request.get("model"), request.get('title')) if request.get("action") == "create"
                   else rename(request["thread_id"], request["title"]) if request.get("action") == "rename"
                   else statuses(request["thread_id"]) if request.get("action") == "statuses"
                   else send(request["thread_id"], request["text"], request.get("model")))

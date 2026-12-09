@@ -23,7 +23,7 @@ from web_auth import LOGOUT_HTML, WebAuthMixin
 from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
-from inbox import InboxMixin
+from inbox import InboxMixin, start_forward_cleanup
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from plan_mode import PlanMixin, PlanStore, start_plan_watch_loop
 from team_share import (
@@ -128,6 +128,34 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
             return 503, {"error": "本机 Codex 未连接", "online": False}
 
 
+def bridge_attachment(path: str, *, base: str, token_file: Path):
+    """Read a bounded, explicitly bound resource; never proxy active web content."""
+    limit = 20 * 1024 * 1024
+    try:
+        token = token_file.read_text(encoding="ascii").strip()
+        request = urllib.request.Request(base + path, headers={"X-Voiceide-Bridge-Token": token})
+        with urllib.request.urlopen(request, timeout=25) as response:
+            mime = response.headers.get_content_type()
+            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "application/octet-stream"}:
+                return 502, {"error": "附件服务返回了不支持的资源类型"}, None
+            if response.headers.get("Content-Encoding") not in (None, "identity"):
+                return 502, {"error": "附件服务返回了不支持的编码"}, None
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                return 502, {"error": "附件资源超过大小限制"}, None
+            disposition = response.headers.get("Content-Disposition")
+            return response.status, raw, (mime, disposition)
+    except urllib.error.HTTPError as exc:
+        try:
+            data = json.loads(exc.read(65536))
+            error = data.get("error") if isinstance(data, dict) else None
+            return exc.code, {"error": error if isinstance(error, str) else "附件读取失败"}, None
+        except (ValueError, OSError):
+            return exc.code, {"error": "附件读取失败"}, None
+    except (OSError, ValueError, urllib.error.URLError):
+        return 503, {"error": "附件所在机器未连接", "online": False}, None
+
+
 def known_task(task_id: str) -> bool:
     return bool(TASK_ID.fullmatch(task_id)) and (
         (RUNTIME / "requests" / f"{task_id}.txt").exists()
@@ -136,6 +164,7 @@ def known_task(task_id: str) -> bool:
 
 
 class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+    package_dispatch_supported = True
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
     archive_store = ArchiveStore(PREFERENCES)
@@ -199,7 +228,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
     def machines(self):
         return self.own_machines() + self.shared_machines()
 
-    def machine_target(self):
+    def machine_target(self, wanted=None):
         """Pick the bridge for this request's ?machine= (the first machine when it is absent).
 
         "<machine>/<device>" is an internal-network device that machine relays: its requests go to that machine's
@@ -210,7 +239,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
         machines = self.machines()
         if not machines:
             return None, machines, (503, {"error": "此工作区尚未绑定电脑", "online": False})
-        wanted = parse_qs(urlsplit(self.path).query).get("machine", [None])[0]
+        if wanted is None: wanted = parse_qs(urlsplit(self.path).query).get("machine", [None])[0]
         host_id, relayed, device = (wanted or "").partition("/")
         machine = machines[0] if wanted is None else next((m for m in machines if m["id"] == (host_id if relayed else wanted)), None)
         if machine is not None and relayed:
@@ -729,8 +758,63 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_thread(m_chk, goal_get.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal")
+            op = parse_qs(urlsplit(self.path).query).get('operation_id', [None])[0]
+            if op is not None and not re.fullmatch(r'[0-9a-f]{32}', op):
+                return self.send_json(400, {'error': '无效的目标操作标识'})
+            code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal" + ('?operation_id=' + op if op else ''))
             return self.send_json(code, data)
+        attachment = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/attachments/([0-9a-f]{32})", path)
+        if attachment:
+            machine, _, error = self.machine_target()
+            if error:
+                return self.send_json(*error)
+            denied = self._check_shared_thread(machine, attachment[1])
+            if denied:
+                return self.send_json(*denied)
+            status, body, resource = bridge_attachment(
+                '/threads/' + attachment[1] + '/attachments/' + attachment[2],
+                base=machine['base'], token_file=machine['token_file'])
+            if resource is None:
+                return self.send_json(status, body)
+            mime, disposition = resource
+            headers = [("X-Content-Type-Options", "nosniff")]
+            if disposition:
+                headers.append(("Content-Disposition", disposition))
+            return self._write_body(status, mime, body, "no-store", headers)
+        image_match = re.fullmatch(r'/api/codex/threads/([0-9a-f-]{36})/image', path)
+        if image_match:
+            machine, _, error = self.machine_target()
+            if error: return self.send_json(*error)
+            if machine.get('shared_share'):
+                query = parse_qs(url.query)
+                if 'path' in query or not query.get('message_id') or not (query.get('reference') or query.get('image_href')):
+                    return self.send_json(403, {'error': '团队共享设备仅支持已关联的图片附件，不直接读取宿主机图片路径'})
+                import hashlib
+                reference = query.get('reference', [''])[0]
+                if not reference:
+                    href = query.get('image_href', [''])[0]
+                    if not href or len(href) > 4096: return self.send_json(400, {'error': '无效的消息图片引用'})
+                    reference = hashlib.sha256((query['message_id'][0] + '\0' + href).encode()).hexdigest()
+                from shared_images import read as read_shared_image
+                from forward_store import ForwardError
+                from inbox import INBOX_DIR
+                try:
+                    metadata, raw = read_shared_image(self, machine, image_match[1], query['message_id'][0],
+                                                      reference, INBOX_DIR / 'shared-images')
+                    return self._write_body(200, metadata['mime_type'], raw, 'no-store',
+                                            [('X-Content-Type-Options', 'nosniff'), ('Content-Disposition', 'inline')])
+                except ForwardError as error: return self.send_json(error.status, {'error': str(error)})
+                except (OSError, sqlite3.Error, ValueError): return self.send_json(503, {'error': '图片快照暂不可用，请重试'})
+            target = parse_qs(url.query).get('path', [''])[0]
+            if not target or len(target) > 4096: return self.send_json(400, {'error': '无效图片路径'})
+            code, body, resource = bridge_attachment('/threads/' + image_match[1] + '/image?' + urlencode({'path': target}),
+                base=machine['base'], token_file=machine['token_file'])
+            if resource is None: return self.send_json(code, body)
+            mime, disposition = resource
+            if mime not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
+                return self.send_json(502, {'error': '图片服务未返回可显示的栅格图片'})
+            return self._write_body(code, mime, body, 'no-store', [('X-Content-Type-Options', 'nosniff'),
+                ('Content-Disposition', disposition or 'inline')])
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
             m_chk, _, m_err = self.machine_target()
@@ -763,7 +847,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                 query += "&commands=1"
             code, data = self.bridge_request("/threads/" + match.group(1) + query)
             return self.send_json(code, data)
-        match = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})", path)
+        match = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})(/edit)?", path)
         if match:
             m_chk, _, m_err = self.machine_target()
             if m_err:
@@ -774,10 +858,13 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             after = parse_qs(url.query).get("after", ["0"])[0]
             if not after.isdecimal() or len(after) > 8:
                 return self.send_json(400, {"error": "Invalid cursor"})
-            code, data = self.bridge_request("/jobs/" + match.group(1) + "?after=" + after)
+            suffix = "/edit" if match.group(2) else "?after=" + after
+            code, data = self.bridge_request("/jobs/" + match.group(1) + suffix)
             share = m_chk.get("shared_share")
             if share and code == 200 and isinstance(data, dict) and data.get("thread_id"):
-                self.team_store.record_thread(data["thread_id"], share, share["providers"][0], guest_user=self.workspace()[0])
+                try: provider = self.inbox_delivery_provider(match.group(1)) or share['providers'][0]
+                except (OSError, sqlite3.Error): return self.send_json(503, {'error': '无法确认共享任务来源，未更改会话归属'})
+                self.team_store.record_thread(data["thread_id"], share, provider, guest_user=self.workspace()[0])
             return self.send_json(code, data)
         if path == "/assets/markdown-it.min.js":
             return self.send_file(ROOT / "apps" / "mobile" / "vendor" / "markdown-it.min.js",
@@ -827,6 +914,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                     '<h1>Work Anywhere</h1><h2>' + name + ' 的工作区</h2>'
                     '<p>账号已开通，等待绑定你的电脑。</p>'
                     '<p>绑定后，这里会显示你自己的项目和会话。</p>'
+                    '<p><a href="/inbox">查看站内消息</a></p>'
                     + (LOGOUT_HTML if self.session_user() else '') + '</body></html>').encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -835,7 +923,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/":
+        if path in ("/", "/inbox"):
             return self.send_file(ROOT / "apps" / "mobile" / "index.html", "text/html; charset=utf-8")
         if path in ("/downloads/WorkAnywhere-iOS.zip", "/downloads/Working996-iOS.zip"):
             archive = Path("/var/lib/voiceide/downloads/WorkAnywhere-iOS.zip")
@@ -1003,7 +1091,15 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_thread(m_chk, goal_clear.group(1))
             if denied:
                 return self.send_json(*denied)
-            return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", {}))
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 1 <= length <= 16384: raise ValueError('Invalid length')
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict): raise ValueError('Invalid payload')
+                json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            except (ValueError, TypeError):
+                return self.send_json(400, {'error': '无效的目标参数'})
+            return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", payload))
         goal_set = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
         if goal_set:
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
@@ -1023,6 +1119,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("Invalid payload")
+                json.dumps(payload, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError):
                 return self.send_json(400, {"error": "无效的目标参数"})
             return self.send_json(*self.bridge_request("/threads/" + goal_set.group(1) + "/goal", payload))
@@ -1069,7 +1166,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             if share and fork_match.group(2) == 'fork' and code == 200 and isinstance(data, dict) and data.get('thread_id'):
                 self.team_store.record_thread(data['thread_id'], share, share['providers'][0], guest_user=self.workspace()[0])
             return self.send_json(code, data)
-        queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run)", path)
+        queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run|edit)", path)
         if queue_action:
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
                 return self.send_json(403, {"error": "Invalid origin"})
@@ -1081,7 +1178,20 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_job(m_chk, queue_action.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/jobs/" + queue_action.group(1) + "/" + queue_action.group(2), {})
+            payload = {}
+            if queue_action.group(2) == 'edit':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 1 <= length <= 200000:
+                        raise ValueError()
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError()
+                    if not isinstance(payload.get('text'), str) or len(payload['text'].encode('utf-8')) > 32000:
+                        raise ValueError()
+                except (ValueError, UnicodeError):
+                    return self.send_json(400, {'error': '无效的编辑内容或内容过长'})
+            code, data = self.bridge_request("/jobs/" + queue_action.group(1) + "/" + queue_action.group(2), payload)
             return self.send_json(code, data)
         if path == "/api/codex/relays" or re.fullmatch(r"/api/codex/relays/[a-z0-9][a-z0-9-]{0,23}/remove", path):
             return self.relay_settings(path)
@@ -1111,7 +1221,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                 return self.send_json(*denied)
             code, data = self.bridge_request("/threads/" + approval.group(1) + "/approvals/" + approval.group(2), {"decision": decision})
             return self.send_json(code, data)
-        stop = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/stop", path)
+        stop = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/(stop|interrupt)", path)
         if stop:
             # Stopping a task changes the machine like sending one does, so it gets the same guards.
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
@@ -1124,7 +1234,19 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_thread(m_chk, stop.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/threads/" + stop.group(1) + "/stop", {})
+            payload = {}
+            if stop.group(2) == 'interrupt':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 1 <= length <= 4096:
+                        raise ValueError()
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError()
+                    json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                except (ValueError, UnicodeError):
+                    return self.send_json(400, {'error': '无效的当前轮次请求'})
+            code, data = self.bridge_request("/threads/" + stop.group(1) + "/" + stop.group(2), payload)
             return self.send_json(code, data)
         quick_chat = path == "/api/codex/quick-chat"
         new_match = re.fullmatch(r"/api/codex/projects/([0-9a-f-]{36})/threads", path)
@@ -1333,11 +1455,16 @@ def push_fetch(machine, path):
 
 
 if __name__ == "__main__":
+    start_forward_cleanup()
     try:
         notifier = Notifier(Handler.push_store, Handler.push_vapid(), push_machines, push_fetch, names_for=Handler.machine_names.get)
         threading.Thread(target=notifier.run, daemon=True).start()
     except OSError as error:  # the API works on without phone notifications
         print("push notifications off:", error, file=sys.stderr)
+    from forward_reply import reply_sender
+    from forward_dispatch import package_dispatcher
+    from forward_hosting import receive, start_recovery
+    start_recovery(Handler)
     start_watch_loop(
         store=Handler.super_agent_store,
         lookup_workspace=Handler.lookup_workspace,
@@ -1346,6 +1473,9 @@ if __name__ == "__main__":
         team_store=Handler.team_store,
         machine_names=Handler.machine_names,
         archive_store=Handler.archive_store,
+        reply_package_fn=reply_sender(Handler),
+        package_dispatch_fn=package_dispatcher(Handler),
+        spawn_route_fn=lambda user, message: receive(Handler, user, message),
     )
     start_plan_watch_loop(
         plan_store=Handler.plan_store,

@@ -103,6 +103,9 @@ class PlanModeTests(unittest.TestCase):
             with patch.object(api_app, "WORKSPACES", ws_file), \
                  patch.object(inbox_mod, "WORKSPACES_FILE", ws_file), \
                  patch.object(inbox_mod, "INBOX_DIR", inbox_dir), \
+                 patch.object(api_app.Handler, "team_store", api_app.TeamShareStore(tmp_path / "team.sqlite3")), \
+                 patch.object(api_app.Handler, "machine_names", api_app.MachineNames(tmp_path / "preferences")), \
+                 patch.object(api_app.Handler, "archive_store", api_app.ArchiveStore(tmp_path / "preferences")), \
                  patch.object(api_app.Handler, "super_agent_store", sa_store), \
                  patch.object(api_app.Handler, "plan_store", p_store), \
                  patch.object(api_app.Handler, "super_agent_bridge_request", staticmethod(fake_bridge)), \

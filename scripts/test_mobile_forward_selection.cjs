@@ -1,0 +1,98 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+const tid = '11111111-1111-4111-a111-111111111111';
+const job = 'a'.repeat(32);
+
+async function openCodex(browser, width=1280) {
+  const page = await browser.newPage({ viewport: { width, height: 844 } });
+  page.setDefaultTimeout(3000);
+  const text = '继续分析';
+  const messages = [{ id: 'earlier', role: 'user', text }, { id: 'answer', role: 'assistant', text: '上一轮完成' }];
+  const state = { status: 'idle', posts: 0, reads: 0 };
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('workanywhere-provider', 'codex');
+    window.EventSource = class extends EventTarget { readyState = 1; close() {} };
+    const interval = window.setInterval.bind(window);
+    window.setInterval = (fn, ms, ...args) => {
+      if (ms === 2500) { window.tickSync = fn; return 0; }
+      return interval(fn, ms, ...args);
+    };
+  });
+  await page.route('**/*', async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync('apps/mobile/index.html') });
+    if (path === '/assets/markdown-it.min.js') return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync('apps/mobile/vendor/markdown-it.min.js') });
+    if(path==='/api/inbox/users')return route.fulfill({json:{users:[{id:'wanli',label:'Wanli'},{id:'other',label:'Other'}],forward_capabilities:{version:1,prepare:true}}});
+    if(path==='/api/inbox/prepare'){
+      const body=req.postDataJSON(),selected=[...(state.olderMessages||[]),...messages].filter(item=>body.message_ids.includes(item.id));
+      const packet={id:'b'.repeat(32),expires_at:Date.now()/1000+3600,package:{version:1,messages:selected.map(item=>({...item,attachments:[]})),assets:[],issues:[]}};
+      state.prepared=packet;return route.fulfill({json:packet});
+    }
+    if(path==='/api/inbox/send'){state.sent ||= [];state.sent.push(req.postDataJSON());if(state.failSend)return route.fulfill({status:503,json:{error:'test unavailable'}});return route.fulfill({json:{ok:true,id:'test'}})}
+    if (path === '/api/codex/projects') return route.fulfill({ json: { provider: 'multi', providers: [{ id: 'codex', ready: true }], projects: [
+      { id: 'p', name: 'Project', provider: 'codex', threads: [{ id: tid, title: 'Codex sync', provider: 'codex', status: { type: 'idle' }, updated_at: 100 }] }
+    ] } });
+    if (path.endsWith('/turns')) {
+      assert.equal(req.postDataJSON().text, text); state.posts++; state.status = 'waiting';
+      return route.fulfill({ json: { job_id: job, thread_id: tid, status: 'waiting' } });
+    }
+    if (path.includes('/jobs/')) return route.fulfill({ json: { id: job, thread_id: tid, status: state.status } });
+    if (path.includes('/threads/')) {
+      state.reads++;
+      const older=new URL(req.url()).searchParams.get('cursor');
+      if(older){state.oldReads=(state.oldReads||0)+1;if(state.olderError)return route.fulfill({status:503,json:{error:'synthetic offline'}});if(state.olderHold)await state.olderHold;return route.fulfill({json:{messages:state.olderMessages||[],next_cursor:null,queued_instructions:[]}})}
+      const queue = state.status === 'waiting' ? [{ id: job, preview: text }] : [];
+      return route.fulfill({ json: { messages, next_cursor: state.nextCursor||null, queued_instructions: queue } });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('http://workanywhere.test/');
+  await page.waitForFunction(() => projects.length);
+  await page.evaluate(id => {const found = findThread(id); return openThread(found.project, found.thread);}, tid);
+  await page.locator('[data-message-id="answer"]').waitFor();
+  return { page, state, messages, text, errors };
+}
+
+async function checkSelection(browser,width){
+ const {page,state,errors}=await openCodex(browser,width);
+ try{
+  await page.locator('[data-message-id="answer"] .forward-message').click();
+  await page.locator('#forwardSelectionBar').waitFor();
+  assert.equal(await page.locator('.forward-select').count(),2);
+  assert.equal(await page.locator('.forward-select:checked').count(),1);
+  await page.locator('[data-message-id="earlier"] .forward-select').check();
+  assert.match(await page.locator('#forwardSelectionCount').innerText(),/2/);
+  fs.mkdirSync('artifacts/forward-selection',{recursive:true});
+  await page.screenshot({path:'artifacts/forward-selection/selection-'+width+'.png',animations:'disabled'});
+  await page.locator('#forwardSelectionNext').click();
+  assert.equal(await page.locator('#forwardPreview').inputValue(),'[消息 1 · 用户]\n继续分析\n\n[消息 2 · 助手]\n上一轮完成');
+  await page.locator('#forwardTo').selectOption('wanli');
+  await page.locator('#forwardCancel').click();
+  assert.equal((state.sent||[]).length,0);
+  await page.locator('#forwardSelectionNext').click();
+  assert.equal(await page.locator('#forwardTo').inputValue(),'wanli','recipient remains selected when returning to choose more messages');
+  state.failSend=true;
+  await page.locator('#forwardSend').click();
+  await page.locator('#forwardError').filter({hasText:'test unavailable'}).waitFor();
+  assert.equal(await page.locator('.forward-select:checked').count(),2);
+  fs.mkdirSync('artifacts/forward-selection',{recursive:true});
+  await page.screenshot({path:'artifacts/forward-selection/dialog-'+width+'.png',animations:'disabled'});
+  state.failSend=false;await page.locator('#forwardSend').click();
+  await page.waitForFunction(()=>!document.getElementById('forwardDialog').open);
+  assert.equal(state.sent.length,2);assert.equal(state.sent[1].to,'wanli');assert.equal(state.sent[0].request_id,state.sent[1].request_id,'an uncertain retry retains its operation ID');
+  assert.equal(state.sent[1].draft_id,state.prepared.id);assert(!Object.hasOwn(state.sent[1],'text'));
+  assert.deepEqual(state.prepared.package.messages.map(item=>item.id),['earlier','answer']);
+  assert.equal(await page.locator('.forward-select').count(),0);
+  await page.locator('[data-message-id="answer"] .forward-message').click();
+  await page.locator('[data-message-id="answer"] .forward-select').uncheck();
+  assert(await page.locator('#forwardSelectionNext').isDisabled());
+  await page.locator('#forwardSelectionCancel').click();
+  assert.equal(await page.locator('.forward-select').count(),0);
+  assert.deepEqual(errors,[]);
+ }finally{await page.close()}
+}
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390])await checkSelection(browser,width);console.log('PASS desktop/mobile multi-message selection, ordered single bundle, cancel and failed send retry')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});

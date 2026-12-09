@@ -188,16 +188,16 @@ class NativeTests(unittest.TestCase):
                 handle.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows[2:]))
             messages = native.history(item)
             self.assertEqual([(m['role'], m['text']) for m in messages], [
-                ('user', '检查网页的 bug'), ('assistant', '好的'), ('user', '改成75吧\n要、五种语言'), ('assistant', '已改'),
+                ('user', '检查网页的 bug'), ('assistant', '好的'), ('user', reply), ('assistant', '已改'),
                 ('user', '普通问题 <b>保留</b>')])
             tail, reset = native.tail_native(item, state)
             self.assertFalse(reset)
             self.assertEqual([(m['role'], m['text']) for m in tail if m['role'] != 'command'], [
-                ('assistant', '好的'), ('user', '改成75吧\n要、五种语言'), ('assistant', '已改'), ('user', '普通问题 <b>保留</b>')])
+                ('assistant', '好的'), ('user', reply), ('assistant', '已改'), ('user', '普通问题 <b>保留</b>')])
         # The same rule covers the user_message events, the item store and the thread titles.
         self.assertEqual(native.codex_user_text(ide), '检查网页的 bug')
         self.assertEqual(native.codex_user_text([{'type': 'text', 'text': env}, {'type': 'text', 'text': ide}]), '检查网页的 bug')
-        self.assertEqual(native.codex_user_text('<send_user_message_question_reply>not json</send_user_message_question_reply>'), '已回答问题')
+        self.assertEqual(native.codex_user_text('<send_user_message_question_reply>not json</send_user_message_question_reply>'), '<send_user_message_question_reply>not json</send_user_message_question_reply>')
         self.assertEqual(native.codex_user_text('  plain\n'), '  plain\n')
         import sqlite3
         from contextlib import closing

@@ -7,6 +7,11 @@ Reads paths, port, device name, and project directories from
 """
 
 import hmac
+import copy
+import queue_edit
+import current_turn
+import forward_export
+import forward_delivery
 import json
 import os
 import queue
@@ -23,7 +28,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import url2pathname
 from file_preview import PreviewError, preview_file, normalize_message_links
-from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from image_attachments import MAX_REQUEST_BYTES
+from attachment_store import AttachmentStore, AttachmentError
+from attachment_http import serve_asset
+from image_http import serve_image
 
 HOME = Path.home()
 CFG_DIR = HOME / ".config" / "voice-ide"
@@ -78,7 +86,15 @@ def uri_to_local_path(uri: str) -> str | None:
     return None
 
 
+def asset_store():
+    return AttachmentStore(CFG_DIR / 'attachments')
+
+
 class GeminiBridge:
+    @staticmethod
+    def user_text(job):
+        return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
+
     def __init__(self):
         self.lock = threading.Condition(threading.RLock())
         self.state = self._load_state()
@@ -307,7 +323,8 @@ class GeminiBridge:
                     "provider": "gemini", "status": {"type": "active" if active else "idle"},
                     "runtime_phase": "running" if running else "waiting" if waiting else "idle",
                     "queued_count": sum(1 for j in jobs if j.get("status") == "waiting"),
-                    "can_accept_input": True, "cwd": resolved,
+                    "can_accept_input": True, "can_cancel_queued": True, "can_edit_queued": True, "cwd": resolved,
+                    **self.interrupt_status(item["id"]),
                 })
         result = list(roots.values())
         if desktop_bucket["threads"]:
@@ -322,14 +339,16 @@ class GeminiBridge:
                 {"id": "claude", "name": "Claude Code", "ready": False},
             ],
             "projects": result, "online": True,
+            "shared_project_exports": 1, "message_image_exports": 1,
         }
 
-    def _native_history(self, item: dict) -> list[dict]:
+    def _native_history(self, item: dict, *, full_text=False, strict=False) -> list[dict]:
         native_path = item.get("native_path")
         if not native_path:
             return []
         db_path = Path(native_path).parent.parent / "conversation_summaries.db"
         if not db_path.is_file():
+            if strict: raise forward_export.ExportError(503, '原生历史暂不可用，未使用其他消息代替')
             return []
         records = []
         try:
@@ -348,21 +367,22 @@ class GeminiBridge:
                             text = raw[start:end].decode("utf-8", errors="replace").strip()
                             if text:
                                 records.append({
-                                    "id": f"{item['id']}:step:{step}", "role": role, "text": text[:30000],
+                                    "id": f"{item['id']}:step:{step}", "role": role, "text": text[:forward_export.MAX_TEXT + 1] if full_text else text[:30000],
                                     "phase": "final_answer" if role == "assistant" else None, "_step": step,
                                 })
         except (sqlite3.Error, OSError, ValueError):
+            if strict: raise forward_export.ExportError(503, '原生历史暂不可用，未使用其他消息代替') from None
             return []
         records.sort(key=lambda r: r.pop("_step"))
         return records
 
-    def history(self, thread_id: str, cursor: str | None, limit: int = 20) -> dict:
+    def history(self, thread_id: str, cursor: str | None, limit: int = 20, *, export_text=False) -> dict:
         with self.lock:
             item = self.state["threads"].get(thread_id)
             if not item:
                 raise KeyError("会话不存在")
             own = list(item.get("messages", []))
-            native = self._native_history(item) if item.get("native_path") else []
+            native = self._native_history(item, full_text=export_text, strict=export_text) if item.get("native_path") else []
             if native:
                 first_user = next((m["text"] for m in own if m.get("role") == "user"), None)
                 if first_user:
@@ -371,15 +391,77 @@ class GeminiBridge:
                 messages = native + own
             else:
                 messages = own
+            queued = []
+            for job in sorted(self.state['jobs'].values(), key=lambda row: row.get('created_at', 0)):
+                if job.get('thread_id') == thread_id and job.get('status') == 'waiting':
+                    queued.append({'id': job['id'], 'preview': self.user_text(job), 'version': job.get('edit_version', 0), 'attachments': job.get('attachments', [])})
+                    messages.append({'id': job['id'] + ':user', 'role': 'user', 'text': self.user_text(job),
+                                     'attachments': job.get('attachments', [])})
+                    messages.append({'id': job['id'] + ':waiting', 'role': 'system', 'text': '任务已收到，等待执行'})
         end = len(messages) if not cursor else min(len(messages), int(cursor))
         start = max(0, end - limit * 10)
-        return {"messages": messages[start:end], "next_cursor": str(start) if start else None}
+        return {"messages": messages[start:end], "next_cursor": str(start) if start else None, "queued_instructions": queued}
 
-    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str) -> dict:
+    def export_forward(self, thread_id, payload):
+        wanted, _ = forward_export.selection(payload)
+        with self.lock:
+            source = self.state['threads'].get(thread_id)
+            if source is None: raise KeyError(thread_id)
+            thread = {**source, 'messages': [dict(row) for row in source.get('messages', [])]}
+            snapshots = {row['id']: dict(row) for job in self.state['jobs'].values()
+                         if job.get('thread_id') == thread_id and job.get('status') == 'completed'
+                         and isinstance(job.get('reply_snapshot'), dict)
+                         for row in [job['reply_snapshot']] if row.get('role') == 'assistant'
+                         and row.get('phase') == 'final_answer' and isinstance(row.get('id'), str)}
+        projects = self.projects_snapshot()['projects'] if payload.get('shared_scope') is not None else []
+        scope_root = forward_export.shared_root(payload, {**thread, 'provider': 'gemini'}, projects)
+        cursor, cursors, selected, found = None, set(), [], set()
+        own_ids = {row.get('id') for row in thread['messages']}
+        while True:
+            page = {'messages': thread['messages']} if set(wanted) <= own_ids else self.history(thread_id, cursor, 20, export_text=True)
+            current = []
+            for original in page.get('messages', []):
+                row = dict(original); mid = row.get('id', '')
+                match = re.fullmatch(r'([0-9a-f]{32}):user', mid)
+                row['_aliases'] = ['local:' + match[1]] if match else []
+                if mid in wanted or any(alias in wanted for alias in row['_aliases']):
+                    current.append(row); found.add(mid); found.update(row['_aliases'])
+            selected = current + selected
+            if set(wanted) <= found: break
+            cursor = page.get('next_cursor')
+            if not cursor: break
+            if cursor in cursors: raise forward_export.ExportError(503, '源历史分页未完成，请刷新后重试')
+            cursors.add(cursor)
+        for index, row in enumerate(selected):
+            full = snapshots.get(row.get('id'))
+            if full is not None:
+                if (row.get('role') != 'assistant' or row.get('phase') != 'final_answer'
+                        or not full.get('text', '').startswith(row.get('text', ''))):
+                    raise forward_export.ExportError(409, '源消息身份或正文已变化')
+                selected[index] = {**row, **full}
+        return forward_export.build(thread_id, selected, payload, asset_store(), thread.get('cwd'),
+            root=scope_root, title=thread.get('title', ''), allowed_roots=[] if scope_root else None,
+            frozen_root=scope_root, allow_local_links=payload.get('allow_local_links') is not False)
+
+    def edit_waiting_job(self, job_id, payload=None):
+        with self.lock:
+            job = self.state['jobs'].get(job_id)
+            if payload is None: return queue_edit.snapshot(job, self.user_text)
+            updated = queue_edit.candidate(job, payload, self.user_text)
+            revision = self.state.get('revision', 0) + 1
+            durable = {**self.state, 'jobs': {**self.state['jobs'], job_id: updated}, 'revision': revision}
+            queue_edit.atomic_json(STATE_FILE, durable)
+            self.state['jobs'][job_id], self.state['revision'] = updated, revision
+            self.lock.notify_all()
+            self._notify({'history': True, 'jobs': True})
+            return queue_edit.snapshot(updated, self.user_text)
+
+    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None, delivery=None) -> dict:
         chosen_model = model or "default"
         if chosen_model not in {m["id"] for m in self.models()}:
             raise ValueError("所选 Gemini 模型不可用，请刷新模型列表后重试")
         with self.lock:
+            previous_state = copy.deepcopy(self.state)
             if thread_id is not None:
                 if thread_id not in self.state["threads"]:
                     raise KeyError("会话不存在")
@@ -395,16 +477,69 @@ class GeminiBridge:
                 thread_id = str(uuid.uuid4())
                 self.state["threads"][thread_id] = {
                     "id": thread_id, "native_id": thread_id, "provider": "gemini",
-                    "cwd": str(Path(cwd).resolve()), "title": prompt.strip().splitlines()[0][:80],
+                    "cwd": str(Path(cwd).resolve()), "title": (prompt.strip().splitlines() or ["附件消息"])[0][:80],
                     "updated_at": time.time(), "model": chosen_model, "resumable": False, "messages": [],
                 }
-            job_id = uuid.uuid4().hex
+            job_id = delivery["id"] if delivery else uuid.uuid4().hex
             self.state["jobs"][job_id] = {
                 "id": job_id, "thread_id": thread_id, "status": "waiting",
-                "input_text": prompt, "model": chosen_model, "created_at": time.time(),
+                "input_text": bundle["input_text"] if bundle else prompt, "draft_text": prompt,
+                "attachments": bundle["attachments"] if bundle else [], "attachment_schema": 1, "model": chosen_model, "created_at": time.time(),
+                **({"_forward_delivery": delivery["fingerprint"]} if delivery else {}),
             }
-            self._save()
-            return {"job_id": job_id, "thread_id": thread_id, "status": "waiting"}
+            try:
+                if bundle and bundle['attachments']:
+                    store = asset_store()
+                    store.bind(bundle['attachments'], thread_id, job_id, job_id + ':user', text=prompt)
+                    store.register_delivery(thread_id, job_id, bundle['input_text'])
+                self._save()
+            except Exception:
+                self.state = previous_state
+                raise
+            return {"job_id": job_id, "thread_id": thread_id, "status": "waiting",
+                    'attachments': bundle['attachments'] if bundle else [], 'attachment_schema': 1}
+
+    def interrupt_status(self, thread_id):
+        with self.lock:
+            job = next((entry for entry in self.state['jobs'].values() if entry.get('thread_id') == thread_id and entry.get('status') == 'running'), None)
+            process = self.processes.get(thread_id)
+            if job and process and process.poll() is None:
+                return {'can_stop_current': True, 'interrupt_control': {'job_id': job['id'], 'turn_id': job['id']}}
+            return {'can_stop_current': False, 'interrupt_control': None,
+                    'stop_reason': '当前轮次尚未就绪，或由原生窗口执行；网页无法确认中断目标，请同步状态或在原窗口停止'}
+
+    def interrupt_current_turn(self, thread_id, payload):
+        job_id, token = current_turn.target(payload)
+        with self.lock:
+            job = self.state['jobs'].get(job_id)
+            if not job or job.get('thread_id') != thread_id:
+                raise current_turn.TurnError(404, '当前任务不属于这条会话')
+            if token != job_id:
+                raise current_turn.TurnError(409, '当前轮次已变化，未停止其他任务')
+            if job.get('status') != 'running':
+                return current_turn.result(job_id, token, 'already_finished')
+            process = self.processes.get(thread_id)
+            if not process:
+                raise current_turn.TurnError(409, '当前执行器尚未就绪，或已结束，请同步状态')
+            if process.poll() is not None:
+                return current_turn.result(job_id, token, 'already_finished')
+            if job.get('interrupt_request', {}).get('status') in ('requested', 'completed'):
+                return current_turn.result(job_id, token)
+            previous = dict(job)
+            job['cancel_requested'] = True
+            job['interrupt_request'] = {'turn_id': token, 'status': 'requested'}
+            try:
+                self._save()
+            except OSError:
+                job.clear(); job.update(previous)
+                raise
+            try:
+                process.terminate()
+            except OSError:
+                job.clear(); job.update(previous)
+                self._save()
+                raise
+            return current_turn.result(job_id, token)
 
     def stop_thread(self, thread_id: str) -> list[str]:
         cancelled = []
@@ -419,7 +554,7 @@ class GeminiBridge:
                 if job.get("thread_id") == thread_id and job.get("status") == "waiting":
                     job.update(status="cancelled", finished_at=time.time())
                     if job.get("input_text"):
-                        cancelled.append(job["input_text"])
+                        cancelled.append(self.user_text(job))
             self._save()
         return cancelled
 
@@ -428,7 +563,8 @@ class GeminiBridge:
         waiting = sorted(
             (j for j in self.state["jobs"].values()
              if j.get("status") == "waiting" and j["thread_id"] not in busy
-             and not self.state["threads"].get(j["thread_id"], {}).get("external_active")),
+             and not self.state["threads"].get(j["thread_id"], {}).get("external_active")
+             and delivery_admitted(j)),
             key=lambda j: j.get("created_at", 0),
         )
         if not waiting:
@@ -453,13 +589,14 @@ class GeminiBridge:
             item = self.state["threads"][thread_id]
             item["updated_at"] = time.time()
             item["model"] = job["model"]
-            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": job["input_text"]})
+            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job), "attachments": job.get("attachments", [])})
             resume = bool(item.get("resumable"))
             native_id = item.get("native_id", thread_id)
             cwd = Path(item.get("cwd") or FALLBACK_CWD)
             fork_ctx = item.get("fork_context") if not resume else None
             self._save()
         process = stop_watchdog = result = None
+        stderr_worker = None
         chunks: list[str] = []
         live_id = job["id"] + ":live"
         try:
@@ -486,7 +623,8 @@ class GeminiBridge:
                 except OSError:
                     pass
 
-            threading.Thread(target=drain_stderr, daemon=True).start()
+            stderr_worker = threading.Thread(target=drain_stderr, daemon=True)
+            stderr_worker.start()
             with self.lock:
                 self.processes[thread_id] = process
             timed_out = False
@@ -601,6 +739,10 @@ class GeminiBridge:
                     ex["phase"] = "final_answer"
                 elif final:
                     item["messages"].append({"id": job["id"] + ":final", "role": "assistant", "phase": "final_answer", "text": final[:30000]})
+                if final:
+                    job['reply_message_id'] = ex['id'] if ex else job['id'] + ':final'
+                    job['reply_snapshot'] = {'id': ex['id'] if ex else job['id'] + ':final', 'role': 'assistant',
+                                             'phase': 'final_answer', 'text': final[:forward_export.MAX_TEXT + 1]}
                 job.update(status="completed", final_message=(final[:4000] if final else ""), finished_at=time.time())
                 item["resumable"] = True
                 item.pop("fork_context", None)
@@ -610,17 +752,90 @@ class GeminiBridge:
         finally:
             if stop_watchdog:
                 stop_watchdog.set()
+            if process and process.poll() is not None:
+                if stderr_worker: stderr_worker.join(timeout=1)
+                for stream in (process.stdout, process.stderr if not stderr_worker or not stderr_worker.is_alive() else None):
+                    if stream:
+                        try: stream.close()
+                        except OSError: pass
             with self.lock:
+                if job.get('cancel_requested'):
+                    job['status'] = 'cancelled'
+                    job['error'] = '已停止当前轮次'
+                    if job.get('interrupt_request'):
+                        job['interrupt_request']['status'] = 'completed'
+                for message in item['messages']:
+                    if (message.get('id') or '').startswith(job['id'] + ':'):
+                        message.pop('streaming', None)
                 if self.processes.get(thread_id) is process:
                     self.processes.pop(thread_id, None)
                 item["updated_at"] = time.time()
                 item["messages"].append({
                     "id": job["id"] + ":end", "role": "system",
-                    "phase": "turn_completed" if job["status"] == "completed" else "turn_failed",
-                    "text": "本轮已完成" if job["status"] == "completed" else job.get("error", "执行失败"),
+                    "phase": "turn_interrupted" if job["status"] == "cancelled" else "turn_completed" if job["status"] == "completed" else "turn_failed",
+                    "text": "已停止当前轮次" if job["status"] == "cancelled" else "本轮已完成" if job["status"] == "completed" else job.get("error", "执行失败"),
                     "completed_at": time.time(),
                 })
                 self._save()
+
+
+def forward_delivery_store():
+    return forward_delivery.DeliveryStore(CFG_DIR / 'forward-deliveries')
+
+
+def delivery_admitted(job):
+    intent = job.get('_forward_delivery')
+    if not intent: return True
+    try: return forward_delivery_store().admitted(job['id'], intent)
+    except (OSError, sqlite3.Error): return False
+
+
+def forward_delivery_receipt(ident, intent):
+    with BRIDGE.lock:
+        try: saved = json.loads(STATE_FILE.read_text(encoding='utf-8'))
+        except FileNotFoundError: return None
+        except (ValueError, UnicodeError): raise RuntimeError('目标任务状态文件不可用') from None
+        if not isinstance(saved, dict) or not isinstance(saved.get('jobs'), dict) or not isinstance(saved.get('threads'), dict):
+            raise RuntimeError('目标任务状态文件不可用')
+        job = saved['jobs'].get(ident)
+        if not job or job.get('_forward_delivery') != intent or job.get('thread_id') not in saved['threads']: return None
+        return {'job_id': ident, 'thread_id': job['thread_id'], 'status': job['status'],
+                'attachments': job.get('attachments', []), 'attachment_schema': 1}
+
+
+def accept_forward_delivery(ident, intent, packet):
+    with BRIDGE.lock:
+        if ident in BRIDGE.state['jobs']:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, '任务身份已有记录，未重复创建', uncertain=True)
+        target, turn = packet['target'], packet['turn']
+        tid, cwd = None, ''
+        if target['kind'] == 'thread':
+            tid = target['thread_id']
+            if tid not in BRIDGE.state['threads']: raise forward_delivery.DeliveryError(404, '目标会话不存在')
+        elif target['kind'] == 'project':
+            project = next((p for p in BRIDGE.projects_snapshot()['projects'] if p['id'] == target['project_id']), None)
+            if not project: raise forward_delivery.DeliveryError(404, '目标项目不存在')
+            cwd = project['root']
+        else:
+            if target['provider'] != 'gemini': raise forward_delivery.DeliveryError(501, '此桥接仅支持Gemini交付，未改投其他工具')
+            root = HOME / '.workanywhere-chat'; root.mkdir(parents=True, exist_ok=True); cwd = str(root.resolve())
+        try:
+            bundle = asset_store().prepare_tool_input(turn['text'], turn.get('images'), turn.get('files'),
+                                                     forwarded=True, forward_context=turn.get('forward_context'))
+            return BRIDGE.submit(tid, cwd, turn['text'], turn.get('model'), 'queue', bundle=bundle,
+                                 delivery={'id': ident, 'fingerprint': intent})
+        except Exception as error:
+            try: prior = forward_delivery_receipt(ident, intent)
+            except (OSError, RuntimeError):
+                raise forward_delivery.DeliveryError(503, '交付结果尚未确认，请核对回执', uncertain=True) from None
+            if prior: return prior
+            if isinstance(error, forward_delivery.DeliveryError): raise
+            if isinstance(error, AttachmentError): raise forward_delivery.DeliveryError(error.status, str(error)) from None
+            if isinstance(error, ValueError): raise forward_delivery.DeliveryError(400, str(error)) from None
+            if isinstance(error, RuntimeError): raise forward_delivery.DeliveryError(409, str(error)) from None
+            raise forward_delivery.DeliveryError(503, '交付尚未受理，请稍后重试') from None
 
 
 BRIDGE = GeminiBridge()
@@ -645,6 +860,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery,
+                                       forward_delivery_receipt, method='GET'): return
+            if queue_edit.handle(self, url.path, BRIDGE.edit_waiting_job): return
             file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
             if file_match:
                 with BRIDGE.lock:
@@ -686,8 +904,14 @@ class Handler(BaseHTTPRequestHandler):
                             BRIDGE.subscribers.remove(entry)
                     self.close_connection = True
                 return
+            def image_context(tid):
+                with BRIDGE.lock:
+                    item = BRIDGE.state['threads'].get(tid)
+                    return {'cwd': item.get('cwd')} if item else None
+            if serve_asset(self, url.path, asset_store(), lambda tid: tid in BRIDGE.state['threads']): return
+            if serve_image(self, url, image_context): return
             if url.path == "/projects":
-                return self.send_json(200, {**BRIDGE.projects_snapshot(), "image_paste": True, "file_attachments": True})
+                return self.send_json(200, {**BRIDGE.projects_snapshot(), "image_paste": True, "file_attachments": True, "attachment_schema": 1})
             if url.path == "/models":
                 return self.send_json(200, {"models": BRIDGE.models()})
             if url.path == "/usage":
@@ -704,7 +928,8 @@ class Handler(BaseHTTPRequestHandler):
                     job = BRIDGE.state["jobs"].get(m.group(1))
                 if not job:
                     return self.send_json(404, {"error": "Job not found"})
-                return self.send_json(200, {**job, "events": [], "next": 0})
+                return self.send_json(200, {**{key: value for key, value in job.items() if key not in ('input_text', 'image_paths')},
+                                            'input_text': BRIDGE.user_text(job), "events": [], "next": 0})
         except KeyError:
             return self.send_json(404, {"error": "Not found"})
         except Exception as exc:
@@ -714,6 +939,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if current_turn.handle(self, urlsplit(self.path).path, BRIDGE.interrupt_current_turn): return
+        if forward_delivery.handle(self, urlsplit(self.path).path, forward_delivery_store(), accept_forward_delivery,
+                                   forward_delivery_receipt): return
+        if forward_export.handle(self, urlsplit(self.path).path, BRIDGE.export_forward): return
+        if queue_edit.handle(self, urlsplit(self.path).path, BRIDGE.edit_waiting_job, post=True): return
         m = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
         if m:
             cancelled = BRIDGE.stop_thread(m.group(1))
@@ -751,13 +981,19 @@ class Handler(BaseHTTPRequestHandler):
             jid, action = m.groups()
             with BRIDGE.lock:
                 job = BRIDGE.state["jobs"].get(jid)
+                if job and action == 'cancel' and job.get('status') == 'cancelled':
+                    return self.send_json(200, {'job_id': jid, 'status': 'cancelled'})
                 if not job or job.get("status") != "waiting":
                     return self.send_json(409, {"error": "这条指令已开始执行或已移出队列"})
+                previous = copy.deepcopy(BRIDGE.state)
                 if action == "cancel":
                     job.update(status="cancelled", finished_at=time.time())
                 else:
                     job["created_at"] = 0
-                BRIDGE._save()
+                try: BRIDGE._save()
+                except OSError:
+                    BRIDGE.state = previous
+                    return self.send_json(503, {'error': '无法保存队列状态，请同步后重试'})
                 return self.send_json(200, {"job_id": jid, "status": job["status"]})
         quick_chat = self.path == "/quick-chat"
         new_m = re.fullmatch(r"/projects/([0-9a-f-]{36})/threads", self.path)
@@ -776,19 +1012,22 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid task")
             if not prompt.strip() and not payload.get("images") and not payload.get("files"):
                 raise ValueError("任务内容为空")
-            prompt = attachment_prompt(prompt, payload.get("images"), CFG_DIR / "images", payload.get("files"))
+            if mode not in ('queue', 'immediate'): raise ValueError('Invalid delivery mode')
+            bundle = asset_store().prepare_tool_input(prompt, payload.get('images'), payload.get('files'))
             if quick_chat:
                 chat_root = HOME / ".workanywhere-chat"
                 chat_root.mkdir(parents=True, exist_ok=True)
-                return self.send_json(202, BRIDGE.submit(None, str(chat_root.resolve()), prompt, model, "immediate"))
+                return self.send_json(202, BRIDGE.submit(None, str(chat_root.resolve()), prompt, model, "immediate", bundle=bundle))
             if new_m:
                 proj = next((p for p in BRIDGE.projects_snapshot()["projects"] if p["id"] == new_m.group(1)), None)
                 if not proj:
                     return self.send_json(404, {"error": "Project unavailable"})
-                return self.send_json(202, BRIDGE.submit(None, proj["root"], prompt, model, mode))
-            return self.send_json(202, BRIDGE.submit(cont_m.group(1), "", prompt, model, mode))
-        except OSError:
-            return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
+                return self.send_json(202, BRIDGE.submit(None, proj["root"], prompt, model, mode, bundle=bundle))
+            return self.send_json(202, BRIDGE.submit(cont_m.group(1), "", prompt, model, mode, bundle=bundle))
+        except AttachmentError as error:
+            return self.send_json(error.status, {'error': str(error)})
+        except (OSError, sqlite3.Error):
+            return self.send_json(503, {"error": "附件保存失败，请稍后重试"})
         except (ValueError, TypeError) as exc:
             return self.send_json(400, {"error": str(exc)})
         except RuntimeError as exc:

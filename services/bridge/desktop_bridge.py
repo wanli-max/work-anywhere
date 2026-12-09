@@ -7,6 +7,7 @@ the browser never receives it. Codex runs on this computer, beside its existing 
 import gzip
 import hmac
 import json
+import queue_edit
 import os
 import queue
 import re
@@ -21,7 +22,16 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from image_attachments import MAX_REQUEST_BYTES
+from attachment_store import AttachmentStore, AttachmentError
+from attachment_http import serve_asset
+import current_turn
+import goal_control
+import forward_export
+from image_http import serve_image
+from reply_identity import ReplyIdentityStore
+import forward_delivery
+import question_replies
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
@@ -40,16 +50,60 @@ SERVER = os.environ.get("VOICEIDE_BRIDGE_SERVER", "47.250.220.160")
 PORT = 18997
 UUID = re.compile(r"^[0-9a-f-]{36}$")
 JOBS: dict[str, dict] = {}
-JOBS_LOCK = threading.Lock()
+JOBS_LOCK = threading.RLock()
 QUEUE_DIR = HOME / '.config' / 'voice-ide' / 'pending'
 QUEUE_WORKERS = set()
 THREAD_CACHE: dict[str, dict] = {}
 THREAD_CACHE_AT = 0.0
+# A platform launcher may provide a complete, account-scoped metadata index.
+THREAD_METADATA_READER = None
 THREAD_CACHE_LOCK = threading.Lock()
 PROJECTS_SNAPSHOT = None
 PROJECTS_SNAPSHOT_AT = 0.0
 PROJECTS_SNAPSHOT_LOCK = threading.Lock()
 PROJECTS_REFRESHING = False
+
+
+def asset_store():
+    return AttachmentStore(HOME / '.config' / 'voice-ide' / 'attachments')
+
+
+
+def reply_identity_store():
+    return ReplyIdentityStore(QUEUE_DIR.parent / 'reply-identities')
+
+
+def resolve_reply_identity(job_id):
+    store = reply_identity_store(); record = store.get(job_id)
+    if not record or not record['actual_thread']: return record
+    if record['reply'] is not None: return record
+    cursor, seen = None, set()
+    for _ in range(100):
+        try: page = history(record['actual_thread'], cursor, 20)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error): return record
+        record = store.get(job_id)
+        if record is None or record['reply'] is not None: return record
+        if record['native_id'] and any(row.get('id') == record['native_id'] for row in page.get('messages', [])): return record
+        cursor = page.get('next_cursor')
+        if not cursor or cursor in seen: return record
+        seen.add(cursor)
+    return record
+
+
+def reply_identity_fields(record):
+    result = {'reply_identity_pending': record['reply'] is None}
+    if record.get('native_id'): result['reply_user_message_id'] = record['native_id']
+    if record['reply']:
+        if record['reply'].get('error'):
+            result['reply_export_error'] = {'status': record['reply']['error']}
+            if record['reply'].get('state') in ('interrupted', 'failed'):
+                result['status'] = 'cancelled' if record['reply']['state'] == 'interrupted' else 'failed'
+                result['error'] = '原生轮次已中断' if result['status'] == 'cancelled' else '原生轮次执行失败'
+        else: result['reply_message_id'] = record['reply']['id']
+    return result
+
+def user_text(job):
+    return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
 
 
 def refresh_projects_async() -> None:
@@ -141,6 +195,30 @@ def cancel_waiting_job(job_id):
         return 200, {'job_id': job_id, 'thread_id': job['thread_id'], 'status': 'cancelled'}
 
 
+def edit_waiting_job(job_id, payload=None):
+    if GEMINI.has_job(job_id):
+        return GEMINI.edit_waiting_job(job_id, payload)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if payload is None:
+            return queue_edit.snapshot(job, user_text)
+        updated = queue_edit.candidate(job, payload, user_text)
+        target = QUEUE_DIR / (job_id + '.json')
+        if not target.is_file():
+            raise queue_edit.EditError(409, '队列文件已移出等待区，未恢复或修改任务')
+        queue_edit.atomic_json(target, updated)
+        JOBS[job_id] = updated
+        return queue_edit.snapshot(updated, user_text)
+
+
+def interrupt_current_turn(thread_id, payload):
+    if GEMINI.has_thread(thread_id):
+        return GEMINI.interrupt_current_turn(thread_id, payload)
+    if not visible_thread(thread_id):
+        raise current_turn.TurnError(404, '会话不存在')
+    raise current_turn.TurnError(501, 'Codex 桌面原生窗口尚无可确认的远程当前轮次中断接口，请在电脑窗口停止；排队消息未取消')
+
+
 def claim_waiting_job(job_id):
     return QUEUE_DIR / (job_id + '.sending.json') if claim_queued_job(job_id, 'run') else None
 
@@ -171,7 +249,7 @@ def queue_worker(thread_id):
                     return
                 job = waiting[0]
             try:
-                with closing(sqlite3.connect(f"file:{CODEX_HOME / 'thread_history_1.sqlite'}?mode=ro", uri=True, timeout=2)) as db:
+                with closing(sqlite3.connect((CODEX_HOME / 'thread_history_1.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
                     signature = db.execute('SELECT turn_id,status,completed_at FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1', (thread_id,)).fetchone()
                 if signature != previous_signature or time.monotonic() - last_check > 15:
                     previous_signature, last_check = signature, time.monotonic()
@@ -204,7 +282,15 @@ def restore_queue():
             JOBS[job['id']] = job
         except (OSError, ValueError, KeyError):
             continue
-    for thread_id in {j['thread_id'] for j in JOBS.values() if j['status'] == 'waiting'}:
+    for job in list(JOBS.values()):
+        if job.get('_forward_delivery') and job['status'] in ('forward_prepared', 'waiting'):
+            job['status'] = 'forward_prepared'
+            try:
+                forward_delivery_store()._accepted(job['id'], {'job_id': job['id'], 'thread_id': job['thread_id'],
+                    'status': 'waiting', 'attachments': job.get('attachments', []), 'attachment_schema': 1}, job['_forward_delivery'])
+            except (OSError, sqlite3.Error, forward_delivery.DeliveryError): continue
+            schedule_forward_delivery(job['id'])
+    for thread_id in {j['thread_id'] for j in JOBS.values() if j['status'] == 'waiting' and not j.get('_forward_delivery')}:
         threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
 
 
@@ -371,7 +457,7 @@ def manage_project(action: str, value: str) -> tuple[int, dict]:
 
 def project_roots() -> list[dict]:
     db = CODEX_HOME / "state_5.sqlite"
-    connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    connection = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
         rows = connection.execute("SELECT p.id,p.name,r.path FROM projects p "
                                   "JOIN project_roots r ON r.project_id=p.id ORDER BY p.position,r.position")
@@ -391,6 +477,19 @@ def project_roots() -> list[dict]:
                     "root": chat_root,
                     "plain_chat": True,
                 })
+        registry = HOME / '.config' / 'voice-ide' / 'quick-chat-roots.json'
+        try:
+            registered = json.loads(registry.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            registered = []
+        for value in registered if isinstance(registered, list) else []:
+            if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
+                continue
+            root = str(Path(value).resolve())
+            if root.lower() not in seen:
+                items.append({'id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'workanywhere-chat:' + str(CHAT_ROOT).lower())),
+                              'name': '普通对话', 'root': root, 'plain_chat': True})
+                seen.add(root.lower())
         return items
     finally:
         connection.close()
@@ -435,7 +534,7 @@ def recorded_runtime(status: str, completed_at: int | None) -> str | None:
 
 def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
     """Use explicit turn records for CLI chats absent from desktop runtime state."""
-    with closing(sqlite3.connect(f"file:{CODEX_HOME / 'thread_history_1.sqlite'}?mode=ro", uri=True, timeout=2)) as db:
+    with closing(sqlite3.connect((CODEX_HOME / 'thread_history_1.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         for project in projects:
             for entry in project['threads']:
                 try:
@@ -466,7 +565,7 @@ def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
 def threads_snapshot(include_cwd: bool = False) -> dict:
     global THREAD_CACHE, THREAD_CACHE_AT
     projects = project_roots()
-    public = [{"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects]
+    public = list({p["id"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
     by_id = {p["id"]: p for p in public}
     private_threads = {}
     cwd_cache: dict[str, dict | None] = {}
@@ -479,7 +578,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
                   "sortKey": "updated_at", "sortDirection": "desc"}
         if cursor:
             params["cursor"] = cursor
-        result = rpc("thread/list", params)
+        result = {"data": THREAD_METADATA_READER()} if THREAD_METADATA_READER else rpc("thread/list", params)
         for thread in result.get("data", []):
             cwd = thread.get("cwd") or ""
             if cwd not in cwd_cache:
@@ -505,13 +604,16 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             break
     # Newly created desktop chats can be absent from thread/list until indexed.
     # Supplement only explicit user-facing, unarchived local records in known roots.
-    try:
-        with closing(sqlite3.connect(f"file:{CODEX_HOME / 'state_5.sqlite'}?mode=ro", uri=True, timeout=5)) as db:
-            rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
-                              "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
-                              "ORDER BY updated_at DESC").fetchall()
-    except sqlite3.OperationalError:
-        rows = []  # Older profiles can rely on thread/list before the local index exists.
+    if THREAD_METADATA_READER is None:
+        try:
+            with closing(sqlite3.connect((CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+                rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
+                                  "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
+                                  "ORDER BY updated_at DESC").fetchall()
+        except sqlite3.OperationalError:
+            rows = []  # Older profiles can rely on thread/list before the local index exists.
+    else:
+        rows = []  # The configured reader already supplied its complete authorized index.
     for tid, name, title, cwd, updated, model in rows:
         if tid in private_threads:
             continue
@@ -572,6 +674,9 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     for project in public:
         for thread in project.get("threads", []):
             thread["can_cancel_queued"] = True
+            thread["can_edit_queued"] = True
+            thread.setdefault('can_stop_current', False)
+            thread.setdefault('stop_reason', '此原生窗口不支持网页确认的当前轮次中断，请在电脑窗口停止；队列保留')
     return {
         "provider": "multi" if gemini_on else "codex",
         "desktop_ui": True,
@@ -583,7 +688,8 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             {"id": "claude", "name": "Claude Code", "ready": False},
         ],
         "projects": public,
-        "online": True, "image_paste": True, "file_attachments": True,
+        "online": True, "image_paste": True, "file_attachments": True, "attachment_schema": 1,
+        "image_delivery": "file_tool",
     }
 
 
@@ -598,21 +704,32 @@ def visible_thread(thread_id: str) -> dict | None:
     return None
 
 
-def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
+def history(thread_id: str, cursor: str | None, limit: int = 20, *, export_text=False) -> dict:
     params = {"threadId": thread_id, "limit": limit, "itemsView": "full"}
     if cursor:
         params["cursor"] = cursor
     result = rpc("thread/turns/list", params)
     messages = []
+    reply_texts = []
+    for turn in result.get('data', []):
+        for item in turn.get('items', []):
+            if item.get('type') == 'userMessage':
+                text = '\n'.join(part.get('text', '') for part in item.get('content', []) if part.get('type') == 'text')
+                if question_replies.is_reply(text): reply_texts.append(text)
+    questions = question_replies.from_codex(CODEX_HOME, thread_id, reply_texts) if reply_texts else question_replies.QuestionReplies()
     unconfirmed_end_ids = []
     for turn in reversed(result.get("data", [])):
+        message_start = len(messages)
         for item in turn.get("items", []):
+            questions.observe(item)
             message_id = f"{turn['id']}:{item['id']}" if item.get("id") else None
             if item.get("type") == "userMessage":
                 content = "\n".join(part.get("text", "") for part in item.get("content", [])
                                     if part.get("type") == "text")
                 if content:
-                    messages.append({"id": message_id, "role": "user", "text": content[:30000]})
+                    shown = questions.render(content)
+                    messages.append({"id": message_id, "role": "user", "text": shown, '_bridge_creation': True,
+                                     '_bridge_question_reply': question_replies.is_reply(content) and shown != content})
             elif (item.get("type") == "functionCallOutput"
                   and item.get("namespace") == "codex_app"
                   and item.get("name") == "send_message_to_thread"):
@@ -623,12 +740,15 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 if isinstance(output, str) and output.startswith(prefix) and output.endswith(suffix):
                     content = output[len(prefix):-len(suffix)]
                     if content:
-                        messages.append({"id": message_id, "role": "user", "text": content})
+                        shown = questions.render(content)
+                        messages.append({"id": message_id, "role": "user", "text": shown, '_bridge_delivery': True,
+                                         '_bridge_question_reply': question_replies.is_reply(content) and shown != content})
             elif item.get("type") == "agentMessage":
                 text = item.get("text", "")
                 if text or item.get('questions'):
                     messages.append({"id": message_id, "role": "assistant", "phase": item.get("phase"),
-                                     "text": text[:30000], 'questions': item.get('questions') or []})
+                                     "text": text if export_text else text[:30000], 'questions': item.get('questions') or [],
+                                     **({'_bridge_reply_text': text} if len(text) <= 32000 else {'_bridge_reply_oversize': True})})
         ending = {"completed": "本轮已完成", "failed": "本轮执行失败", "interrupted": "本轮已中断"}.get(turn.get("status"))
         # A read-only app-server can report a live desktop turn as interrupted.
         # Its status alone is not proof of an ending; require a recorded end time.
@@ -637,6 +757,12 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                              "phase": "turn_" + turn["status"], "completed_at": turn.get("completedAt")})
         else:
             unconfirmed_end_ids.append(f"{turn['id']}:end")
+        for row in messages[message_start:]:
+            row['_bridge_turn_id'] = turn['id']
+            row['_bridge_turn_completed'] = turn.get('status') == 'completed' and turn.get('completedAt') is not None
+            row['_bridge_turn_ended'] = turn.get('completedAt') is not None
+            row['_bridge_turn_status'] = turn.get('status')
+    messages = question_replies.annotate(reply_identity_store().enrich(thread_id, messages, asset_store()))
     return {"messages": messages, "next_cursor": result.get("nextCursor"),
             "unconfirmed_end_ids": unconfirmed_end_ids}
 
@@ -670,7 +796,7 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
     native Goal remains `active`, so phone disconnects never interrupt multi-turn progress."""
     with GOAL_RUNNERS_LOCK:
         existing = GOAL_RUNNERS.get(thread_id)
-        if existing and not existing["stop"].is_set() and existing.get("proc") and existing["proc"].poll() is None:
+        if existing and not existing["stop"].is_set() and (existing.get("proc") is None or existing["proc"].poll() is None):
             return False
         stop_ev = threading.Event()
         runner = {"stop": stop_ev, "proc": None, "turn_id": None}
@@ -812,6 +938,16 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         job = JOBS[job_id]
         job["status"] = "running"
     try:
+        managed_reply = bool(job.get('_forward_delivery'))
+        if managed_reply:
+            prompt = reply_identity_store().prepare(job_id, thread_id, user_text(job), prompt, delivery_intent=job['_forward_delivery'])
+        if thread_id and job.get('attachments'):
+            try:
+                if job.get('edit_version'):
+                    asset_store().bind(job['attachments'],thread_id,job_id,job_id+':user',text=user_text(job))
+                asset_store().register_delivery(thread_id,job_id,prompt)
+            except (OSError,sqlite3.Error):
+                raise RuntimeError('附件投递关联保存失败，尚未发送到桌面，请稍后重试') from None
         request = {'thread_id': thread_id, 'text': prompt}
         if job.get('model'):
             request['model'] = job['model']
@@ -822,6 +958,9 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
             if not anchor:
                 raise RuntimeError('请先在电脑 Codex 中打开一条会话后再新建')
             request.update(action='create', thread_id=anchor, cwd=cwd)
+            if job.get('attachments'):
+                original=user_text(job).strip()
+                request['title']=original.splitlines()[0][:80] if original else '附件消息'
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name('desktop_send.py'))],
             input=json.dumps(request).encode('utf-8'),
@@ -829,8 +968,17 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         response = json.loads(result.stdout.decode('utf-8'))
         if not response.get('delivered'):
             raise RuntimeError(response.get('error') or 'Codex 桌面未确认接收')
+        actual_thread = response.get('thread_id') or thread_id
+        if managed_reply:
+            reply_identity_store().confirm(job_id, actual_thread)
+        if job.get('attachments') and actual_thread != thread_id:
+            try:
+                asset_store().register_delivery(actual_thread,job_id,prompt,mode='file_tool_create')
+            except (OSError,sqlite3.Error):
+                with JOBS_LOCK: job['thread_id']=actual_thread
+                raise RuntimeError('桌面已接收，但附件历史关联保存失败，请检查电脑会话，勿重复发送') from None
         with JOBS_LOCK:
-            job.update(status='delivered', thread_id=response.get('thread_id') or thread_id,
+            job.update(status='delivered', thread_id=actual_thread,
                        finished_at=time.time())
     except Exception as exc:
         message = ('等待桌面确认超时，请先查看电脑会话是否已收到，再决定是否重发'
@@ -838,6 +986,266 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         with JOBS_LOCK:
             job.update(status='failed', error=message, finished_at=time.time())
 
+
+
+def queue_codex_task(thread_id, cwd, prompt, payload, model, mode, *, delivery=None):
+    if model:
+        try:
+            if model not in {m['id'] for m in model_catalog()['models']}:
+                return (400, {'error': '所选模型已不可用，请刷新模型列表后重试'})
+        except Exception:
+            return (503, {'error': '无法核对 Codex 模型，请稍后重试'})
+    with JOBS_LOCK:
+        if thread_id is None and any(job['thread_id'] is None and job["status"] in ("waiting", "queued", "running") for job in JOBS.values()):
+            return (409, {"error": "Another local Codex task is running"})
+        try:
+            original_prompt = prompt
+            bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'),forwarded=delivery is not None,
+                                                      forward_context=payload.get('forward_context') if delivery else None)
+            prompt = bundle['input_text']
+        except AttachmentError as exc:
+            return (exc.status, {'error': str(exc)})
+        except ValueError as exc:
+            return (400, {"error": str(exc)})
+        except (OSError,sqlite3.Error):
+            return (503, {"error": "图片保存失败，请稍后重试"})
+        job_id = delivery['id'] if delivery else uuid.uuid4().hex
+        JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
+                        "status": 'forward_prepared' if delivery else ('waiting' if mode == 'queue' and thread_id else 'queued'),
+                        "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model,
+                        'draft_text':original_prompt,'attachments':bundle['attachments'],'attachment_schema':1,
+                        **({'_forward_delivery': delivery['fingerprint']} if delivery else {})}
+        try:
+            asset_store().bind(bundle['attachments'],thread_id,job_id,job_id+':user',text=original_prompt)
+        except (OSError,sqlite3.Error,AttachmentError):
+            del JOBS[job_id]
+            return (503,{'error':'附件关联保存失败，请稍后重试'})
+        if delivery or JOBS[job_id]['status'] == 'waiting':
+            try:
+                QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+                target = QUEUE_DIR / (job_id + '.json')
+                temporary = target.with_suffix('.tmp')
+                temporary.write_text(json.dumps(JOBS[job_id], ensure_ascii=False), encoding='utf-8')
+                temporary.replace(target)
+            except OSError:
+                del JOBS[job_id]
+                return (503, {'error': '无法保存排队指令，请重试'})
+    if delivery:
+        return (202, {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting',
+                      'attachments': bundle['attachments'], 'attachment_schema': 1})
+    if mode == 'queue' and thread_id:
+        threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
+    else:
+        threading.Thread(target=run_turn, args=(job_id, thread_id, cwd, prompt), daemon=True).start()
+    return (202, {"job_id": job_id, "status": JOBS[job_id]['status'],
+                              'attachments':bundle['attachments'],'attachment_schema':1})
+
+
+
+def forward_delivery_store():
+    return forward_delivery.DeliveryStore(HOME / '.config' / 'voice-ide' / 'forward-deliveries')
+
+
+def forward_delivery_receipt(ident, intent):
+    gemini_receipt = GEMINI.forward_delivery_receipt(ident, intent)
+    if gemini_receipt: return gemini_receipt
+    with JOBS_LOCK:
+        for path in (QUEUE_DIR / (ident + '.json'), QUEUE_DIR / (ident + '.sending.json')):
+            try: job = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError: continue
+            except (ValueError, UnicodeError): raise RuntimeError('目标队列记录不可用') from None
+            if not isinstance(job, dict): raise RuntimeError('目标队列记录不可用')
+            if job.get('id') == ident and job.get('_forward_delivery') == intent:
+                return {'job_id': ident, 'thread_id': job.get('thread_id'), 'status': 'waiting',
+                        'attachments': job.get('attachments', []), 'attachment_schema': 1}
+    thread_id = reply_identity_store().confirmed_creation(ident, intent)
+    if thread_id:
+        return {'job_id': ident, 'thread_id': thread_id, 'status': 'delivered',
+                'attachments': asset_store().for_message(thread_id, ident + ':user'), 'attachment_schema': 1}
+    return None
+
+
+def schedule_forward_delivery(ident):
+    if GEMINI.has_job(ident):
+        with GEMINI.lock: GEMINI.lock.notify_all()
+        return
+    with JOBS_LOCK:
+        job = JOBS.get(ident)
+        if job is None:
+            try: job = json.loads((QUEUE_DIR / (ident + '.json')).read_text(encoding='utf-8'))
+            except FileNotFoundError: return
+            except (ValueError, UnicodeError): raise RuntimeError('目标队列记录不可用') from None
+            if not isinstance(job, dict): raise RuntimeError('目标队列记录不可用')
+            if job.get('id') != ident or not job.get('_forward_delivery'): return
+            JOBS[ident] = job
+        if not job.get('_forward_delivery') or job.get('status') not in ('forward_prepared', 'waiting'): return
+        if not forward_delivery_store().admitted(ident, job['_forward_delivery']): return
+        job['status'] = 'waiting'
+        tid = job.get('thread_id')
+        if tid is None:
+            if not claim_queued_job(ident, 'run'): return
+            worker, args = send_claimed_job, (ident,)
+        else: worker, args = queue_worker, (tid,)
+    threading.Thread(target=worker, args=args, daemon=True).start()
+
+
+def accept_gemini_delivery(ident, intent, packet, tid, cwd):
+    with JOBS_LOCK:
+        if ident in JOBS or any(path.exists() for path in (QUEUE_DIR / (ident + '.json'), QUEUE_DIR / (ident + '.sending.json'))):
+            raise forward_delivery.DeliveryError(409, '任务身份已有其他队列记录，未改投Gemini', uncertain=True)
+    with GEMINI.lock:
+        if GEMINI.has_job(ident):
+            prior = GEMINI.forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, 'Gemini任务身份已有记录，未重复创建', uncertain=True)
+        turn = packet['turn']
+        try:
+            store = asset_store()
+            bundle = store.prepare_tool_input(turn['text'], turn.get('images'), turn.get('files'),
+                                              forwarded=True, forward_context=turn.get('forward_context'))
+            return GEMINI.submit(tid, cwd, turn['text'], turn.get('model'), 'queue', bundle=bundle, store=store,
+                                 delivery={'id': ident, 'fingerprint': intent})
+        except Exception as error:
+            try: prior = GEMINI.forward_delivery_receipt(ident, intent)
+            except (OSError, RuntimeError):
+                raise forward_delivery.DeliveryError(503, 'Gemini交付结果尚未确认，请核对回执', uncertain=True) from None
+            if prior: return prior
+            if isinstance(error, forward_delivery.DeliveryError): raise
+            if isinstance(error, AttachmentError): raise forward_delivery.DeliveryError(error.status, str(error)) from None
+            if isinstance(error, ValueError): raise forward_delivery.DeliveryError(400, str(error)) from None
+            if isinstance(error, RuntimeError): raise forward_delivery.DeliveryError(409, str(error)) from None
+            raise forward_delivery.DeliveryError(503, 'Gemini交付尚未受理，请稍后重试') from None
+
+
+def accept_forward_delivery(ident, intent, packet):
+    target, payload = packet['target'], packet['turn']
+    tid = None
+    if target['kind'] == 'thread':
+        tid = target['thread_id']
+        if GEMINI.has_thread(tid): return accept_gemini_delivery(ident, intent, packet, tid, '')
+        thread = visible_thread(tid)
+        if not thread or not Path(thread.get('cwd') or '').is_dir(): raise forward_delivery.DeliveryError(404, '目标会话或项目不可用')
+        cwd = thread['cwd']
+    elif target['kind'] == 'project':
+        roots = project_roots()
+        gemini_project = GEMINI.find_project(target['project_id'], roots)
+        if gemini_project: return accept_gemini_delivery(ident, intent, packet, None, gemini_project['root'])
+        project = next((item for item in roots if item['id'] == target['project_id']), None)
+        if not project or not Path(project['root']).is_dir(): raise forward_delivery.DeliveryError(404, '目标项目不可用')
+        cwd = project['root']
+    else:
+        if target['provider'] == 'gemini':
+            CHAT_ROOT.mkdir(parents=True, exist_ok=True)
+            return accept_gemini_delivery(ident, intent, packet, None, str(CHAT_ROOT.resolve()))
+        if target['provider'] != 'codex': raise forward_delivery.DeliveryError(501, '此桥接不支持所选工具的完整附件交付')
+        CHAT_ROOT.mkdir(parents=True, exist_ok=True); cwd = str(CHAT_ROOT.resolve())
+    if GEMINI.has_job(ident): raise forward_delivery.DeliveryError(409, '任务身份已有Gemini记录，未改投其他工具', uncertain=True)
+    with JOBS_LOCK:
+        if ident in JOBS:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, '任务身份已有记录，不能覆盖或重新提交', uncertain=True)
+        code, result = queue_codex_task(tid, cwd, payload['text'], payload, payload.get('model'), 'queue',
+                                       delivery={'id': ident, 'fingerprint': intent})
+        if code != 202:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(code, result.get('error', '附件交付失败'), uncertain=code >= 500)
+        return result
+
+
+def export_forward(thread_id, payload):
+    wanted, _ = forward_export.selection(payload)
+    gemini = GEMINI.has_thread(thread_id)
+    thread = GEMINI.get_thread(thread_id) if gemini else visible_thread(thread_id)
+    if not thread: raise KeyError(thread_id)
+    scope_root = None
+    if payload.get('shared_scope') is not None:
+        roots = project_roots()
+        scoped_projects = GEMINI.projects(roots) if gemini else [{**project, 'provider': 'codex'} for project in roots]
+    else: scoped_projects = []
+    scope_root = forward_export.shared_root(payload, {**thread, 'provider': 'gemini' if gemini else 'codex'}, scoped_projects)
+    cursor, cursors, selected, found = None, set(), [], set()
+    snapshots = GEMINI.reply_snapshots(thread_id, wanted) if gemini else reply_identity_store().snapshots(thread_id, wanted)
+    with JOBS_LOCK:
+        pending = [] if gemini else [dict(job) for job in JOBS.values() if job.get('thread_id') == thread_id and job.get('status') in ('waiting', 'running')]
+    pending_ids = {alias for job in pending if job['status'] == 'waiting' for alias in (job['id'] + ':user', 'local:' + job['id'])}
+    while True:
+        try: page = GEMINI.history(thread_id, cursor, 20, export_text=True) if gemini else history(thread_id, cursor, 20, export_text=True)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            if set(wanted) <= found | set(snapshots) | pending_ids: break
+            raise forward_export.ExportError(503, '源历史暂不可用，未使用其他消息代替') from None
+        current = []
+        queued = {entry['id'] + ':user': entry for entry in page.get('queued_instructions', [])}
+        for original in page.get('messages', []):
+            row = dict(original); mid = row.get('id', '')
+            match = re.fullmatch(r'([0-9a-f]{32}):user', mid)
+            row['_aliases'] = ['local:' + match[1]] if match else []
+            if mid in queued: row['attachments'] = queued[mid].get('attachments', [])
+            if mid in wanted or any(alias in wanted for alias in row['_aliases']):
+                full = snapshots.get(mid) if gemini else None
+                if full is not None:
+                    if row.get('role') != 'assistant' or row.get('phase') != 'final_answer' or not full.get('text', '').startswith(row.get('text', '')):
+                        raise forward_export.ExportError(409, '源Gemini消息身份或正文已变化')
+                    row = {**row, **full}
+                current.append(row); found.add(mid); found.update(row['_aliases'])
+        selected = current + selected
+        if set(wanted) <= found | pending_ids: break
+        cursor = page.get('next_cursor')
+        if not cursor: break
+        if cursor in cursors: raise forward_export.ExportError(503, '源历史分页未完成，请刷新后重试')
+        cursors.add(cursor)
+    if not gemini: snapshots.update(reply_identity_store().snapshots(thread_id, wanted))
+    for mid, snapshot in snapshots.items():
+        if mid not in found:
+            selected.append(dict(snapshot)); found.add(mid)
+    for job in sorted(pending, key=lambda entry: entry.get('started_at', 0)):
+        mid = job['id'] + ':user'
+        if job['status'] == 'waiting' and mid not in found and (mid in wanted or 'local:' + job['id'] in wanted):
+            if job.get('draft_text') is None and (job.get('attachments') or job.get('image_paths')):
+                raise forward_export.ExportError(409, '旧排队附件缺少独立正文，请恢复关联后再转发')
+            selected.append({'id': mid, '_aliases': ['local:' + job['id']], 'role': 'user',
+                             'text': user_text(job), 'attachments': job.get('attachments', [])})
+    cwd = thread.get('cwd') or ''
+    project = None if gemini else match_project(cwd, project_roots())
+    root = cwd if gemini else (project or {}).get('root')
+    if not gemini and project is None: cwd = ''
+    return forward_export.build(thread_id, selected, payload, asset_store(), cwd, root=scope_root or root,
+                                title=thread.get('title') or '', allowed_roots=[] if scope_root else None, frozen_root=scope_root,
+                                allow_local_links=payload.get('allow_local_links') is not False)
+
+
+def goal_controller(tid):
+    if GEMINI.has_thread(tid): raise ValueError('Goal requires Codex')
+    thread = visible_thread(tid)
+    if not thread: raise KeyError(tid)
+    def runtime():
+        current = visible_thread(tid) or {}
+        kind = (current.get('status') or {}).get('type')
+        with GOAL_RUNNERS_LOCK:
+            runner = GOAL_RUNNERS.get(tid)
+            owned = bool(runner and not runner['stop'].is_set() and (runner.get('proc') is None or runner['proc'].poll() is None))
+        with JOBS_LOCK:
+            jobs = [j for j in JOBS.values() if j.get('thread_id') == tid]
+            running = any(j.get('status') == 'running' for j in jobs)
+            pending = any(j.get('status') == 'waiting' for j in jobs)
+        return {'state': 'running' if owned or running or kind == 'active' else ('idle' if kind == 'idle' else 'unknown'), 'pending': pending}
+    def write(fields):
+        global PROJECTS_SNAPSHOT_AT
+        result = codex_native.set_goal(CODEX, tid, **fields)
+        PROJECTS_SNAPSHOT_AT = 0.0
+        return result
+    def clear():
+        global PROJECTS_SNAPSHOT_AT
+        result = codex_native.clear_goal(CODEX, tid)
+        PROJECTS_SNAPSHOT_AT = 0.0
+        return result
+    def start(goal, model, operation):
+        cwd = thread.get('cwd') or str(HOME)
+        if not Path(cwd).is_dir(): raise ValueError('Thread directory unavailable')
+        return start_goal_runner(tid, cwd, "请围绕以下原生目标持续推进直到达成或被暂停：\n" + goal['objective'], model=model)
+    return goal_control.GoalControl(QUEUE_DIR.parent / 'goal-operations', tid,
+        lambda: codex_native.get_goal(CODEX, tid, CODEX_HOME), runtime, write, clear, start)
 
 class Handler(BaseHTTPRequestHandler):
     def authorized(self) -> bool:
@@ -864,6 +1272,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt,
+                                       method='GET', schedule=schedule_forward_delivery): return
             if url.path == '/events':
                 thread_id = parse_qs(url.query).get('thread', [''])[0]
                 if thread_id and (not UUID.fullmatch(thread_id) or (not visible_thread(thread_id) and not GEMINI.has_thread(thread_id))):
@@ -902,17 +1312,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/capabilities":
                 force = parse_qs(url.query).get("refresh", [""])[0] == "1"
                 return self.send_json(200, codex_native.probe_capabilities(CODEX, force=force))
-            goal_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/goal", url.path)
-            if goal_match:
-                tid = goal_match.group(1)
-                if GEMINI.has_thread(tid):
-                    return self.send_json(400, {"error": "原生 /goal 仅支持 Codex 会话"})
-                if not visible_thread(tid):
-                    return self.send_json(404, {"error": "会话不存在"})
-                try:
-                    return self.send_json(200, codex_native.get_goal(CODEX, tid, CODEX_HOME))
-                except codex_native.CodexRpcError as exc:
-                    return self.send_json(502, {"error": str(exc)})
+            if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
+                return
             if url.path == "/plugins/search":
                 qs = parse_qs(url.query)
                 q = qs.get("q", [""])[0]
@@ -938,6 +1339,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(502, {"error": str(exc)})
             if url.path == "/models":
                 return self.send_json(200, model_catalog())
+            if serve_asset(self,url.path,asset_store(),lambda tid:GEMINI.has_thread(tid) or bool(visible_thread(tid))):
+                return
+            def image_context(tid):
+                if GEMINI.has_thread(tid):
+                    item = GEMINI.get_thread(tid)
+                    return {'cwd': item.get('cwd')} if item else None
+                item = visible_thread(tid)
+                if not item: return None
+                cwd = item.get('cwd') or ''
+                if not cwd or not Path(cwd).is_dir(): raise PreviewError(409, '会话缺少有效的项目工作目录')
+                project = match_project(cwd, project_roots())
+                if not project: raise PreviewError(403, '会话目录不可用')
+                return {'cwd': cwd, 'root': project['root']}
+            if serve_image(self, url, image_context): return
             file_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/file", url.path)
             if file_match:
                 if GEMINI.has_thread(file_match.group(1)):
@@ -971,7 +1386,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self.send_json(400, {"error": str(exc)})
             if url.path == "/projects":
-                return self.send_json(200, get_projects_snapshot())
+                return self.send_json(200, {**get_projects_snapshot(), 'shared_project_exports': 1, 'message_image_exports': 1})
             match = re.fullmatch(r"/threads/([0-9a-f-]{36})", url.path)
             if match:
                 cursor = parse_qs(url.query).get("cursor", [None])[0]
@@ -981,13 +1396,18 @@ class Handler(BaseHTTPRequestHandler):
                 if GEMINI.has_thread(match.group(1)):
                     return self.send_json(200, GEMINI.history(match.group(1), cursor, int(requested)))
                 if visible_thread(match.group(1)):
-                    data = history(match.group(1), cursor, int(requested))
+                    try:
+                        data = history(match.group(1), cursor, int(requested))
+                    except (OSError,sqlite3.Error,AttachmentError):
+                        return self.send_json(503,{'error':'附件历史索引暂不可用，请稍后重试'})
                     with JOBS_LOCK:
                         data['queued_instructions'] = [
-                            {'id': job['id'], 'preview': job['input_text']}
+                            {'id': job['id'], 'preview': user_text(job), 'attachments': job.get('attachments', []), 'version': job.get('edit_version', 0)}
                             for job in sorted(JOBS.values(), key=lambda job: job.get('started_at', 0))
                             if job['thread_id'] == match[1] and job['status'] == 'waiting']
                     return self.send_json(200, data)
+            if queue_edit.handle(self, url.path, edit_waiting_job):
+                return
             match = re.fullmatch(r"/jobs/([0-9a-f]{32})", url.path)
             if match:
                 after = parse_qs(url.query).get("after", ["0"])[0]
@@ -997,15 +1417,27 @@ class Handler(BaseHTTPRequestHandler):
                 if gjob is not None:
                     return self.send_json(200, gjob)
                 with JOBS_LOCK:
-                    job = JOBS.get(match.group(1))
-                    if not job:
-                        return self.send_json(404, {"error": "Job not found"})
-                    offset = min(int(after), len(job["events"]))
-                    data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
-                    if job["status"] in ("waiting", "failed"):
-                        data["input_text"] = job.get("input_text", "")
-                    data["events"] = job["events"][offset:offset + 100]
-                    data["next"] = offset + len(data["events"])
+                    current = JOBS.get(match.group(1))
+                    job = dict(current) if current else None
+                record = None
+                if job is None or job.get('_forward_delivery') and job.get('status') in ('delivered', 'failed'):
+                    record = resolve_reply_identity(match.group(1))
+                if record and record.get('native_id'):
+                    job = {**(job or {}), 'id': match.group(1), 'thread_id': record['actual_thread'],
+                           'status': 'delivered', 'error': '', 'draft_text': record['public_text'],
+                           'events': (job or {}).get('events', []), 'attachment_schema': 1,
+                           'attachments': job.get('attachments', []) if job else asset_store().for_message(record['actual_thread'], match.group(1)+':user')}
+                if not job:
+                    return self.send_json(404, {"error": "Job not found"})
+                offset = min(int(after), len(job["events"]))
+                data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
+                if job["status"] in ("waiting", "failed"):
+                    data["input_text"] = user_text(job)
+                if job.get('attachment_schema'):
+                    data.update(attachments=job.get('attachments', []),attachment_schema=1)
+                if record: data.update(reply_identity_fields(record))
+                data["events"] = job["events"][offset:offset + 100]
+                data["next"] = offset + len(data["events"])
                 return self.send_json(200, data)
         except Exception as exc:
             return self.send_json(503, {"error": str(exc)[:300]})
@@ -1015,6 +1447,10 @@ class Handler(BaseHTTPRequestHandler):
         global THREAD_CACHE_AT, PROJECTS_SNAPSHOT_AT
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if forward_delivery.handle(self, urlsplit(self.path).path, forward_delivery_store(), accept_forward_delivery,
+                                   forward_delivery_receipt, schedule=schedule_forward_delivery): return
+        if forward_export.handle(self, urlsplit(self.path).path, export_forward):
+            return
         rename_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/rename", self.path)
         if rename_match:
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
@@ -1051,76 +1487,8 @@ class Handler(BaseHTTPRequestHandler):
             PROJECTS_SNAPSHOT_AT = 0.0
             THREAD_CACHE_AT = 0.0
             return self.send_json(200, {"ok": True, "title": title})
-        goal_clear = re.fullmatch(r"/threads/([0-9a-f-]{36})/goal/clear", self.path)
-        if goal_clear:
-            tid = goal_clear.group(1)
-            if GEMINI.has_thread(tid):
-                return self.send_json(400, {"error": "原生 /goal 仅支持 Codex 会话"})
-            if not visible_thread(tid):
-                return self.send_json(404, {"error": "会话不存在"})
-            stop_goal_runner(tid)
-            try:
-                res = codex_native.clear_goal(CODEX, tid)
-                PROJECTS_SNAPSHOT_AT = 0.0
-                return self.send_json(200, res)
-            except codex_native.CodexRpcError as exc:
-                return self.send_json(502, {"error": str(exc)})
-        goal_set = re.fullmatch(r"/threads/([0-9a-f-]{36})/goal", self.path)
-        if goal_set:
-            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
-                return self.send_json(415, {"error": "JSON required"})
-            tid = goal_set.group(1)
-            if GEMINI.has_thread(tid):
-                return self.send_json(400, {"error": "原生 /goal 仅支持 Codex 会话"})
-            thread = visible_thread(tid)
-            if not thread:
-                return self.send_json(404, {"error": "会话不存在"})
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 1 <= length <= 16384:
-                    raise ValueError("请求体无效")
-                payload = json.loads(self.rfile.read(length))
-                objective = payload.get("objective")
-                if objective is not None:
-                    if not isinstance(objective, str) or not objective.strip() or len(objective) > 4000:
-                        raise ValueError("目标描述需为 1-4000 字")
-                    objective = objective.strip()
-                token_budget = codex_native.UNSET
-                if "token_budget" in payload:
-                    raw_b = payload["token_budget"]
-                    if raw_b is None or raw_b == "":
-                        token_budget = None
-                    else:
-                        token_budget = int(raw_b)
-                        if token_budget <= 0:
-                            raise ValueError("Token 预算必须是正整数")
-                status = payload.get("status")
-                if status is not None and status not in codex_native.VALID_GOAL_STATUSES:
-                    raise ValueError("无效的目标状态")
-                start_flag = bool(payload.get("start"))
-                model = payload.get("model") or None
-            except (ValueError, TypeError) as exc:
-                return self.send_json(400, {"error": str(exc)})
-            if status in ("paused", "complete", "blocked"):
-                stop_goal_runner(tid)
-            try:
-                res = codex_native.set_goal(CODEX, tid, objective=objective, token_budget=token_budget, status=status)
-                PROJECTS_SNAPSHOT_AT = 0.0
-            except (ValueError, codex_native.CodexRpcError) as exc:
-                return self.send_json(502, {"error": str(exc)})
-            goal_obj = res.get("goal")
-            started = False
-            note = ""
-            if start_flag and goal_obj and goal_obj.get("status") == "active":
-                desktop_busy = (thread.get("status") or {}).get("type") == "active"
-                if desktop_busy:
-                    note = "目标已同步到正在运行的 Codex 桌面会话（未重复启动新轮次）"
-                else:
-                    cwd = thread.get("cwd") or str(HOME)
-                    if Path(cwd).is_dir():
-                        kickoff = f"请围绕以下原生目标持续推进直到达成或被暂停：\n{goal_obj['objective']}"
-                        started = start_goal_runner(tid, cwd, kickoff, model=model)
-            return self.send_json(200, {"goal": goal_obj, "started": started, "note": note})
+        if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
+            return
         if self.path == "/projects":
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.send_json(415, {"error": "JSON required"})
@@ -1160,6 +1528,8 @@ class Handler(BaseHTTPRequestHandler):
                 PROJECTS_SNAPSHOT_AT = 0.0
                 return self.send_json(200, {"deleted": True, "thread_id": thread_id})
             return self.send_json(404, {"error": "会话不存在或已删除"})
+        if current_turn.handle(self, urlsplit(self.path).path, interrupt_current_turn):
+            return
         stop_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
         if stop_match:
             thread_id = stop_match.group(1)
@@ -1182,7 +1552,7 @@ class Handler(BaseHTTPRequestHandler):
                     waiting_ids = [jid for jid, job in JOBS.items() if job.get("thread_id") == thread_id and job.get("status") == "waiting"]
                 for jid in waiting_ids:
                     if claim_queued_job(jid, "cancel"):
-                        text = JOBS.get(jid, {}).get("input_text")
+                        text = user_text(JOBS.get(jid, {}))
                         if text:
                             cancelled.append(text)
                 if cancelled:
@@ -1224,6 +1594,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(504, {'error': '分叉结果暂未确认，请查看会话列表，勿重复点击'})
             except (OSError, ValueError):
                 return self.send_json(503, {'error': '无法读取分叉结果，请查看会话列表'})
+        if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
+            return
         queue_action = re.fullmatch(r"/jobs/([0-9a-f]{32})/(cancel|run)", self.path)
         if queue_action:
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
@@ -1273,8 +1645,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Confirmation required")
             if (not prompt.strip() and not payload.get("images") and not payload.get("files")) or len(prompt.encode("utf-8")) > 32000:
                 raise ValueError("Invalid text")
-            def prepared_prompt():
-                return attachment_prompt(prompt, payload.get("images"), HOME / ".config" / "voice-ide" / "images", payload.get("files"))
+            def submit_gemini(thread_id, cwd, selected_mode):
+                store = asset_store()
+                bundle = store.prepare_tool_input(prompt, payload.get('images'), payload.get('files'))
+                return GEMINI.submit(thread_id, cwd, prompt, model, selected_mode, bundle=bundle, store=store)
             if quick_chat:
                 CHAT_ROOT.mkdir(parents=True, exist_ok=True)
                 chat_root = str(CHAT_ROOT.resolve())
@@ -1283,7 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not gemini_ready():
                         return self.send_json(503, {"error": "Gemini 未就绪，请检查本机 agy 登录状态"})
                     try:
-                        return self.send_json(202, GEMINI.submit(None, chat_root, prepared_prompt(), model, "immediate"))
+                        return self.send_json(202, submit_gemini(None, chat_root, "immediate"))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1294,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
                 gproj = GEMINI.find_project(new_match.group(1), project_roots())
                 if gproj:
                     try:
-                        return self.send_json(202, GEMINI.submit(None, gproj["root"], prepared_prompt(), model, mode))
+                        return self.send_json(202, submit_gemini(None, gproj["root"], mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1307,7 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 if GEMINI.has_thread(continue_match.group(1)):
                     try:
-                        return self.send_json(202, GEMINI.submit(continue_match.group(1), "", prepared_prompt(), model, mode))
+                        return self.send_json(202, submit_gemini(continue_match.group(1), "", mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except KeyError:
@@ -1323,40 +1697,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "Invalid task"})
         except OSError:
             return self.send_json(503, {"error": "附件或工作目录无法保存，请稍后重试"})
-        if model:
-            try:
-                if model not in {m['id'] for m in model_catalog()['models']}:
-                    return self.send_json(400, {'error': '所选模型已不可用，请刷新模型列表后重试'})
-            except Exception:
-                return self.send_json(503, {'error': '无法核对 Codex 模型，请稍后重试'})
-        with JOBS_LOCK:
-            if thread_id is None and any(job['thread_id'] is None and job["status"] in ("queued", "running") for job in JOBS.values()):
-                return self.send_json(409, {"error": "Another local Codex task is running"})
-            try:
-                prompt = prepared_prompt()
-            except ValueError as exc:
-                return self.send_json(400, {"error": str(exc)})
-            except OSError:
-                return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
-            job_id = uuid.uuid4().hex
-            JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
-                            "status": 'waiting' if mode == 'queue' and thread_id else 'queued',
-                            "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model}
-            if JOBS[job_id]['status'] == 'waiting':
-                try:
-                    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
-                    target = QUEUE_DIR / (job_id + '.json')
-                    temporary = target.with_suffix('.tmp')
-                    temporary.write_text(json.dumps(JOBS[job_id], ensure_ascii=False), encoding='utf-8')
-                    temporary.replace(target)
-                except OSError:
-                    del JOBS[job_id]
-                    return self.send_json(503, {'error': '无法保存排队指令，请重试'})
-        if mode == 'queue' and thread_id:
-            threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
-        else:
-            threading.Thread(target=run_turn, args=(job_id, thread_id, cwd, prompt), daemon=True).start()
-        return self.send_json(202, {"job_id": job_id, "status": JOBS[job_id]['status']})
+        return self.send_json(*queue_codex_task(thread_id, cwd, prompt, payload, model, mode))
 
     def log_message(self, format: str, *args: object) -> None:
         pass

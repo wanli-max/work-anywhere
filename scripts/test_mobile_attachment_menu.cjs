@@ -1,0 +1,47 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const tid='11111111-1111-4111-a111-111111111111';
+(async()=>{
+ const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
+ try{
+  for(const theme of ['gemini-dark','gemini-light','classic','orange'])for(const [width,height] of [[857,893],[390,844],[1280,900]]){
+   const context=await browser.newContext({viewport:{width,height}}),page=await context.newPage(),errors=[];let posts=0;
+   page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
+   await page.addInitScript(theme=>{localStorage.setItem('workanywhere-theme',theme);window.EventSource=class extends EventTarget{close(){}}},theme);
+   await page.route('**/*',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html')});
+    if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js')});
+    if(req.method()==='POST'){posts++;return route.fulfill({json:{}})}
+    if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:true,image_paste:true,file_attachments:true,machine:'win',machines:[{id:'win',label:'Windows'}],providers:[{id:'codex',ready:true}],projects:[{id:'p',name:'Project',provider:'codex',threads:[{id:tid,title:'Menu test',provider:'codex',status:{type:'idle'},updated_at:100}]}]}});
+    if(path==='/api/codex/models')return route.fulfill({json:{models:[{id:'default',name:'GPT test',provider:'codex'}]}});
+    if(path.includes('/threads/'))return route.fulfill({json:{messages:[{id:'a',role:'assistant',text:'Earlier answer'}],next_cursor:null}});
+    return route.fulfill({json:{}});
+   });
+   try{
+    await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>projects.length);
+    await page.evaluate(id=>{const f=findThread(id);return openThread(f.project,f.thread)},tid);
+    await page.fill('#reply','Draft remains in place');
+    const before=await page.locator('#composerWrap').boundingBox();
+    await page.click('#attachmentAdd');await page.locator('#attachmentMenu').waitFor({state:'visible'});
+    const geometry=await page.evaluate(()=>{const r=id=>{const b=document.getElementById(id).getBoundingClientRect();return {left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};return {button:r('attachmentAdd'),menu:r('attachmentMenu'),composer:r('composerWrap'),theme:document.documentElement.dataset.theme,focus:document.activeElement.id}});
+    const detail=JSON.stringify({theme,width,height,before,geometry});
+    assert(geometry.menu.left>=7&&geometry.menu.right<=width-7&&geometry.menu.top>=7&&geometry.menu.bottom<=height-7,'menu must stay inside viewport: '+detail);
+    assert(Math.abs(geometry.menu.left-geometry.button.left)<60,'menu must open by the composer: '+detail);
+    assert(Math.abs(geometry.composer.top-before.y)<2,'opening menu must not scroll the composer away: '+detail);
+    assert(geometry.button.top-geometry.menu.bottom<geometry.composer.height+20&&geometry.menu.bottom<=geometry.button.bottom+10,'menu must remain near its anchor: '+detail);
+    assert.equal(geometry.focus,'attachmentPhoto');
+    if(process.env.TEST_SCREENSHOTS&&theme==='gemini-dark'){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/attachment-menu-'+width+'.png',fullPage:true})}
+    await page.press('#attachmentPhoto','Escape');assert.equal(await page.locator('#attachmentMenu').isVisible(),false);assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentAdd');
+    await page.press('#attachmentAdd','Enter');
+    const chooser=page.waitForEvent('filechooser');await page.click('#attachmentFile');await (await chooser).setFiles([]);
+    assert.equal(await page.locator('#attachmentMenu').isVisible(),false);assert.equal(await page.inputValue('#reply'),'Draft remains in place');
+    await page.click('#attachmentAdd');await page.click('#attachmentScreenshotHint');assert.equal(await page.locator('#attachmentMenu').isVisible(),true,'menu content is inside-click');
+    await page.click('#threadTitle');assert.equal(await page.locator('#attachmentMenu').isVisible(),false);
+    await page.click('#attachmentAdd');await page.setViewportSize({width:width+1,height});await page.locator('#attachmentMenu').waitFor({state:'hidden'});
+    assert.equal(posts,0);assert.deepEqual(errors,[]);
+   }finally{await context.close()}
+  }
+  console.log('PASS: normal attachment-menu clicks, viewport/composer geometry, stable focus, keyboard, picker cancel and outside/resize dismissal across four themes and three sizes');
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

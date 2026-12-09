@@ -2,10 +2,15 @@
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
+from forward_store import ForwardStore, ForwardError
+from forward_prepare import prepare as prepare_forward
+from forward_dispatch import dispatch as dispatch_forward, receipt as dispatch_receipt, history as dispatch_history
 
 INBOX_DIR = Path(os.environ.get("VOICEIDE_INBOX", "/var/lib/voiceide/inbox"))
 WORKSPACES_FILE = Path(os.environ.get("VOICEIDE_WORKSPACES", "/etc/voiceide-workspaces.json"))
@@ -27,7 +32,7 @@ def _safe_user_file(user: str) -> Path:
     return path
 
 
-def _load_inbox(user: str) -> list[dict]:
+def _load_legacy_inbox(user: str) -> list[dict]:
     path = _safe_user_file(user)
     if not path.is_file():
         return []
@@ -39,14 +44,42 @@ def _load_inbox(user: str) -> list[dict]:
         return []
 
 
+def _forward_store():
+    try: return ForwardStore(INBOX_DIR / 'forward-store', os.environ.get('VOICEIDE_FORWARD_RETENTION_DAYS', '30'))
+    except (ValueError, TypeError): raise ForwardError(503, '转发保留期配置无效，请检查服务配置') from None
+
+
+def start_forward_cleanup(stop=None, interval=3600):
+    """The running API reclaims expired copies hourly; reads also enforce expiry."""
+    stop = stop if stop is not None else threading.Event()
+    def run():
+        while not stop.is_set():
+            try: _forward_store().cleanup()
+            except (ForwardError, OSError, sqlite3.Error): pass
+            stop.wait(interval)
+    worker = threading.Thread(target=run, name='inbox-copy-cleanup', daemon=True)
+    worker.start()
+    return stop, worker
+
+
+def _load_inbox(user: str) -> list[dict]:
+    store = _forward_store()
+    store.cleanup()
+    messages = _load_legacy_inbox(user) + store.list_messages(user)
+    return sorted(messages, key=lambda message: message.get('created_at', 0), reverse=True)[:MAX_INBOX_MESSAGES]
+
+
 def _save_inbox(user: str, messages: list[dict]) -> None:
     INBOX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = _safe_user_file(user)
-    trimmed = sorted(messages, key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
+    legacy = [message for message in messages if not message.get("_forward_store")]
+    trimmed = sorted(legacy, key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps({"messages": trimmed}, ensure_ascii=False), encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+    # Updating a stale agent snapshot must never delete a newer forward package.
+    _forward_store().update_messages(user, [message for message in messages if message.get("_forward_store")])
 
 
 def _known_users() -> dict[str, dict]:
@@ -81,7 +114,7 @@ def deliver_inbox_message(
         "text": (text or "").strip()[:MAX_TEXT_LEN],
         "note": (note or "").strip()[:MAX_NOTE_LEN],
         "source_title": (source_title or "").strip()[:120],
-        "created_at": int(time.time()),
+        "created_at": time.time(),
         "read": False,
         "collab_id": collab_id or str(uuid.uuid4()),
         "collab_round": max(1, int(collab_round or 1)),
@@ -108,6 +141,26 @@ def deliver_inbox_message(
 
 
 class InboxMixin:
+    def inbox_delivery_provider(self, delivery_id):
+        return _forward_store().delivery_provider(self.workspace()[0], delivery_id)
+
+    def inbox_get(self, path: str) -> bool:
+        try: return self._inbox_get(path)
+        except ForwardError as error:
+            self.send_json(error.status, {'error': str(error), 'issues': error.issues,
+                                         'uncertain': bool(getattr(error, 'uncertain', False))}); return True
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.send_json(503, {'error': '收件箱存储暂不可用，请重试'}); return True
+
+    def inbox_post(self, path: str) -> bool:
+        try: return self._inbox_post(path)
+        except ForwardError as error:
+            self.send_json(error.status, {'error': str(error), 'issues': error.issues,
+                                         'uncertain': bool(getattr(error, 'uncertain', False))}); return True
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.send_json(503, {'error': '转发结果暂不可确认，请核对后重试', 'uncertain': True}); return True
+
+
     def _inbox_post_json(self, max_len: int = 40000):
         if self.headers.get("Origin") not in (None, self.allowed_origin):
             self.send_json(403, {"error": "Invalid origin"})
@@ -122,12 +175,19 @@ class InboxMixin:
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError()
+            json.dumps(body, ensure_ascii=False).encode("utf-8")
             return body
         except (ValueError, TypeError):
             self.send_json(400, {"error": "请求格式无效"})
             return None
 
-    def inbox_get(self, path: str) -> bool:
+    def _inbox_get(self, path: str) -> bool:
+        history = re.fullmatch(r'/api/inbox/([0-9a-f-]{36})/dispatches', path)
+        if history:
+            self.send_json(200, dispatch_history(self, history[1], _forward_store())); return True
+        delivery = re.fullmatch(r'/api/inbox/dispatches/([0-9a-f]{32})', path)
+        if delivery:
+            self.send_json(200, dispatch_receipt(self, delivery[1], _forward_store())); return True
         if path == "/api/inbox/users":
             me = self.workspace()[0]
             known = _known_users()
@@ -146,8 +206,34 @@ class InboxMixin:
                 if short_role:
                     label = f"{label} · {short_role}"
                 users.append({"id": name, "label": label, "device": device, "role": short_role})
-            self.send_json(200, {"users": users})
+            preferred, ranked, warning = None, [], ''
+            try:
+                ranked = _forward_store().recipients(me, {item['id'] for item in users})
+                if ranked: preferred = ranked[0]['recipient']
+            except (OSError, sqlite3.Error):
+                warning = '暂时无法读取常用接收人，请手动选择'
+            self.send_json(200, {'users': users, 'preferred_recipient': preferred, 'recipient_history': ranked,
+                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': bool(getattr(self, 'package_dispatch_supported', False)), 'prepare': True, 'dispatch': True}})
             return True
+        sent = re.fullmatch(r'/api/inbox/sent/([0-9a-f]{32})', path)
+        if sent:
+            receipt = _forward_store().receipt(self.workspace()[0], sent[1])
+            if not receipt: raise ForwardError(404, '尚未确认这次转发，请保留选择并稍后重试')
+            self.send_json(200, {'ok': True, **receipt}); return True
+        draft = re.fullmatch(r'/api/inbox/drafts/([0-9a-f]{32})', path)
+        if draft:
+            self.send_json(200, _forward_store().draft(self.workspace()[0], draft[1])); return True
+        asset = re.fullmatch(r'/api/inbox/(?:(drafts)/([0-9a-f]{32})|([0-9a-f-]{36}))/attachments/([0-9a-f]{32})', path)
+        if asset:
+            kind = 'draft' if asset[1] else 'message'
+            meta, raw = _forward_store().asset(self.workspace()[0], kind, asset[2] or asset[3], asset[4])
+            mime = meta['mime_type'] if meta['kind'] == 'image' else 'application/octet-stream'
+            disposition = 'inline' if meta['kind'] == 'image' else 'attachment'
+            self.send_response(200); self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(len(raw))); self.send_header('Cache-Control', 'private, no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(meta['name'], safe=''))
+            self.end_headers(); self.wfile.write(raw); return True
         if path == "/api/inbox":
             me = self.workspace()[0]
             with STORE_LOCK:
@@ -158,59 +244,54 @@ class InboxMixin:
             return True
         return False
 
-    def inbox_post(self, path: str) -> bool:
+    def _inbox_post(self, path: str) -> bool:
+        delivery = re.fullmatch(r'/api/inbox/([0-9a-f-]{36})/dispatch', path)
+        if delivery:
+            body = self._inbox_post_json(max_len=8192)
+            if body is not None: self.send_json(202, dispatch_forward(self, body, delivery[1], _forward_store()))
+            return True
+        if path == '/api/inbox/prepare':
+            body = self._inbox_post_json(max_len=65536)
+            if body is not None: self.send_json(200, prepare_forward(self, body, _forward_store()))
+            return True
         if path == "/api/inbox/send":
-            body = self._inbox_post_json(max_len=45000)
-            if body is None:
-                return True
+            body = self._inbox_post_json(max_len=132000)
+            if body is None: return True
             me = self.workspace()[0]
-            to_user = body.get("to")
-            text = body.get("text")
-            note = body.get("note") or ""
-            source_title = body.get("source_title") or ""
+            to_user = body.get('to')
             known = _known_users()
-            if not isinstance(to_user, str) or to_user not in known or to_user == me:
-                self.send_json(400, {"error": "请选择有效的接收用户"})
-                return True
-            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_LEN:
-                self.send_json(400, {"error": "转发内容不能为空或超过长度限制"})
-                return True
-            if not isinstance(note, str):
-                note = ""
-            if not isinstance(source_title, str):
-                source_title = ""
-            now_mono = time.monotonic()
-            with RATE_LOCK:
-                for name in list(RATES):
-                    if RATES[name][1] <= now_mono:
-                        del RATES[name]
-                count, expiry = RATES.get(me, (0, now_mono + 60))
-                if count >= 30:
-                    self.send_json(429, {"error": "转发过于频繁，请稍后再试"})
-                    return True
-                RATES[me] = (count + 1, expiry)
-            source_thread_id = body.get("source_thread_id") if isinstance(body.get("source_thread_id"), str) else ""
-            source_machine_id = body.get("source_machine_id") if isinstance(body.get("source_machine_id"), str) else ""
-            if source_thread_id and not UUID_RE.fullmatch(source_thread_id):
-                source_thread_id = ""
-            if len(source_machine_id) > 64:
-                source_machine_id = ""
-            msg = deliver_inbox_message(
-                me,
-                to_user,
-                text,
-                note=note,
-                source_title=source_title,
-                source_thread_id=source_thread_id,
-                source_machine_id=source_machine_id,
-            )
-            hook = getattr(self, "on_inbox_received", None)
-            if callable(hook):
-                try:
-                    hook(to_user, dict(msg))
-                except Exception:
-                    pass
-            self.send_json(200, {"ok": True, "id": msg["id"]})
+            if not isinstance(to_user, str) or not to_user or len(to_user) > 128:
+                raise ForwardError(400, '请选择有效的接收用户')
+            operation = body.get('request_id', uuid.uuid4().hex)
+            note = body.get('note') or ''
+            if not isinstance(note, str) or len(note) > MAX_NOTE_LEN: raise ForwardError(400, '附言最多 500 字')
+            store = _forward_store()
+            if 'draft_id' in body:
+                message, created = store.send_draft(me, to_user, operation, body['draft_id'], note=note,
+                                                    omit=body.get('omit_ids', []), eligible=set(known) - {me})
+            else:
+                title = body.get('source_title') or ''
+                thread = body.get('source_thread_id') or ''
+                machine = body.get('source_machine_id') or ''
+                if not isinstance(title, str): title = ''
+                if not isinstance(thread, str) or not UUID_RE.fullmatch(thread): thread = ''
+                if not isinstance(machine, str) or len(machine) > 128: machine = ''
+                message, created = store.send_text(me, to_user, operation, {
+                    'text': body.get('text'), 'note': note.strip(), 'source_title': title[:120],
+                    'source_thread_id': thread, 'source_machine_id': machine}, eligible=set(known) - {me})
+            if created:
+                if message.get('forward_package', {}).get('version') == 1 and not getattr(self, 'package_dispatch_supported', False):
+                    # Until the matching dispatch adapter is available, never
+                    # feed only the text half into the legacy automatic agent.
+                    message['agent'] = {'status': 'need_human', 'reason': '自动分派尚未支持完整附件；请在收件箱手动选择目标交付'}
+                    store.update_messages(to_user, [message])
+                else:
+                    hook = getattr(self, 'on_inbox_received', None)
+                    if callable(hook):
+                        try: hook(to_user, dict(message))
+                        except Exception: pass
+            self.send_json(200, {'ok': True, 'id': message['id'], 'to': to_user, 'replayed': not created,
+                                 'deleted': message.get('deleted', False)})
             return True
 
         action_match = re.fullmatch(r"/api/inbox/([0-9a-f-]{36})/(read|delete)", path)
@@ -226,8 +307,9 @@ class InboxMixin:
             with STORE_LOCK:
                 msgs = _load_inbox(me)
                 if action == "delete":
+                    removed_forward = _forward_store().delete(me, msg_id)
                     kept = [m for m in msgs if m.get("id") != msg_id]
-                    if len(kept) == len(msgs):
+                    if len(kept) == len(msgs) and not removed_forward:
                         self.send_json(404, {"error": "消息不存在"})
                         return True
                     _save_inbox(me, kept)

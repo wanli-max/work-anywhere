@@ -1,0 +1,103 @@
+// Actual isolated API -> relay -> source -> owned preview/copy; no model calls.
+const {spawn}=require('child_process'),readline=require('readline'),assert=require('node:assert/strict');
+const fs=require('fs');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{
+ const child=spawn(process.env.PYTHON||'python',['-u','scripts/test_forward_http.py','--browser-fixture','--packages'],{stdio:['pipe','pipe','pipe']});
+ let stderr='',browser;child.stderr.on('data',data=>stderr+=data);
+ const pending=[];readline.createInterface({input:child.stdout}).on('line',line=>pending.shift()?.(JSON.parse(line)));
+ const next=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr||'fixture timeout')),20000);pending.push(data=>{clearTimeout(timer);resolve(data)})});
+ const command=async body=>{const result=next();child.stdin.write(JSON.stringify(body)+'\n');return result};
+ try{
+  const fixture=await next(),base='http://127.0.0.1:'+fixture.port;
+  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});
+  for(const width of [1280,390]){
+   await command({op:'reset'});
+   if(width===390)await command({op:'file_uri'});
+   const context=await browser.newContext({viewport:{width,height:900},acceptDownloads:true});
+   await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/'}]);
+   const page=await context.newPage();page.setDefaultTimeout(8000);const errors=[],sends=[];
+   page.on('pageerror',error=>errors.push(error.message));
+   page.on('request',request=>{if(new URL(request.url()).pathname==='/api/inbox/send')sends.push(request.postDataJSON())});
+   await page.addInitScript(()=>{localStorage.setItem('workanywhere-provider','codex');window.EventSource=class extends EventTarget{close(){}}});
+   await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();
+   await page.locator('[data-message-id="source-image"] .forward-message').waitFor();
+   await page.fill('#reply','保留输入草稿');
+   await page.locator('[data-message-id="source-image"] .forward-message').click();await page.click('#forwardSelectionNext');
+   await page.waitForFunction(()=>!document.querySelector('#forwardSend').disabled);
+   assert.equal(await page.locator('#forwardPackage .forward-package-asset').count(),2,'pure attachment source opens a complete preview');
+   await page.click('#forwardCancel');await page.click('#forwardSelectionCancel');assert.equal(sends.length,0);
+   await page.locator('[data-message-id="source-answer"] .forward-message').click();
+   await page.locator('[data-message-id="source-image"] .forward-select').check();
+   assert.equal(await page.locator('.forward-select:checked').count(),2);
+   let releasePrepare,observePrepare,firstPrepare=true;
+   const prepareGate=new Promise(resolve=>releasePrepare=resolve),prepareSeen=new Promise(resolve=>observePrepare=resolve);
+   await page.route('**/api/inbox/prepare',async route=>{
+    const response=await route.fetch();
+    if(firstPrepare){firstPrepare=false;observePrepare();await prepareGate}
+    await route.fulfill({response});
+   });
+   await page.click('#forwardSelectionNext');await prepareSeen;
+   assert(await page.locator('#forwardSend').isDisabled());await page.click('#forwardCancel');
+   await page.locator('[data-message-id="source-image"] .forward-select').uncheck();
+   await page.click('#forwardSelectionNext');await page.locator('#forwardPrepareStatus').filter({hasText:'不可用附件'}).waitFor();
+   assert.equal(await page.locator('#forwardPackage .forward-package-message').count(),1);
+   releasePrepare();await page.waitForTimeout(150);
+   assert.equal(await page.locator('#forwardPackage .forward-package-message').count(),1,'late preparation cannot restore old selection');
+   assert.equal(sends.length,0);await page.unroute('**/api/inbox/prepare');await page.click('#forwardCancel');
+   await page.locator('[data-message-id="source-image"] .forward-select').check();
+   await page.click('#forwardSelectionNext');
+   await page.locator('#forwardPrepareStatus').filter({hasText:'不可用附件'}).waitFor();
+   assert(await page.locator('#forwardSend').isDisabled());assert(await page.locator('#forwardPreview').evaluate(el=>el.readOnly));
+   assert.equal(await page.locator('#forwardPackage .forward-package-message').count(),2);
+   assert.equal(await page.locator('#forwardPackage .forward-package-asset').count(),4);
+   assert.equal(await page.locator('#forwardPackage strong').filter({hasText:'截图.png'}).count(),2,'same names retain separate assets');
+   await page.locator('#forwardPackage img').evaluateAll(images=>Promise.all(images.map(image=>image.complete?Promise.resolve():new Promise(resolve=>{image.addEventListener('load',resolve,{once:true});image.addEventListener('error',resolve,{once:true})}))));
+   assert(await page.locator('#forwardPackage img').evaluateAll(images=>images.length===1&&images.every(image=>image.naturalWidth===320)));
+   await page.selectOption('#forwardTo','bob');await page.fill('#forwardNote','一次打包的附言');
+   await page.click('#forwardCancel');assert.equal(sends.length,0);
+   await page.click('#forwardSelectionNext');await page.locator('#forwardPrepareStatus').filter({hasText:'不可用附件'}).waitFor();
+   assert.equal(await page.locator('#forwardTo').inputValue(),'bob');assert.equal(await page.locator('#forwardNote').inputValue(),'一次打包的附言');
+   await page.getByRole('checkbox',{name:'不携带 missing.pdf',exact:true}).check();
+   await page.waitForFunction(()=>!document.querySelector('#forwardSend').disabled);
+   await page.locator('#forwardContent').evaluate(element=>element.scrollTop=0);
+   fs.mkdirSync('artifacts',{recursive:true});await page.screenshot({path:'artifacts/forward-package-preview-'+width+'.png',animations:'disabled'});
+   await page.locator('#forwardPackage img').scrollIntoViewIfNeeded();await page.screenshot({path:'artifacts/forward-package-preview-assets-'+width+'.png',animations:'disabled'});
+   for(const id of ['forwardTitle','forwardClose','forwardSend']){const controls=await page.locator('#'+id).boundingBox();assert(controls.x>=0&&controls.x+controls.width<=width&&controls.y>=0&&controls.y+controls.height<=900)}
+   await command({op:'offline'});
+   await page.route('**/api/inbox/send',async route=>{const response=await route.fetch();assert.equal(response.status(),200);await route.abort('failed')});
+   await page.click('#forwardSend');await page.waitForFunction(()=>!document.querySelector('#forwardDialog').open);
+   assert.equal(sends.length,1);assert(sends[0].draft_id);assert(!Object.hasOwn(sends[0],'text'));
+   assert.equal(await page.locator('#reply').inputValue(),'保留输入草稿');
+   const state=await command({op:'peek'}),received=state.messages.find(msg=>msg.forward_package);
+   assert(received);assert.equal(state.hooks,0,'asset packages cannot trigger a text-only executor');
+   assert.deepEqual(received.forward_package.messages.map(msg=>msg.id),['source-image','source-answer']);
+   assert.equal(received.forward_package.assets.length,3);
+   const recipient=await browser.newContext({viewport:{width,height:900},acceptDownloads:true});
+   await recipient.addCookies([{name:'lab-session',value:fixture.bob_session,domain:'127.0.0.1',path:'/'}]);
+   const bob=await recipient.newPage();bob.setDefaultTimeout(8000);const sourceReads=[];
+   bob.on('request',request=>{if(/file:|missing\.pdf|example\.invalid|\/api\/codex\/threads\/.+\/attachments\//.test(request.url()))sourceReads.push(request.url())});
+   await bob.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}});
+   await bob.goto(base);await bob.click('#inboxButton');await bob.locator('.inbox-item').filter({hasText:'一次打包的附言'}).click();
+   await bob.locator('#inboxDetailBody .forward-package-message').first().waitFor();
+   assert.equal(await bob.locator('#inboxDetailBody .forward-package-message').count(),2);
+   assert.equal(await bob.locator('#inboxDetailBody .forward-package-asset').count(),3);
+   await bob.waitForFunction(()=>[...document.querySelectorAll('#inboxDetailBody img')].every(img=>img.complete&&img.naturalWidth>0));
+   assert.equal(await bob.evaluate(()=>window.forwardExecuted),undefined);assert.deepEqual(sourceReads,[]);
+   assert.equal(await bob.locator('#inboxDetailBody [data-preview-path]').count(),0);
+   assert.match(await bob.locator('#inboxDetailBody').innerText(),/未随消息携带/);
+   const linked=bob.locator('#inboxDetailBody .markdown a').filter({hasText:'报告'});
+   assert((await linked.getAttribute('href')).startsWith('/api/inbox/'+received.id+'/attachments/'));
+   const [download]=await Promise.all([bob.waitForEvent('download'),linked.click()]);
+   assert.equal(fs.readFileSync(await download.path()).toString(),'%PDF synthetic exact linked bytes');
+   await bob.locator('#inboxDetailBody img').scrollIntoViewIfNeeded();await bob.screenshot({path:'artifacts/forward-package-inbox-'+width+'.png',animations:'disabled'});
+   await bob.reload();await bob.click('#inboxButton');await bob.locator('.inbox-item').filter({hasText:'一次打包的附言'}).click();
+   await bob.waitForFunction(()=>document.querySelectorAll('#inboxDetailBody .forward-package-asset').length===3);
+   await command({op:'expire'});await bob.reload();await bob.click('#inboxButton');await bob.locator('.inbox-item').filter({hasText:'一次打包的附言'}).click();
+   await bob.locator('#inboxDetailBody').filter({hasText:'过保留期'}).waitFor();
+   assert.equal(await bob.locator('#inboxDetailBody img').count(),0);assert.equal(await bob.locator('#inboxDetailBody a[href*="/attachments/"]').count(),0);
+   assert.deepEqual(errors,[]);await recipient.close();await context.close();
+  }
+  console.log('PASS actual source/relay/package preview, pure attachments, same names, explicit omission, return, one lost-response POST, offline recipient images/download/reload/expiry at 1280/390');
+ }finally{if(browser)await browser.close();child.stdin.write('{"op":"stop"}\n');child.stdin.end();await new Promise(resolve=>child.once('exit',resolve))}
+})().catch(error=>{console.error(error);process.exitCode=1});

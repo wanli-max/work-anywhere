@@ -12,18 +12,37 @@ MAX_REQUEST_BYTES = 32 * 1024 * 1024
 IMAGE_TYPES = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
 
-def prepare_attachments(text, images, directory, files=None):
+def attachment_client_id(message_id):
+    """An explicit native receipt identity, distinct from arbitrary client IDs."""
+    if not isinstance(message_id, str) or not re.fullmatch(r'[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', message_id):
+        raise ValueError('Invalid attachment message ID')
+    return 'workanywhere-attachment:' + message_id
+
+
+def attachment_message_id(client_id):
+    if not isinstance(client_id, str) or not client_id.startswith('workanywhere-attachment:'):
+        return None
+    value = client_id[len('workanywhere-attachment:'):]
+    try:
+        attachment_client_id(value)
+    except ValueError:
+        return None
+    return value + ':user' if len(value) == 32 else value
+
+
+def decode_attachments(images, files=None, *, forwarded=False):
     if images is None:
         images = []
-    if not isinstance(images, list) or len(images) > 4:
+    if not isinstance(images, list) or (not forwarded and len(images) > 4):
         raise ValueError('最多粘贴 4 张图片')
     decoded = []
     total = 0
+    image_limit = MAX_FILE_BYTES if forwarded else MAX_IMAGE_BYTES
     for image in images:
         if not isinstance(image, dict) or not isinstance(image.get('data'), str):
             raise ValueError('图片格式无效')
         match = re.fullmatch(r'data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)', image['data'])
-        if not match or len(match[2]) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+        if not match or len(match[2]) > (image_limit + 2) // 3 * 4:
             raise ValueError('图片格式无效或过大')
         try:
             raw = base64.b64decode(match[2], validate=True)
@@ -35,8 +54,8 @@ def prepare_attachments(text, images, directory, files=None):
                  raw.startswith((b'GIF87a', b'GIF89a')) if mime == 'image/gif' else
                  len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP')
         total += len(raw)
-        if not valid or total > MAX_IMAGE_BYTES:
-            raise ValueError('图片格式无效，或图片总大小超过 1 MB')
+        if not valid or total > image_limit:
+            raise ValueError('图片格式无效，或图片总大小超过 ' + ('20 MiB' if forwarded else '1 MB'))
         decoded.append((raw, IMAGE_TYPES[mime]))
     if files is None:
         files = []
@@ -61,9 +80,14 @@ def prepare_attachments(text, images, directory, files=None):
         except (ValueError, binascii.Error):
             raise ValueError('文件编码无效') from None
         file_total += len(raw)
-        if file_total > MAX_FILE_BYTES:
-            raise ValueError('普通文件总大小超过 20 MiB')
+        if file_total + (total if forwarded else 0) > MAX_FILE_BYTES:
+            raise ValueError('转发附件合计超过 20 MiB' if forwarded else '普通文件总大小超过 20 MiB')
         decoded_files.append((raw, suffix, name))
+    return decoded, decoded_files
+
+
+def prepare_attachments(text, images, directory, files=None):
+    decoded, decoded_files = decode_attachments(images, files)
     if not decoded and not decoded_files:
         return text, []
     folder = Path(directory) / uuid.uuid4().hex

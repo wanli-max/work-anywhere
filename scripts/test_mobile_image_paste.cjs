@@ -102,7 +102,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.locator('#imageAttachments .image-attachment button[aria-label="删除图片"]').evaluateAll(buttons=>buttons.forEach(button=>button.click()));
   await page.locator('.file-attachment button[aria-label="移除文件"]').last().click();
   await page.fill('#reply','');const plainEnterSends=await page.evaluate(()=>enterSends());await page.locator('#reply').press('Enter');if(!plainEnterSends){assert.equal(posts.length,1,'touch Enter remains newline');await page.locator('#reply').press('Control+Enter')}await confirmIfNeeded();await posted(2);await page.waitForFunction(()=>composerFiles().length===0);
-  assert.equal(posts[1].body.text,'请查看附件。');assert.equal(posts[1].body.files.length,1);assert.equal(posts[1].body.images,undefined);
+  assert.equal(posts[1].body.text,'');assert.equal(posts[1].body.files.length,1);assert.equal(posts[1].body.images,undefined);
   await page.evaluate(()=>{const Native=window.FileReader;window.failFileRead=true;window.FileReader=class extends Native{readAsDataURL(file){if(window.failFileRead){window.failFileRead=false;this.dispatchEvent(new ProgressEvent('error'));return}super.readAsDataURL(file)}}});
   await choose([note]);await page.waitForSelector('.file-attachment .attachment-retry');assert.equal(await page.locator('#send').isDisabled(),true);
   await page.locator('.attachment-retry').click();await page.waitForFunction(()=>composerFiles().every(file=>file.data));
@@ -210,7 +210,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(posts[0].body.images[0].data,'data:image/png;base64,'+png);
  await page.fill('#reply','');await page.locator('#reply').press('Enter');await posted(2);
  await page.waitForFunction(()=>composerImages().length===0);
- assert.equal(posts[1].body.text,'请查看附图。','image-only Enter sends');
+ assert.equal(posts[1].body.text,'','image-only Enter sends with the original empty body');
  if(process.env.IMAGE_DESKTOP){assert.deepEqual(errors,[]);console.log('PASS: desktop UI image paste, preview, retry and image-only Enter');return}
  await open(busy);await paste();
  assert.notEqual(await page.locator('#send').innerText(),'■ 停止','image-only draft never stops a task');
