@@ -17,6 +17,8 @@ from datetime import datetime
 from urllib.parse import urlsplit, unquote
 
 HOME = Path.home()
+# Trusted launcher configuration only; never populated from an HTTP request.
+CONFIGURED_PROJECT_ROOTS = ()
 CACHE = {}
 HISTORY_CACHE = OrderedDict()
 HISTORY_CACHE_LOCK = threading.Lock()
@@ -288,8 +290,9 @@ def allowed_root(value):
     if not value:
         return None
     root = Path(value).resolve()
-    # Only the connected Unix user's home projects; exclude temporary agent scratchpads.
-    return str(root) if root.is_relative_to(HOME) else None
+    # Keep the home boundary and the connected device's explicitly configured projects.
+    roots = [HOME.resolve(), *(Path(value).resolve() for value in CONFIGURED_PROJECT_ROOTS if Path(value).is_absolute())]
+    return str(root) if any(root.is_relative_to(base) for base in roots) else None
 
 
 def project_root(value):

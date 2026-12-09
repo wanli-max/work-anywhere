@@ -45,6 +45,8 @@ QUEUE_DIR = HOME / '.config' / 'voice-ide' / 'pending'
 QUEUE_WORKERS = set()
 THREAD_CACHE: dict[str, dict] = {}
 THREAD_CACHE_AT = 0.0
+# A platform launcher may provide a complete, account-scoped metadata index.
+THREAD_METADATA_READER = None
 THREAD_CACHE_LOCK = threading.Lock()
 PROJECTS_SNAPSHOT = None
 PROJECTS_SNAPSHOT_AT = 0.0
@@ -171,7 +173,7 @@ def queue_worker(thread_id):
                     return
                 job = waiting[0]
             try:
-                with closing(sqlite3.connect(f"file:{CODEX_HOME / 'thread_history_1.sqlite'}?mode=ro", uri=True, timeout=2)) as db:
+                with closing(sqlite3.connect((CODEX_HOME / 'thread_history_1.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
                     signature = db.execute('SELECT turn_id,status,completed_at FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1', (thread_id,)).fetchone()
                 if signature != previous_signature or time.monotonic() - last_check > 15:
                     previous_signature, last_check = signature, time.monotonic()
@@ -371,7 +373,7 @@ def manage_project(action: str, value: str) -> tuple[int, dict]:
 
 def project_roots() -> list[dict]:
     db = CODEX_HOME / "state_5.sqlite"
-    connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    connection = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
         rows = connection.execute("SELECT p.id,p.name,r.path FROM projects p "
                                   "JOIN project_roots r ON r.project_id=p.id ORDER BY p.position,r.position")
@@ -391,6 +393,19 @@ def project_roots() -> list[dict]:
                     "root": chat_root,
                     "plain_chat": True,
                 })
+        registry = HOME / '.config' / 'voice-ide' / 'quick-chat-roots.json'
+        try:
+            registered = json.loads(registry.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            registered = []
+        for value in registered if isinstance(registered, list) else []:
+            if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
+                continue
+            root = str(Path(value).resolve())
+            if root.lower() not in seen:
+                items.append({'id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'workanywhere-chat:' + str(CHAT_ROOT).lower())),
+                              'name': '普通对话', 'root': root, 'plain_chat': True})
+                seen.add(root.lower())
         return items
     finally:
         connection.close()
@@ -435,7 +450,7 @@ def recorded_runtime(status: str, completed_at: int | None) -> str | None:
 
 def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
     """Use explicit turn records for CLI chats absent from desktop runtime state."""
-    with closing(sqlite3.connect(f"file:{CODEX_HOME / 'thread_history_1.sqlite'}?mode=ro", uri=True, timeout=2)) as db:
+    with closing(sqlite3.connect((CODEX_HOME / 'thread_history_1.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         for project in projects:
             for entry in project['threads']:
                 try:
@@ -466,7 +481,7 @@ def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
 def threads_snapshot(include_cwd: bool = False) -> dict:
     global THREAD_CACHE, THREAD_CACHE_AT
     projects = project_roots()
-    public = [{"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects]
+    public = list({p["id"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
     by_id = {p["id"]: p for p in public}
     private_threads = {}
     cwd_cache: dict[str, dict | None] = {}
@@ -479,7 +494,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
                   "sortKey": "updated_at", "sortDirection": "desc"}
         if cursor:
             params["cursor"] = cursor
-        result = rpc("thread/list", params)
+        result = {"data": THREAD_METADATA_READER()} if THREAD_METADATA_READER else rpc("thread/list", params)
         for thread in result.get("data", []):
             cwd = thread.get("cwd") or ""
             if cwd not in cwd_cache:
@@ -505,13 +520,16 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             break
     # Newly created desktop chats can be absent from thread/list until indexed.
     # Supplement only explicit user-facing, unarchived local records in known roots.
-    try:
-        with closing(sqlite3.connect(f"file:{CODEX_HOME / 'state_5.sqlite'}?mode=ro", uri=True, timeout=5)) as db:
-            rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
-                              "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
-                              "ORDER BY updated_at DESC").fetchall()
-    except sqlite3.OperationalError:
-        rows = []  # Older profiles can rely on thread/list before the local index exists.
+    if THREAD_METADATA_READER is None:
+        try:
+            with closing(sqlite3.connect((CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+                rows = db.execute("SELECT id,name,title,cwd,updated_at,model FROM threads "
+                                  "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
+                                  "ORDER BY updated_at DESC").fetchall()
+        except sqlite3.OperationalError:
+            rows = []  # Older profiles can rely on thread/list before the local index exists.
+    else:
+        rows = []  # The configured reader already supplied its complete authorized index.
     for tid, name, title, cwd, updated, model in rows:
         if tid in private_threads:
             continue
