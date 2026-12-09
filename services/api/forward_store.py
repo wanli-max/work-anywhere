@@ -67,6 +67,8 @@ class ForwardStore:
                     state TEXT NOT NULL,result TEXT,error TEXT,code INTEGER,created REAL NOT NULL,expires REAL NOT NULL,
                     PRIMARY KEY(recipient,request_id));
                     CREATE INDEX IF NOT EXISTS dispatch_message ON dispatches(recipient,message_id);
+                    CREATE TABLE IF NOT EXISTS reply_plans(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                    context TEXT NOT NULL,selection TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(sender,request_id));
                     CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
                     CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
@@ -207,12 +209,12 @@ class ForwardStore:
         db.execute('INSERT INTO recipient_stats VALUES(?,?,1,?) ON CONFLICT(sender,recipient) DO UPDATE SET '
                    'successes=successes+1,last_success=excluded.last_success', (sender, recipient, now))
 
-    def _insert_message(self, db, sender, recipient, request_id, intent, message, now):
+    def _insert_message(self, db, sender, recipient, request_id, intent, message, now, *, automation=None):
         count = db.execute('SELECT COUNT(*) FROM receipts WHERE sender=? AND created>?', (sender, now - 60)).fetchone()[0]
         if count >= 30: raise ForwardError(429, '转发过于频繁，请稍后再试')
         message = {**message, 'id': str(uuid.uuid4()), 'from': sender, 'created_at': now,
                    'read': False, 'collab_id': str(uuid.uuid4()),
-                   'collab_round': 1, '_forward_store': True}
+                   'collab_round': 1, '_forward_store': True, **(automation or {})}
         if message.get('forward_package', {}).get('assets'):
             message['attachments_expires_at'] = now + self.retention
         db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)', (message['id'], recipient, sender,
@@ -239,12 +241,31 @@ class ForwardStore:
             if eligible is not None and recipient not in eligible: raise ForwardError(400, '请选择有效的接收用户')
             return self._insert_message(db, sender, recipient, request_id, intent, message, now), True
 
-    def send_draft(self, sender, recipient, request_id, draft_id, note='', omit=(), now=None, eligible=None):
+    @staticmethod
+    def _automation(value):
+        if value is None: return None
+        keys = {'auto_reply', 'reply_to_msg_id', 'collab_id', 'collab_round', 'return_thread_id', 'return_machine_id'}
+        if not isinstance(value, dict) or set(value) != keys or value['auto_reply'] is not True:
+            raise ForwardError(400, '自动回复关联无效')
+        uuid_pattern = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        for key in ('reply_to_msg_id', 'collab_id', 'return_thread_id'):
+            if not isinstance(value[key], str) or (value[key] or key != 'return_thread_id') and not re.fullmatch(uuid_pattern, value[key]):
+                raise ForwardError(400, '自动回复会话关联无效')
+        machine = value['return_machine_id']
+        if (type(value['collab_round']) is not int or not 1 <= value['collab_round'] <= 100
+                or not isinstance(machine, str) or len(machine) > 128 or any(ord(char) < 32 for char in machine)):
+            raise ForwardError(400, '自动回复轮次或机器关联无效')
+        return dict(value)
+
+    def send_draft(self, sender, recipient, request_id, draft_id, note='', omit=(), now=None, eligible=None, *, automation=None):
         identifier(request_id); identifier(draft_id)
         if not isinstance(note, str) or len(note) > 500 or not isinstance(omit, (list, tuple)):
             raise ForwardError(400, '附言或移除记录无效')
         omit = {identifier(value) for value in omit}
-        intent = fingerprint({'to': recipient, 'draft_id': draft_id, 'note': note, 'omit': sorted(omit)})
+        automation = self._automation(automation)
+        selection = {'to': recipient, 'draft_id': draft_id, 'note': note, 'omit': sorted(omit)}
+        if automation is not None: selection['automation'] = automation
+        intent = fingerprint(selection)
         with self._db(write=True) as db:
             now = time.time() if now is None else now
             self._cleanup(db, now)
@@ -273,7 +294,7 @@ class ForwardStore:
             message = self._insert_message(db, sender, recipient, request_id, intent, {
                 'text': text, 'note': note, 'source_title': package.get('source_title', ''),
                 'source_thread_id': package.get('source_thread_id', ''), 'source_machine_id': package.get('source_machine_id', ''),
-                'forward_package': public_package}, now)
+                'forward_package': public_package}, now, automation=automation)
             for old, new in remap.items():
                 asset = db.execute("SELECT * FROM assets WHERE owner_kind='draft' AND owner_id=? AND id=?", (draft_id, old)).fetchone()
                 if asset is None: raise ForwardError(409, '预览附件已变化，请重新准备')
@@ -286,6 +307,63 @@ class ForwardStore:
             db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id=?", (draft_id,))
             db.execute('DELETE FROM drafts WHERE id=?', (draft_id,))
             return message, True
+
+    def reply_selection(self, sender, request_id, context, selection=None):
+        identifier(request_id); intent = fingerprint(context)
+        if selection is None and not self.database.is_file(): return None
+        if selection is not None:
+            if (not isinstance(selection, dict) or set(selection) != {'source_machine_id', 'source_thread_id', 'message_ids'}
+                    or not isinstance(selection['source_machine_id'], str) or not 1 <= len(selection['source_machine_id']) <= 128
+                    or any(ord(c) < 32 for c in selection['source_machine_id'])
+                    or not isinstance(selection['source_thread_id'], str)
+                    or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', selection['source_thread_id'])
+                    or not isinstance(selection['message_ids'], list) or len(selection['message_ids']) != 1
+                    or not isinstance(selection['message_ids'][0], str) or not 1 <= len(selection['message_ids'][0]) <= 256
+                    or any(ord(c) < 32 for c in selection['message_ids'][0])):
+                raise ForwardError(400, '回复消息关联无效')
+        with self._db(write=selection is not None) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reply_plans'").fetchone(): return None
+            row = db.execute('SELECT context,selection FROM reply_plans WHERE sender=? AND request_id=?', (sender, request_id)).fetchone()
+            if row:
+                if row['context'] != intent: raise ForwardError(409, '同一回复操作不能更改接收方或协作关联')
+                return json.loads(row['selection'])
+            if selection is not None:
+                db.execute('INSERT INTO reply_plans VALUES(?,?,?,?,?)',
+                           (sender, request_id, intent, json.dumps(selection, ensure_ascii=False), time.time()))
+                return selection
+        return None
+
+    def sent_message(self, sender, request_id):
+        identifier(request_id)
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            receipt = self._receipt(db, sender, request_id)
+            if receipt is None: return None
+            if receipt.get('deleted'): return receipt
+            row = db.execute('SELECT payload,expires FROM messages WHERE id=? AND recipient=?', (receipt['id'], receipt['to'])).fetchone()
+            if row is None: return {**receipt, 'deleted': True}
+            message = json.loads(row['payload'])
+            if message.get('forward_package', {}).get('assets'): message['attachments_expired'] = row['expires'] <= time.time()
+            return {**message, 'replayed': True}
+
+    def clear_sent_reply_staging(self, sender, request_id):
+        identifier(request_id)
+        with self._db(write=True) as db:
+            if self._receipt(db, sender, request_id) is None: return
+            rows = db.execute('SELECT id FROM drafts WHERE sender=? AND request_id=?', (sender, request_id)).fetchall()
+            for row in rows:
+                db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id=?", (row['id'],))
+                db.execute('DELETE FROM drafts WHERE id=?', (row['id'],))
+
+    def clear_failed_reply_staging(self, sender, request_id):
+        identifier(request_id)
+        with self._db(write=True) as db:
+            if self._receipt(db, sender, request_id) is not None: return
+            rows = db.execute('SELECT id,payload FROM drafts WHERE sender=? AND request_id=?', (sender, request_id)).fetchall()
+            for row in rows:
+                if not json.loads(row['payload']).get('issues'): continue
+                db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id=?", (row['id'],))
+                db.execute('DELETE FROM drafts WHERE id=?', (row['id'],))
 
     def list_messages(self, recipient, now=None):
         now = time.time() if now is None else now

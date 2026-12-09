@@ -14,6 +14,27 @@ from team_share import effective_project_name, is_guest_sandbox_project, virtual
 UUID = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
 
 
+def account_context(handler_type, user):
+    """Resolve one account without retaining an HTTP request or another login's headers."""
+    from types import MethodType, SimpleNamespace
+    def workspace():
+        entry = handler_type.lookup_workspace(user)
+        if entry is None: raise DispatchError(403, '账号已不可用')
+        return user, entry
+    context = SimpleNamespace(workspace=workspace, lookup_workspace=handler_type.lookup_workspace,
+                              team_store=handler_type.team_store, machine_names=handler_type.machine_names, path='/')
+    for name in ('own_machines', 'shared_machines', 'machines', 'machine_target', 'machine_list', '_check_shared_thread'):
+        setattr(context, name, MethodType(getattr(handler_type, name), context))
+    return context
+
+
+def package_dispatcher(handler_type):
+    def send(user, msg, target=None, kind=None):
+        from inbox import _forward_store
+        return automatic(account_context(handler_type, user), msg['id'], target, kind, _forward_store())
+    return send
+
+
 class DispatchError(ForwardError):
     def __init__(self, status, message, *, uncertain=False):
         super().__init__(status, message)

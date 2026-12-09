@@ -39,6 +39,35 @@ class ForwardStoreTests(unittest.TestCase):
         package['messages'][0]['private_native_prompt'] = 'must not enter recipient text'
         return self.store.create_draft('alice', uuid.uuid4().hex, {'message_ids': ['message-1', 'message-2']}, package, assets)
 
+    def test_internal_reply_metadata_is_atomic_persistent_and_part_of_retry_identity(self):
+        draft = self.draft(); operation = uuid.uuid4().hex
+        metadata = {'auto_reply': True, 'reply_to_msg_id': str(uuid.uuid4()), 'collab_id': str(uuid.uuid4()),
+                    'collab_round': 3, 'return_thread_id': str(uuid.uuid4()), 'return_machine_id': 'receiver/desk'}
+        def send(_):
+            return ForwardStore(self.store.directory).send_draft('alice', 'bob', operation, draft['id'], automation=metadata)
+        with ThreadPoolExecutor(max_workers=4) as pool: results = list(pool.map(send, range(4)))
+        self.assertEqual(sum(created for _, created in results), 1)
+        message, = ForwardStore(self.store.directory).list_messages('bob')
+        self.assertEqual({key: message[key] for key in metadata}, metadata)
+        self.assertEqual(self.store.recipients('alice', ['bob'])[0]['successes'], 1)
+        self.assertEqual(len(message['forward_package']['assets']), 2)
+        for index, raw in enumerate((b'original bytes', b'other bytes')):
+            self.assertEqual(self.store.asset('bob', 'message', message['id'], message['forward_package']['assets'][index]['id'])[1], raw)
+        with self.assertRaises(ForwardError) as changed:
+            self.store.send_draft('alice', 'bob', operation, draft['id'], automation={**metadata, 'collab_round': 4})
+        self.assertEqual(changed.exception.status, 409)
+
+    def test_invalid_reply_metadata_cannot_override_identity_or_consume_preview(self):
+        draft = self.draft()
+        metadata = {'auto_reply': True, 'reply_to_msg_id': str(uuid.uuid4()), 'collab_id': str(uuid.uuid4()),
+                    'collab_round': 2, 'return_thread_id': '', 'return_machine_id': ''}
+        for change in ({'from': 'carol'}, {'id': str(uuid.uuid4())}, {'collab_round': True},
+                       {'reply_to_msg_id': 'not-an-id'}, {'return_machine_id': 'machine\nsecret'}, {'auto_reply': False}):
+            with self.subTest(change=change), self.assertRaises(ForwardError):
+                self.store.send_draft('alice', 'bob', uuid.uuid4().hex, draft['id'], automation={**metadata, **change})
+        self.assertEqual(self.store.list_messages('bob'), [])
+        self.assertEqual(self.store.draft('alice', draft['id'])['id'], draft['id'])
+
     def test_copies_names_bytes_message_roles_and_owner_grants_without_source(self):
         draft = self.draft()
         self.assertEqual(self.store.asset('alice', 'draft', draft['id'], 'a' * 32)[1], b'original bytes')

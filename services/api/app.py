@@ -1419,6 +1419,8 @@ if __name__ == "__main__":
         threading.Thread(target=notifier.run, daemon=True).start()
     except OSError as error:  # the API works on without phone notifications
         print("push notifications off:", error, file=sys.stderr)
+    from forward_reply import reply_sender
+    from forward_dispatch import package_dispatcher
     start_watch_loop(
         store=Handler.super_agent_store,
         lookup_workspace=Handler.lookup_workspace,
@@ -1427,6 +1429,8 @@ if __name__ == "__main__":
         team_store=Handler.team_store,
         machine_names=Handler.machine_names,
         archive_store=Handler.archive_store,
+        reply_package_fn=reply_sender(Handler),
+        package_dispatch_fn=package_dispatcher(Handler),
     )
     prewarm_all_user_summaries(
         store=Handler.super_agent_store,

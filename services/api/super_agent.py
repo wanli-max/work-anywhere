@@ -653,6 +653,13 @@ def _is_scratch_or_guest_project(pname: str, root_path: str = "", plain_chat: bo
 def _is_trivial_confirmation(msg: dict) -> bool:
     if msg.get('forward_package', {}).get('assets'):
         return False
+    package = msg.get('forward_package') or {}
+    if package.get('version') == 1 and package.get('messages'):
+        texts = [(message.get('text') or '').strip() for message in package['messages'] if isinstance(message, dict)]
+        note = (msg.get('note') or '').strip()
+        if (len(texts) == len(package['messages']) and all(text and len(text) <= 20 and TRIVIAL_ACK_RE.fullmatch(text) for text in texts)
+                and (msg.get('auto_reply') is True or not note or len(note) <= 20 and TRIVIAL_ACK_RE.fullmatch(note))):
+            return True
     note = (msg.get("note") or "").strip()
     text = (msg.get("text") or "").strip()
     if not text and not note:
@@ -1191,6 +1198,8 @@ def poll_watch_once(
     machine_names=None,
     archive_store=None,
     spawn_route_fn=None,
+    reply_package_fn=None,
+    package_dispatch_fn=None,
 ) -> str:
     """Poll one active watch once; forward completed reply to teammate and continue autonomous loop if enabled."""
     watch_id = watch["id"]
@@ -1199,6 +1208,81 @@ def poll_watch_once(
     collab_id = watch.get("collab_id") or ""
     collab_round = max(1, int(watch.get("collab_round") or 1))
     now = int(time.time())
+
+    def finish_reply(delivered, reply_text, thread_id):
+        preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
+        store.update_watch(
+            watch_id,
+            thread_id=thread_id,
+            status="replied",
+            reply_msg_id=delivered["id"],
+            reply_preview=preview,
+        )
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {
+                "thread_id": thread_id,
+                "reply_status": "sent",
+                "reply_to": reply_to,
+                "reply_msg_id": delivered["id"],
+                "reply_preview": preview,
+                "reply_at": now,
+                "reply_error": "",
+                "updated_at": now,
+            },
+            merge=True,
+        )
+
+        # Trigger peer's Super Agent so both Agents can autonomously iterate until concluded or need_human!
+        peer_cfg = store.get_config(reply_to)
+        if (
+            not delivered.get("deleted")
+            and peer_cfg.get("enabled", True)
+            and not (collab_id and store.is_collab_stopped(collab_id))
+            and delivered.get("collab_round", 1) <= MAX_COLLAB_ROUNDS
+        ):
+            if callable(spawn_route_fn):
+                spawn_route_fn(reply_to, dict(delivered))
+            else:
+                def _continue_peer():
+                    try:
+                        route_inbox_message(
+                            reply_to,
+                            dict(delivered),
+                            store=store,
+                            lookup_workspace=lookup_workspace,
+                            workspace_machines_fn=workspace_machines_fn,
+                            bridge_request_fn=bridge_request_fn,
+                            team_store=team_store,
+                            machine_names=machine_names,
+                            archive_store=archive_store,
+                            package_dispatch_fn=package_dispatch_fn,
+                        )
+                    except Exception:
+                        pass
+                threading.Thread(target=_continue_peer, daemon=True).start()
+
+        return "replied"
+
+    def try_package(messages, job=None, *, resume=False, actual_thread=None):
+        from forward_store import ForwardError
+        current = {**watch, 'thread_id': actual_thread or watch.get('thread_id') or ''}
+        try:
+            delivered = reply_package_fn(current, messages, job, resume_only=resume)
+        except (ForwardError, OSError, sqlite3.Error) as error:
+            retryable = isinstance(error, (OSError, sqlite3.Error)) or getattr(error, 'status', 503) in (409, 500, 502, 503)
+            reason = ('完整回复尚未确认，保留同一操作继续核对；未仅发送正文' if retryable else
+                      '回复附件或权限/桥接暂不支持完整转发，请在原会话确认后重试；未仅发送正文')
+            if getattr(error, 'status', None) == 428: reason = str(error)
+            store.update_watch(watch_id, status='watching' if retryable else 'failed', error=reason)
+            _update_inbox_agent_state(user, msg_id,
+                {'reply_status': 'watching' if retryable else 'failed', 'reply_error': reason, 'updated_at': now,
+                 **({} if retryable else {'status': 'need_human'})}, merge=True, mark_unread=not retryable)
+            return 'watching' if retryable else 'failed'
+        if delivered is None: return None
+        text = '\n\n'.join(message.get('text', '') for message in delivered.get('forward_package', {}).get('messages', []))
+        return finish_reply(delivered, text, current['thread_id'])
 
     if collab_id and store.is_collab_stopped(collab_id):
         store.update_watch(watch_id, status="stopped")
@@ -1235,13 +1319,25 @@ def poll_watch_once(
         )
         return "failed"
 
-    m = _resolve_machine_endpoint(
-        user,
-        watch["machine_id"],
-        lookup_workspace=lookup_workspace,
-        workspace_machines_fn=workspace_machines_fn,
-        team_store=team_store,
-    )
+    if reply_package_fn is not None:
+        resumed = try_package([], resume=True)
+        if resumed is not None: return resumed
+
+    resolver = getattr(reply_package_fn, 'machine', None)
+    if callable(resolver):
+        from forward_store import ForwardError
+        try: m = resolver(watch)
+        except ForwardError:
+            reason = '回复源机器/会话授权已变化，未读取或转发其他内容'
+            store.update_watch(watch_id, status='failed', error=reason)
+            _update_inbox_agent_state(user, msg_id, {'status': 'need_human', 'reply_status': 'failed',
+                'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=True)
+            return 'failed'
+    else:
+        m = _resolve_machine_endpoint(
+            user, watch["machine_id"], lookup_workspace=lookup_workspace,
+            workspace_machines_fn=workspace_machines_fn, team_store=team_store)
+
     if not m:
         return "watching"
 
@@ -1250,15 +1346,25 @@ def poll_watch_once(
     job_status = ""
     fallback_final = ""
     job_error = ""
+    job_record = {}
 
     if job_id:
         code, jdata = bridge_request_fn(f"/jobs/{job_id}?after=0", base=m["base"], token_file=m["token_file"])
         if code == 200 and isinstance(jdata, dict):
+            job_record = jdata
             job_status = str(jdata.get("status") or "").lower()
             fallback_final = str(jdata.get("final_message") or "")
             job_error = str(jdata.get("error") or "")
             jtid = str(jdata.get("thread_id") or "")
             if jtid and jtid != thread_id:
+                if callable(resolver):
+                    try: m = resolver({**watch, 'thread_id': jtid})
+                    except ForwardError:
+                        reason = '任务返回的回复会话授权尚未确认，未读取其他会话'
+                        store.update_watch(watch_id, status='failed', error=reason)
+                        _update_inbox_agent_state(user, msg_id, {'status': 'need_human', 'reply_status': 'failed',
+                            'reply_error': reason, 'updated_at': now}, merge=True, mark_unread=True)
+                        return 'failed'
                 thread_id = jtid
                 store.update_watch(watch_id, thread_id=thread_id)
                 _update_inbox_agent_state(user, msg_id, {"thread_id": thread_id, "updated_at": now}, merge=True)
@@ -1290,6 +1396,9 @@ def poll_watch_once(
         if hcode == 200 and isinstance(hdata, dict) and isinstance(hdata.get("messages"), list):
             history_msgs = hdata["messages"]
 
+    if reply_package_fn is not None:
+        return try_package(history_msgs, job_record, actual_thread=thread_id)
+
     reply_text = _extract_completed_reply(
         history_msgs,
         sent_text_prefix=watch.get("sent_text_prefix") or "",
@@ -1315,58 +1424,7 @@ def poll_watch_once(
         return "failed"
 
     delivered = _deliver_auto_reply(watch, reply_text, thread_id=thread_id)
-    preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
-    store.update_watch(
-        watch_id,
-        thread_id=thread_id,
-        status="replied",
-        reply_msg_id=delivered["id"],
-        reply_preview=preview,
-    )
-    _update_inbox_agent_state(
-        user,
-        msg_id,
-        {
-            "thread_id": thread_id,
-            "reply_status": "sent",
-            "reply_to": reply_to,
-            "reply_msg_id": delivered["id"],
-            "reply_preview": preview,
-            "reply_at": now,
-            "reply_error": "",
-            "updated_at": now,
-        },
-        merge=True,
-    )
-
-    # Trigger peer's Super Agent so both Agents can autonomously iterate until concluded or need_human!
-    peer_cfg = store.get_config(reply_to)
-    if (
-        peer_cfg.get("enabled", True)
-        and not (collab_id and store.is_collab_stopped(collab_id))
-        and delivered.get("collab_round", 1) <= MAX_COLLAB_ROUNDS
-    ):
-        if callable(spawn_route_fn):
-            spawn_route_fn(reply_to, dict(delivered))
-        else:
-            def _continue_peer():
-                try:
-                    route_inbox_message(
-                        reply_to,
-                        dict(delivered),
-                        store=store,
-                        lookup_workspace=lookup_workspace,
-                        workspace_machines_fn=workspace_machines_fn,
-                        bridge_request_fn=bridge_request_fn,
-                        team_store=team_store,
-                        machine_names=machine_names,
-                        archive_store=archive_store,
-                    )
-                except Exception:
-                    pass
-            threading.Thread(target=_continue_peer, daemon=True).start()
-
-    return "replied"
+    return finish_reply(delivered, reply_text, thread_id)
 
 
 _WATCHER_STARTED = False
@@ -1382,6 +1440,8 @@ def start_watch_loop(
     team_store,
     machine_names=None,
     archive_store=None,
+    reply_package_fn=None,
+    package_dispatch_fn=None,
 ) -> None:
     """Start the singleton background watcher daemon for pending Super Agent auto-forwards."""
     global _WATCHER_STARTED
@@ -1405,6 +1465,8 @@ def start_watch_loop(
                             team_store=team_store,
                             machine_names=machine_names,
                             archive_store=archive_store,
+                            reply_package_fn=reply_package_fn,
+                            package_dispatch_fn=package_dispatch_fn,
                         )
                     except Exception:
                         pass
@@ -1868,18 +1930,9 @@ class SuperAgentMixin:
         # A forwarding request belongs to the sender. Build a separate context
         # with recipient identity and freshly resolved permissions, without HTTP
         # request/socket state or sender headers in the background worker.
-        from types import MethodType, SimpleNamespace
-        from forward_dispatch import automatic, DispatchError
+        from forward_dispatch import account_context, automatic
         from inbox import _forward_store
-        def workspace():
-            entry = self.lookup_workspace(user)
-            if entry is None: raise DispatchError(403, '接收账号已不可用')
-            return user, entry
-        context = SimpleNamespace(workspace=workspace, lookup_workspace=self.lookup_workspace,
-                                  team_store=self.team_store, machine_names=self.machine_names, path='/')
-        for name in ('own_machines', 'shared_machines', 'machines', 'machine_target', 'machine_list', '_check_shared_thread'):
-            setattr(context, name, MethodType(getattr(type(self), name), context))
-        return automatic(context, msg['id'], target, kind, _forward_store())
+        return automatic(account_context(type(self), user), msg['id'], target, kind, _forward_store())
 
     def _agent_post_json(self, max_len: int = 8192):
         if self.headers.get("Origin") not in (None, self.allowed_origin):
