@@ -2,8 +2,8 @@
 const {spawn}=require('child_process'),readline=require('readline'),assert=require('node:assert/strict'),fs=require('fs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const standalone=process.env.TARGET_BACKEND==='gemini-standalone';
- const shots=standalone?'artifacts/standalone-target':'artifacts';fs.mkdirSync(shots,{recursive:true});
+ const standalone=['gemini-standalone','gemini-desktop'].includes(process.env.TARGET_BACKEND);
+ const shots=standalone?'artifacts/'+process.env.TARGET_BACKEND+'-target':'artifacts';fs.mkdirSync(shots,{recursive:true});
  const child=spawn(process.env.PYTHON||'python',['-u',standalone?'scripts/test_gemini_standalone_attachments.py':'scripts/test_forward_dispatch_http.py',standalone?'--target-browser-fixture':'--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='',browser;child.stderr.on('data',data=>stderr+=data);
  const pending=[];readline.createInterface({input:child.stdout}).on('line',line=>pending.shift()?.(JSON.parse(line)));

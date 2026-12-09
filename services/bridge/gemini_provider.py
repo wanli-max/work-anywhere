@@ -2,6 +2,8 @@
 
 import json
 import copy
+import forward_delivery
+import forward_export
 import queue_edit
 import current_turn
 import os
@@ -431,7 +433,7 @@ class GeminiProvider:
 
     def has_thread(self, thread_id: str) -> bool:
         with self.lock:
-            return thread_id in self.state["threads"]
+            return isinstance(self.state.get("threads"), dict) and thread_id in self.state["threads"]
 
     def get_thread(self, thread_id: str) -> dict | None:
         with self.lock:
@@ -440,7 +442,7 @@ class GeminiProvider:
 
     def has_job(self, job_id: str) -> bool:
         with self.lock:
-            return job_id in self.state["jobs"]
+            return isinstance(self.state.get("jobs"), dict) and job_id in self.state["jobs"]
 
     def get_job(self, job_id: str) -> dict | None:
         with self.lock:
@@ -460,16 +462,29 @@ class GeminiProvider:
                 data["input_text"] = self.user_text(job)
                 data["attachments"] = job.get("attachments", [])
                 data["attachment_schema"] = 1
+            for key in ('reply_message_id', 'reply_export_error', 'reply_identity_pending'):
+                if key in job: data[key] = job[key]
             if job.get('interrupt_request'):
                 data['interrupt_request'] = dict(job['interrupt_request'])
             return data
 
-    def _native_history(self, item: dict) -> list[dict]:
+    def reply_snapshots(self, thread_id, wanted):
+        with self.lock:
+            jobs = self.state.get('jobs')
+            if not isinstance(jobs, dict) or any(not isinstance(job, dict) for job in jobs.values()):
+                raise RuntimeError('Gemini任务状态不可用，未根据其他消息猜测')
+            return {row['id']: dict(row) for job in self.state['jobs'].values()
+                    if job.get('thread_id') == thread_id and job.get('status') == 'completed'
+                    and isinstance(job.get('reply_snapshot'), dict) for row in [job['reply_snapshot']]
+                    if row.get('id') in wanted and row.get('role') == 'assistant' and row.get('phase') == 'final_answer'}
+
+    def _native_history(self, item: dict, *, full_text=False, strict=False) -> list[dict]:
         native_path = item.get("native_path")
         if not native_path:
             return []
         db_path = Path(native_path).parent.parent / "conversation_summaries.db"
         if not db_path.is_file():
+            if strict: raise RuntimeError('原生Gemini历史暂不可用')
             return []
         records = []
         try:
@@ -490,11 +505,12 @@ class GeminiProvider:
                                 records.append({
                                     "id": f"{item['id']}:step:{step}",
                                     "role": role,
-                                    "text": text[:30000],
+                                    "text": text[:forward_export.MAX_TEXT + 1] if full_text else text[:30000],
                                     "phase": "final_answer" if role == "assistant" else None,
                                     "_step": step,
                                 })
         except (sqlite3.Error, OSError, ValueError):
+            if strict: raise RuntimeError('原生Gemini历史暂不可用') from None
             return []
         records.sort(key=lambda r: r.pop("_step"))
         return records
@@ -535,13 +551,13 @@ class GeminiProvider:
             cleaned.append(m)
         return cleaned
 
-    def history(self, thread_id: str, cursor: str | None, limit: int = 20) -> dict:
+    def history(self, thread_id: str, cursor: str | None, limit: int = 20, *, export_text=False) -> dict:
         with self.lock:
             item = self.state["threads"].get(thread_id)
             if not item:
                 raise KeyError("会话不存在")
             own = list(item.get("messages", []))
-            native = self._native_history(item) if item.get("native_path") else []
+            native = self._native_history(item, full_text=export_text, strict=export_text) if item.get("native_path") else []
             if native:
                 first_user = next((m["text"] for m in own if m.get("role") == "user"), None)
                 if first_user:
@@ -576,12 +592,14 @@ class GeminiProvider:
         return {"messages": messages[start:end], "next_cursor": str(start) if start else None,
                 "queued_instructions": queued}
 
-    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None, store=None) -> dict:
+    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None, store=None, delivery=None) -> dict:
         chosen_model = model or "default"
         valid_models = {m["id"] for m in self.models()}
         if chosen_model not in valid_models:
             raise ValueError("所选 Gemini 模型不可用，请刷新模型列表后重试")
         with self.lock:
+            if not isinstance(self.state.get('jobs'), dict) or not isinstance(self.state.get('threads'), dict):
+                raise RuntimeError('Gemini任务状态不可用，请核对状态文件后重试')
             previous_state = copy.deepcopy(self.state)
             if thread_id is not None:
                 if thread_id not in self.state["threads"]:
@@ -614,7 +632,7 @@ class GeminiProvider:
                 for j in self.state["jobs"].values()
             )
             initial_status = "waiting" if is_busy else "queued"
-            job_id = uuid.uuid4().hex
+            job_id = delivery["id"] if delivery else uuid.uuid4().hex
             self.state["jobs"][job_id] = {
                 "id": job_id,
                 "thread_id": thread_id,
@@ -623,6 +641,7 @@ class GeminiProvider:
                 "draft_text": prompt,
                 "attachments": bundle["attachments"] if bundle else [],
                 "attachment_schema": 1,
+                **({"_forward_delivery": delivery["fingerprint"]} if delivery else {}),
                 "model": chosen_model,
                 "created_at": time.time(),
             }
@@ -811,6 +830,28 @@ class GeminiProvider:
             self._save(force=True)
             return {"deleted": True, "thread_id": thread_id}
 
+    def forward_delivery_receipt(self, ident, intent):
+        with self.lock:
+            jobs = self.state.get('jobs')
+            memory_job = jobs.get(ident) if isinstance(jobs, dict) else None
+            if not isinstance(memory_job, dict) or memory_job.get('_forward_delivery') != intent: return None
+            try: saved = json.loads(STATE_FILE.read_text(encoding='utf-8'))
+            except FileNotFoundError: return None
+            except (ValueError, UnicodeError): raise RuntimeError('Gemini任务状态文件不可用') from None
+            if not isinstance(saved, dict) or not isinstance(saved.get('jobs'), dict) or not isinstance(saved.get('threads'), dict):
+                raise RuntimeError('Gemini任务状态文件不可用')
+            job = saved['jobs'].get(ident)
+            if not job or job.get('_forward_delivery') != intent or job.get('thread_id') not in saved['threads']: return None
+            return {'job_id': ident, 'thread_id': job['thread_id'], 'status': job['status'],
+                    'attachments': job.get('attachments', []), 'attachment_schema': 1}
+
+    def delivery_admitted(self, job):
+        intent = job.get('_forward_delivery')
+        if not intent: return True
+        try:
+            return forward_delivery.DeliveryStore(HOME / '.config' / 'voice-ide' / 'forward-deliveries').admitted(job['id'], intent)
+        except (OSError, sqlite3.Error): return False
+
     def _claim_job(self) -> dict | None:
         busy = {j["thread_id"] for j in self.state["jobs"].values() if j.get("status") == "running"}
         waiting = sorted(
@@ -819,6 +860,7 @@ class GeminiProvider:
                 if j.get("status") in ("waiting", "queued")
                 and j["thread_id"] not in busy
                 and not self.state["threads"].get(j["thread_id"], {}).get("external_active")
+                and self.delivery_admitted(j)
             ),
             key=lambda j: j.get("created_at", 0),
         )
@@ -852,6 +894,7 @@ class GeminiProvider:
             self._save()
 
         process = None
+        stderr_worker = None
         stop_watchdog = None
         result = None
         streamed_chunks: list[str] = []
@@ -902,7 +945,8 @@ class GeminiProvider:
                 except OSError:
                     pass
 
-            threading.Thread(target=drain_stderr, daemon=True).start()
+            stderr_worker = threading.Thread(target=drain_stderr, daemon=True)
+            stderr_worker.start()
             with self.lock:
                 self.processes[thread_id] = process
 
@@ -1057,6 +1101,11 @@ class GeminiProvider:
                         "phase": "final_answer",
                         "text": final[:30000],
                     })
+                if final:
+                    mid = last_msg['id'] if last_msg and last_msg.get('role') == 'assistant' and (last_msg.get('id') or '').startswith(job_prefix + 'msg:') else job['id'] + ':final'
+                    job['reply_message_id'] = mid
+                    job['reply_snapshot'] = {'id': mid, 'role': 'assistant', 'phase': 'final_answer',
+                                             'text': final[:forward_export.MAX_TEXT + 1]}
                 job["status"] = "completed"
                 job["final_message"] = final[:4000] if final else ""
                 job["finished_at"] = time.time()
@@ -1070,6 +1119,12 @@ class GeminiProvider:
         finally:
             if stop_watchdog:
                 stop_watchdog.set()
+            if process and process.poll() is not None:
+                if stderr_worker: stderr_worker.join(timeout=1)
+                for stream in (process.stdout, process.stderr if not stderr_worker or not stderr_worker.is_alive() else None):
+                    if stream:
+                        try: stream.close()
+                        except OSError: pass
             with self.lock:
                 if job.get('cancel_requested'):
                     job['status'] = 'cancelled'

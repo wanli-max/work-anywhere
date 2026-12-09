@@ -90,7 +90,7 @@ class DesktopForwardDeliveryTests(unittest.TestCase):
             code, error = self.call(ident, self.packet())
         self.assertEqual(code, 503); self.assertTrue(error['uncertain']); self.assertNotIn(ident, bridge.JOBS)
         self.assertEqual(self.call(ident)[0], 409)
-        self.assertEqual(self.call(uuid.uuid4().hex, self.packet(target={'kind': 'quick', 'provider': 'gemini'}))[0], 501)
+        self.assertEqual(self.call(uuid.uuid4().hex, self.packet(target={'kind': 'quick', 'provider': 'claude'}))[0], 501)
 
     def test_no_worker_can_consume_a_prepared_job_before_durable_admission(self):
         ident = uuid.uuid4().hex; packet = self.packet()

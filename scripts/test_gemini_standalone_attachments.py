@@ -342,7 +342,12 @@ class StandaloneTargetIntegration(unittest.TestCase):
 def target_browser_fixture():
     import sys
     import super_agent
-    case = StandaloneTargetIntegration()
+    if os.environ.get('TARGET_BACKEND') == 'gemini-desktop':
+        from test_gemini_forward_delivery import GeminiTargetIntegration, THREAD as target_tid
+        case = GeminiTargetIntegration()
+    else:
+        target_tid = TID
+        case = StandaloneTargetIntegration()
     try:
         case.setUp(); mid = case.fx.received()
         users = json.loads(case.fx.workspaces.read_text()); users['bob']['machines'].append({**users['bob']['machines'][0], 'id': 'mirror'})
@@ -350,14 +355,14 @@ def target_browser_fixture():
         agent = super_agent.SuperAgentStore(case.fx.workspaces.parent / 'browser-agent.sqlite3')
         agent.set_config('bob', enabled=True, auto_reply=False)
         target = {'machine_id': 'receiver', 'machine_label': 'synthetic Gemini receiver', 'project_id': '',
-                  'project_name': 'synthetic target', 'thread_id': TID, 'title': 'hello', 'provider': 'gemini',
+                  'project_name': 'synthetic target', 'thread_id': target_tid, 'title': 'hello', 'provider': 'gemini',
                   'running': False, 'model': 'default', 'machine': {'base': 'http://127.0.0.1:' + str(case.local.server.server_port), 'token_file': case.local.token}}
         for active in (patch.object(case.fx.fx.case.api_module.Handler, 'super_agent_store', agent),
                        patch.object(super_agent, 'collect_user_targets', return_value=([target], [])),
                        patch.object(super_agent, 'call_router_llm', return_value={'action': 'route_thread', 'target_index': 1}),
                        patch.object(super_agent, 'call_summarizer_llm', side_effect=AssertionError('no real summarizer'))):
             active.start(); case.addCleanup(active.stop)
-        print(json.dumps({'port': case.fx.fx.case.api.server_port, 'mid': mid, 'thread': TID,
+        print(json.dumps({'port': case.fx.fx.case.api.server_port, 'mid': mid, 'thread': target_tid,
             'session': case.fx.fx.case.api_module.Handler.session_store.create('bob', False)}), flush=True)
         for line in sys.stdin:
             command = json.loads(line)

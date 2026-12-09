@@ -1047,6 +1047,8 @@ def forward_delivery_store():
 
 
 def forward_delivery_receipt(ident, intent):
+    gemini_receipt = GEMINI.forward_delivery_receipt(ident, intent)
+    if gemini_receipt: return gemini_receipt
     with JOBS_LOCK:
         for path in (QUEUE_DIR / (ident + '.json'), QUEUE_DIR / (ident + '.sending.json')):
             try: job = json.loads(path.read_text(encoding='utf-8'))
@@ -1064,6 +1066,9 @@ def forward_delivery_receipt(ident, intent):
 
 
 def schedule_forward_delivery(ident):
+    if GEMINI.has_job(ident):
+        with GEMINI.lock: GEMINI.lock.notify_all()
+        return
     with JOBS_LOCK:
         job = JOBS.get(ident)
         if job is None:
@@ -1084,24 +1089,57 @@ def schedule_forward_delivery(ident):
     threading.Thread(target=worker, args=args, daemon=True).start()
 
 
+def accept_gemini_delivery(ident, intent, packet, tid, cwd):
+    with JOBS_LOCK:
+        if ident in JOBS or any(path.exists() for path in (QUEUE_DIR / (ident + '.json'), QUEUE_DIR / (ident + '.sending.json'))):
+            raise forward_delivery.DeliveryError(409, '任务身份已有其他队列记录，未改投Gemini', uncertain=True)
+    with GEMINI.lock:
+        if GEMINI.has_job(ident):
+            prior = GEMINI.forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, 'Gemini任务身份已有记录，未重复创建', uncertain=True)
+        turn = packet['turn']
+        try:
+            store = asset_store()
+            bundle = store.prepare_tool_input(turn['text'], turn.get('images'), turn.get('files'),
+                                              forwarded=True, forward_context=turn.get('forward_context'))
+            return GEMINI.submit(tid, cwd, turn['text'], turn.get('model'), 'queue', bundle=bundle, store=store,
+                                 delivery={'id': ident, 'fingerprint': intent})
+        except Exception as error:
+            try: prior = GEMINI.forward_delivery_receipt(ident, intent)
+            except (OSError, RuntimeError):
+                raise forward_delivery.DeliveryError(503, 'Gemini交付结果尚未确认，请核对回执', uncertain=True) from None
+            if prior: return prior
+            if isinstance(error, forward_delivery.DeliveryError): raise
+            if isinstance(error, AttachmentError): raise forward_delivery.DeliveryError(error.status, str(error)) from None
+            if isinstance(error, ValueError): raise forward_delivery.DeliveryError(400, str(error)) from None
+            if isinstance(error, RuntimeError): raise forward_delivery.DeliveryError(409, str(error)) from None
+            raise forward_delivery.DeliveryError(503, 'Gemini交付尚未受理，请稍后重试') from None
+
+
 def accept_forward_delivery(ident, intent, packet):
     target, payload = packet['target'], packet['turn']
     tid = None
     if target['kind'] == 'thread':
         tid = target['thread_id']
-        if GEMINI.has_thread(tid): raise forward_delivery.DeliveryError(501, '此Gemini桌面桥接尚未接通完整附件交付，未降级为文字')
+        if GEMINI.has_thread(tid): return accept_gemini_delivery(ident, intent, packet, tid, '')
         thread = visible_thread(tid)
         if not thread or not Path(thread.get('cwd') or '').is_dir(): raise forward_delivery.DeliveryError(404, '目标会话或项目不可用')
         cwd = thread['cwd']
     elif target['kind'] == 'project':
         roots = project_roots()
-        if GEMINI.find_project(target['project_id'], roots): raise forward_delivery.DeliveryError(501, '此Gemini桌面桥接尚未接通完整附件交付')
+        gemini_project = GEMINI.find_project(target['project_id'], roots)
+        if gemini_project: return accept_gemini_delivery(ident, intent, packet, None, gemini_project['root'])
         project = next((item for item in roots if item['id'] == target['project_id']), None)
         if not project or not Path(project['root']).is_dir(): raise forward_delivery.DeliveryError(404, '目标项目不可用')
         cwd = project['root']
     else:
+        if target['provider'] == 'gemini':
+            CHAT_ROOT.mkdir(parents=True, exist_ok=True)
+            return accept_gemini_delivery(ident, intent, packet, None, str(CHAT_ROOT.resolve()))
         if target['provider'] != 'codex': raise forward_delivery.DeliveryError(501, '此桥接不支持所选工具的完整附件交付')
         CHAT_ROOT.mkdir(parents=True, exist_ok=True); cwd = str(CHAT_ROOT.resolve())
+    if GEMINI.has_job(ident): raise forward_delivery.DeliveryError(409, '任务身份已有Gemini记录，未改投其他工具', uncertain=True)
     with JOBS_LOCK:
         if ident in JOBS:
             prior = forward_delivery_receipt(ident, intent)
@@ -1128,12 +1166,12 @@ def export_forward(thread_id, payload):
     else: scoped_projects = []
     scope_root = forward_export.shared_root(payload, {**thread, 'provider': 'gemini' if gemini else 'codex'}, scoped_projects)
     cursor, cursors, selected, found = None, set(), [], set()
-    snapshots = {} if gemini else reply_identity_store().snapshots(thread_id, wanted)
+    snapshots = GEMINI.reply_snapshots(thread_id, wanted) if gemini else reply_identity_store().snapshots(thread_id, wanted)
     with JOBS_LOCK:
-        pending = [dict(job) for job in JOBS.values() if job.get('thread_id') == thread_id and job.get('status') in ('waiting', 'running')]
+        pending = [] if gemini else [dict(job) for job in JOBS.values() if job.get('thread_id') == thread_id and job.get('status') in ('waiting', 'running')]
     pending_ids = {alias for job in pending if job['status'] == 'waiting' for alias in (job['id'] + ':user', 'local:' + job['id'])}
     while True:
-        try: page = GEMINI.history(thread_id, cursor, 20) if gemini else history(thread_id, cursor, 20, export_text=True)
+        try: page = GEMINI.history(thread_id, cursor, 20, export_text=True) if gemini else history(thread_id, cursor, 20, export_text=True)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             if set(wanted) <= found | set(snapshots) | pending_ids: break
             raise forward_export.ExportError(503, '源历史暂不可用，未使用其他消息代替') from None
@@ -1145,6 +1183,11 @@ def export_forward(thread_id, payload):
             row['_aliases'] = ['local:' + match[1]] if match else []
             if mid in queued: row['attachments'] = queued[mid].get('attachments', [])
             if mid in wanted or any(alias in wanted for alias in row['_aliases']):
+                full = snapshots.get(mid) if gemini else None
+                if full is not None:
+                    if row.get('role') != 'assistant' or row.get('phase') != 'final_answer' or not full.get('text', '').startswith(row.get('text', '')):
+                        raise forward_export.ExportError(409, '源Gemini消息身份或正文已变化')
+                    row = {**row, **full}
                 current.append(row); found.add(mid); found.update(row['_aliases'])
         selected = current + selected
         if set(wanted) <= found | pending_ids: break
