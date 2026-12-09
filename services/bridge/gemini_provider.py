@@ -1,6 +1,7 @@
 """Gemini (Antigravity CLI) provider for the Windows Work Anywhere bridge."""
 
 import json
+import copy
 import queue_edit
 import current_turn
 import os
@@ -456,7 +457,9 @@ class GeminiProvider:
                 "next": 0,
             }
             if job.get("status") == "failed":
-                data["input_text"] = job.get("input_text", "")
+                data["input_text"] = self.user_text(job)
+                data["attachments"] = job.get("attachments", [])
+                data["attachment_schema"] = 1
             if job.get('interrupt_request'):
                 data['interrupt_request'] = dict(job['interrupt_request'])
             return data
@@ -556,7 +559,7 @@ class GeminiProvider:
                 if job.get("thread_id") == thread_id and job.get("status") == "waiting":
                     queued.append({'id': job['id'], 'preview': self.user_text(job), 'version': job.get('edit_version', 0),
                                    'attachments': job.get('attachments', [])})
-                    messages.append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job)})
+                    messages.append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job), "attachments": job.get("attachments", [])})
                     messages.append({"id": job["id"] + ":waiting", "role": "system", "text": "任务已收到，等待执行"})
         messages = self._normalize_messages(messages, running=is_running)
         end = len(messages) if not cursor else min(len(messages), int(cursor))
@@ -573,12 +576,13 @@ class GeminiProvider:
         return {"messages": messages[start:end], "next_cursor": str(start) if start else None,
                 "queued_instructions": queued}
 
-    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str) -> dict:
+    def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None, store=None) -> dict:
         chosen_model = model or "default"
         valid_models = {m["id"] for m in self.models()}
         if chosen_model not in valid_models:
             raise ValueError("所选 Gemini 模型不可用，请刷新模型列表后重试")
         with self.lock:
+            previous_state = copy.deepcopy(self.state)
             if thread_id is not None:
                 if thread_id not in self.state["threads"]:
                     raise KeyError("会话不存在")
@@ -599,7 +603,7 @@ class GeminiProvider:
                     "native_id": thread_id,
                     "provider": "gemini",
                     "cwd": str(Path(cwd).resolve()),
-                    "title": prompt.strip().splitlines()[0][:80],
+                    "title": (prompt.strip().splitlines() or ["附件消息"])[0][:80],
                     "updated_at": time.time(),
                     "model": chosen_model,
                     "resumable": False,
@@ -615,12 +619,24 @@ class GeminiProvider:
                 "id": job_id,
                 "thread_id": thread_id,
                 "status": initial_status,
-                "input_text": prompt,
+                "input_text": bundle["input_text"] if bundle else prompt,
+                "draft_text": prompt,
+                "attachments": bundle["attachments"] if bundle else [],
+                "attachment_schema": 1,
                 "model": chosen_model,
                 "created_at": time.time(),
             }
-            self._save()
-            return {"job_id": job_id, "thread_id": thread_id, "status": initial_status}
+            try:
+                if bundle and bundle['attachments']:
+                    if store is None: raise ValueError('附件存储未就绪')
+                    store.bind(bundle['attachments'], thread_id, job_id, job_id + ':user', text=prompt)
+                    store.register_delivery(thread_id, job_id, bundle['input_text'])
+                self._save()
+            except Exception:
+                self.state = previous_state
+                raise
+            return {"job_id": job_id, "thread_id": thread_id, "status": initial_status,
+                    "attachments": bundle['attachments'] if bundle else [], 'attachment_schema': 1}
 
     def edit_waiting_job(self, job_id, payload=None):
         with self.lock:
@@ -828,7 +844,7 @@ class GeminiProvider:
             item = self.state["threads"][thread_id]
             item["updated_at"] = time.time()
             item["model"] = job["model"]
-            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job)})
+            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job), "attachments": job.get("attachments", [])})
             resume = bool(item.get("resumable"))
             native_id = item.get("native_id", thread_id)
             cwd = Path(item.get("cwd", str(HOME)))

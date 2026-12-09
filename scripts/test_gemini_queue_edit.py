@@ -19,6 +19,8 @@ class GeminiQueueEditTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.root = self.fixture.root
+        home_patch = patch.object(fixture.bridge, 'HOME', self.root)
+        home_patch.start(); self.addCleanup(home_patch.stop)
         for name, value in [('STATE_FILE', self.root / 'gemini.json'), ('HOME', self.root)]:
             active = patch.object(gemini, name, value)
             active.start(); self.addCleanup(active.stop)
@@ -47,6 +49,62 @@ class GeminiQueueEditTests(unittest.TestCase):
 
     def payload(self, text='new Gemini draft', version=0):
         return {'thread_id': fixture.THREAD, 'text': text, 'version': version}
+
+    def test_structured_attachment_admission_history_and_bytes(self):
+        import test_attachment_store as assets
+        payload = {'confirmed': True, 'text': '  原文 Gemini  ', 'mode': 'queue', 'images': [assets.image()]}
+        request = urllib.request.Request('http://127.0.0.1:%d/threads/%s/turns' % (self.fixture.server.server_port, fixture.THREAD),
+            data=json.dumps(payload).encode(), headers={'Content-Type': 'application/json', 'X-Voiceide-Bridge-Token': 'test-token'})
+        with patch.object(self.provider, 'models', return_value=[{'id': 'default'}]):
+            with urllib.request.urlopen(request, timeout=5) as response: acknowledgment = json.load(response)
+        loaded = gemini.GeminiProvider()
+        job = loaded.state['jobs'][acknowledgment['job_id']]
+        self.assertEqual(loaded.user_text(job), payload['text'])
+        self.assertEqual(len(job['attachments']), 1)
+        self.assertEqual(job['attachments'][0]['delivery'], 'file_tool')
+        page = loaded.history(fixture.THREAD, None, 20)
+        row = next(row for row in page['messages'] if row['id'] == job['id'] + ':user')
+        self.assertEqual(row['text'], payload['text']); self.assertEqual(row['attachments'], job['attachments'])
+        resource = urllib.request.Request('http://127.0.0.1:%d/threads/%s/attachments/%s' % (
+            self.fixture.server.server_port, fixture.THREAD, job['attachments'][0]['id']),
+            headers={'X-Voiceide-Bridge-Token': 'test-token'})
+        with urllib.request.urlopen(resource, timeout=5) as response: self.assertEqual(response.read(), assets.PNG)
+        job['status'] = 'failed'
+        self.assertEqual(loaded.get_job(job['id'])['input_text'], payload['text'])
+        self.assertEqual(loaded.get_job(job['id'])['attachments'], job['attachments'])
+
+        job['status'] = 'waiting'
+        loaded.edit_waiting_job(job['id'], {'thread_id': fixture.THREAD, 'text': '编辑后原文', 'version': 0})
+        job = loaded.state['jobs'][job['id']]; job['status'] = 'running'
+        captured = []
+        class Process:
+            stdout = io.StringIO(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done'}}) + '\n')
+            stderr = io.StringIO('')
+            def wait(self, timeout=None): return 0
+            def poll(self): return 0
+        def start(command, **kwargs):
+            captured.append(command); return Process()
+        with patch.object(gemini, 'agy_binary', return_value=Path('synthetic-agy')), patch.object(gemini.subprocess, 'CREATE_NO_WINDOW', 0, create=True), patch.object(gemini.subprocess, 'Popen', side_effect=start):
+            loaded._execute(job)
+        self.assertEqual(job['status'], 'completed', job.get('error'))
+        self.assertTrue(captured[0][2].startswith('编辑后原文'))
+        self.assertIn('[Work Anywhere 图片附件]', captured[0][2])
+        row = loaded.state['threads'][fixture.THREAD]['messages'][0]
+        self.assertEqual(row['text'], '编辑后原文'); self.assertEqual(row['attachments'], job['attachments'])
+
+    def test_attachment_only_title_and_failed_persistence_rollback(self):
+        import test_attachment_store as assets
+        store = fixture.bridge.asset_store()
+        bundle = store.prepare_tool_input('', [assets.image()])
+        with patch.object(self.provider, 'models', return_value=[{'id': 'default'}]):
+            accepted = self.provider.submit(None, str(self.root), '', None, 'queue', bundle=bundle, store=store)
+            self.assertEqual(self.provider.state['threads'][accepted['thread_id']]['title'], '附件消息')
+            before = json.dumps(self.provider.state, sort_keys=True)
+            with patch.object(self.provider, '_save', side_effect=OSError('synthetic disk failure')):
+                with self.assertRaises(OSError):
+                    self.provider.submit(None, str(self.root), '', None, 'queue', bundle=bundle, store=store)
+            self.assertEqual(json.dumps(self.provider.state, sort_keys=True), before)
+            self.assertEqual(json.dumps(gemini.GeminiProvider().state, sort_keys=True), before)
 
     def test_edit_reload_claim_and_synthetic_cli_receive_new_text(self):
         self.assertEqual(self.request()[1]['text'], 'old Gemini draft')
@@ -130,9 +188,19 @@ def browser_fixture():
             active = patch.object(target, name, value); active.start(); case.addCleanup(active.stop)
         print(json.dumps({'port': api.api.server_address[1], 'thread': fixture.THREAD,
                           'session': api.api_module.Handler.session_store.create('alice', False),
+                          'png': __import__('base64').b64encode(__import__('test_attachment_http').checkerboard_png()).decode(),
                           'boundary': 'real API/relay/Gemini queue storage; synthetic catalog, no worker/model'}), flush=True)
         for line in sys.stdin:
-            if json.loads(line).get('op') == 'stop': break
+            command = json.loads(line)
+            if command.get('op') == 'stop': break
+            if command.get('op') == 'complete':
+                with provider.lock:
+                    job = provider.state['jobs'][command['job']]
+                    assert job['status'] in ('waiting', 'queued')
+                    provider.state['threads'][job['thread_id']]['messages'].append({
+                        'id': job['id'] + ':user', 'role': 'user', 'text': provider.user_text(job),
+                        'attachments': job.get('attachments', [])})
+                    job['status'] = 'completed'; provider._save()
     finally:
         case.doCleanups(); api.doCleanups()
 

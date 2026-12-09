@@ -22,7 +22,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from image_attachments import MAX_REQUEST_BYTES
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
 import current_turn
@@ -1296,7 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(502, {"error": str(exc)})
             if url.path == "/models":
                 return self.send_json(200, model_catalog())
-            if serve_asset(self,url.path,asset_store(),lambda tid:bool(visible_thread(tid))):
+            if serve_asset(self,url.path,asset_store(),lambda tid:GEMINI.has_thread(tid) or bool(visible_thread(tid))):
                 return
             def image_context(tid):
                 if GEMINI.has_thread(tid):
@@ -1602,8 +1602,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Confirmation required")
             if (not prompt.strip() and not payload.get("images") and not payload.get("files")) or len(prompt.encode("utf-8")) > 32000:
                 raise ValueError("Invalid text")
-            def prepared_prompt():
-                return attachment_prompt(prompt, payload.get("images"), HOME / ".config" / "voice-ide" / "images", payload.get("files"))
+            def submit_gemini(thread_id, cwd, selected_mode):
+                store = asset_store()
+                bundle = store.prepare_tool_input(prompt, payload.get('images'), payload.get('files'))
+                return GEMINI.submit(thread_id, cwd, prompt, model, selected_mode, bundle=bundle, store=store)
             if quick_chat:
                 CHAT_ROOT.mkdir(parents=True, exist_ok=True)
                 chat_root = str(CHAT_ROOT.resolve())
@@ -1612,7 +1614,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not gemini_ready():
                         return self.send_json(503, {"error": "Gemini 未就绪，请检查本机 agy 登录状态"})
                     try:
-                        return self.send_json(202, GEMINI.submit(None, chat_root, prepared_prompt(), model, "immediate"))
+                        return self.send_json(202, submit_gemini(None, chat_root, "immediate"))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1623,7 +1625,7 @@ class Handler(BaseHTTPRequestHandler):
                 gproj = GEMINI.find_project(new_match.group(1), project_roots())
                 if gproj:
                     try:
-                        return self.send_json(202, GEMINI.submit(None, gproj["root"], prepared_prompt(), model, mode))
+                        return self.send_json(202, submit_gemini(None, gproj["root"], mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except RuntimeError as exc:
@@ -1636,7 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 if GEMINI.has_thread(continue_match.group(1)):
                     try:
-                        return self.send_json(202, GEMINI.submit(continue_match.group(1), "", prepared_prompt(), model, mode))
+                        return self.send_json(202, submit_gemini(continue_match.group(1), "", mode))
                     except ValueError as exc:
                         return self.send_json(400, {"error": str(exc)})
                     except KeyError:

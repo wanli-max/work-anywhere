@@ -18,7 +18,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();
    const turns=base+'/api/codex/threads/'+fixture.thread+'/turns?machine=host';
    const aid=crypto.randomBytes(16).toString('hex'),original='  原始排队文字 '+width+'\n第二行  ';
-   const submitted=await context.request.post(turns,{data:{confirmed:true,mode:'queue',text:original,...(!gemini?{images:[{id:aid,name:'保留图片.png',data:'data:image/png;base64,'+fixture.png}]}:{})}});
+   const submitted=await context.request.post(turns,{data:{confirmed:true,mode:'queue',text:original,images:[{id:aid,name:'保留图片.png',data:'data:image/png;base64,'+fixture.png}]}});
    assert.equal(submitted.status(),202);const accepted=await submitted.json(),jid=accepted.job_id;
    const editURL=base+'/api/codex/jobs/'+jid+'/edit?machine=host';
    const read=async()=>{const response=await context.request.get(editURL);assert.equal(response.status(),200);return response.json()};
@@ -26,7 +26,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.locator('#reply').fill('未发送的输入草稿');
    await entry.focus();await page.keyboard.press('Enter');await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
    assert.equal(await page.locator('#queueEditText').inputValue(),original);
-   if(!gemini)assert((await page.locator('#queueEditTarget').innerText()).includes('1 个附件'));
+   assert((await page.locator('#queueEditTarget').innerText()).includes('1 个附件'));
    await page.locator('#queueEditText').fill('不应保存');await page.click('#queueEditCancel');
    assert.equal((await read()).text,original);assert.equal(await page.locator('#reply').inputValue(),'未发送的输入草稿');
    await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);await page.keyboard.press('Escape');
@@ -40,7 +40,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.keyboard.press('Escape');assert(await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));
    release();await page.waitForFunction(()=>!document.querySelector('#queueEditDialog').open);await page.unroute(delayed);
    assert.equal(posts,1);assert.equal((await read()).text,changed);assert.equal((await read()).version,1);
-   if(!gemini)assert.equal((await read()).attachments[0].id,aid);await page.waitForFunction(({jid,text})=>document.querySelector('[data-job-id="'+jid+'"] .queued-instruction-text')?.textContent===text,{jid,text:changed});
+   assert.equal((await read()).attachments[0].id,aid);await page.waitForFunction(({jid,text})=>document.querySelector('[data-job-id="'+jid+'"] .queued-instruction-text')?.textContent===text,{jid,text:changed});
    await page.reload();await entry.waitFor();assert.equal(await entry.textContent(),changed);
    await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
    const external=await context.request.post(editURL,{data:{thread_id:fixture.thread,version:1,text:'另一页面已更新'}});assert.equal(external.status(),200);
@@ -86,6 +86,16 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.evaluate(()=>selectedThread.can_edit_queued=true);
    // Cancel remains a separate action and never opens the editor.
    await row.locator('[data-action="cancel"]').click();await row.waitFor({state:'hidden'});assert(!await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));
+   if(gemini){
+    const finished=await context.request.post(turns,{data:{confirmed:true,mode:'queue',text:'已完成图片原文',images:[{id:aid,name:'保留图片.png',data:'data:image/png;base64,'+fixture.png}]}});
+    assert.equal(finished.status(),202);const job=await finished.json();
+    child.stdin.write(JSON.stringify({op:'complete',job:job.job_id})+'\n');
+    await page.reload();await page.waitForFunction(aid=>Array.from(document.images).some(img=>img.src.includes('/attachments/'+aid)&&img.naturalWidth===320),aid);
+    const message=page.locator('[data-message-id="'+job.job_id+':user"]');
+    assert.equal(await message.locator('.message-body').innerText(),'已完成图片原文');
+    assert((await message.innerText()).includes('文件工具'));
+    if(process.env.TEST_SCREENSHOTS)await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/gemini-structured-history-'+width+'.png',fullPage:true});
+   }
    assert.deepEqual(errors,[]);await context.close();
   }
   console.log('PASS queue edit real HTTP '+(gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save and lost-response recovery');
