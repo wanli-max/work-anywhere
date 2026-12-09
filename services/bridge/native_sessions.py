@@ -1636,8 +1636,9 @@ def tail_native(item, state):
         if not dbpath.is_file():
             return [], False
         stamp = _sqlite_stamp(dbpath)
-        if state.get('initialized') and state.get('stamp') == stamp:
-            return [], False
+        # SQLite can commit within the same filesystem timestamp quantum without
+        # changing file size. Query the indexed ordinal instead of treating a
+        # matching stat as proof that this thread has no new native items.
         try:
             with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
                 if 'question_calls' not in state:

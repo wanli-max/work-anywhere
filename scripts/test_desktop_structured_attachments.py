@@ -52,9 +52,12 @@ class DesktopAssetTests(unittest.TestCase):
             return SimpleNamespace(stdout=b'{"delivered":true}',returncode=0)
         with patch.object(bridge.subprocess,'run',side_effect=ipc):
             self.assertIsNotNone(bridge.claim_waiting_job(jid));bridge.send_claimed_job(jid)
-        self.assertEqual(written[0]['text'],prompt)
+        actual=written[0]['text']
+        if job.get('_forward_delivery'):
+            self.assertTrue(actual.startswith(prompt+'\n\n<work_anywhere_delivery>'))
+        else:self.assertEqual(actual,prompt)
         self.assertEqual(bridge.JOBS[jid]['status'],'delivered')
-        return prompt
+        return actual
 
     def test_queue_keeps_original_text_and_public_metadata_with_exact_bytes(self):
         accepted=self.submit();jid=accepted['job_id']

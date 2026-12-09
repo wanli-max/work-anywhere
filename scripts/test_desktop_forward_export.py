@@ -35,7 +35,8 @@ class DesktopForwardExportTests(unittest.TestCase):
 
     def test_selected_older_pages_are_read_in_native_order_and_repeated_cursor_fails(self):
         calls = []
-        def history(tid, cursor, limit):
+        def history(tid, cursor, limit, *, export_text=False):
+            self.assertTrue(export_text)
             calls.append(cursor)
             return ({'messages': [{'id': 'new', 'role': 'assistant', 'text': 'later'}], 'next_cursor': 'older'}
                 if cursor is None else {'messages': [{'id': 'old', 'role': 'user', 'text': 'earlier'}]})

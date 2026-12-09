@@ -28,6 +28,7 @@ from attachment_http import serve_asset
 import current_turn
 import goal_control
 import forward_export
+from reply_identity import ReplyIdentityStore
 import forward_delivery
 import question_replies
 from file_preview import PreviewError, preview_file, normalize_message_links
@@ -65,6 +66,40 @@ PROJECTS_REFRESHING = False
 def asset_store():
     return AttachmentStore(HOME / '.config' / 'voice-ide' / 'attachments')
 
+
+
+def reply_identity_store():
+    return ReplyIdentityStore(QUEUE_DIR.parent / 'reply-identities')
+
+
+def resolve_reply_identity(job_id):
+    store = reply_identity_store(); record = store.get(job_id)
+    if not record or not record['actual_thread']: return record
+    if record['reply'] is not None: return record
+    cursor, seen = None, set()
+    for _ in range(100):
+        try: page = history(record['actual_thread'], cursor, 20)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error): return record
+        record = store.get(job_id)
+        if record is None or record['reply'] is not None: return record
+        if record['native_id'] and any(row.get('id') == record['native_id'] for row in page.get('messages', [])): return record
+        cursor = page.get('next_cursor')
+        if not cursor or cursor in seen: return record
+        seen.add(cursor)
+    return record
+
+
+def reply_identity_fields(record):
+    result = {'reply_identity_pending': record['reply'] is None}
+    if record.get('native_id'): result['reply_user_message_id'] = record['native_id']
+    if record['reply']:
+        if record['reply'].get('error'):
+            result['reply_export_error'] = {'status': record['reply']['error']}
+            if record['reply'].get('state') in ('interrupted', 'failed'):
+                result['status'] = 'cancelled' if record['reply']['state'] == 'interrupted' else 'failed'
+                result['error'] = '原生轮次已中断' if result['status'] == 'cancelled' else '原生轮次执行失败'
+        else: result['reply_message_id'] = record['reply']['id']
+    return result
 
 def user_text(job):
     return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
@@ -668,7 +703,7 @@ def visible_thread(thread_id: str) -> dict | None:
     return None
 
 
-def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
+def history(thread_id: str, cursor: str | None, limit: int = 20, *, export_text=False) -> dict:
     params = {"threadId": thread_id, "limit": limit, "itemsView": "full"}
     if cursor:
         params["cursor"] = cursor
@@ -683,6 +718,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
     questions = question_replies.from_codex(CODEX_HOME, thread_id, reply_texts) if reply_texts else question_replies.QuestionReplies()
     unconfirmed_end_ids = []
     for turn in reversed(result.get("data", [])):
+        message_start = len(messages)
         for item in turn.get("items", []):
             questions.observe(item)
             message_id = f"{turn['id']}:{item['id']}" if item.get("id") else None
@@ -690,7 +726,9 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 content = "\n".join(part.get("text", "") for part in item.get("content", [])
                                     if part.get("type") == "text")
                 if content:
-                    messages.append({"id": message_id, "role": "user", "text": questions.render(content), '_bridge_creation': True})
+                    shown = questions.render(content)
+                    messages.append({"id": message_id, "role": "user", "text": shown, '_bridge_creation': True,
+                                     '_bridge_question_reply': question_replies.is_reply(content) and shown != content})
             elif (item.get("type") == "functionCallOutput"
                   and item.get("namespace") == "codex_app"
                   and item.get("name") == "send_message_to_thread"):
@@ -701,12 +739,15 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 if isinstance(output, str) and output.startswith(prefix) and output.endswith(suffix):
                     content = output[len(prefix):-len(suffix)]
                     if content:
-                        messages.append({"id": message_id, "role": "user", "text": questions.render(content), '_bridge_delivery': True})
+                        shown = questions.render(content)
+                        messages.append({"id": message_id, "role": "user", "text": shown, '_bridge_delivery': True,
+                                         '_bridge_question_reply': question_replies.is_reply(content) and shown != content})
             elif item.get("type") == "agentMessage":
                 text = item.get("text", "")
                 if text or item.get('questions'):
                     messages.append({"id": message_id, "role": "assistant", "phase": item.get("phase"),
-                                     "text": text[:30000], 'questions': item.get('questions') or []})
+                                     "text": text if export_text else text[:30000], 'questions': item.get('questions') or [],
+                                     **({'_bridge_reply_text': text} if len(text) <= 32000 else {'_bridge_reply_oversize': True})})
         ending = {"completed": "本轮已完成", "failed": "本轮执行失败", "interrupted": "本轮已中断"}.get(turn.get("status"))
         # A read-only app-server can report a live desktop turn as interrupted.
         # Its status alone is not proof of an ending; require a recorded end time.
@@ -715,7 +756,12 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                              "phase": "turn_" + turn["status"], "completed_at": turn.get("completedAt")})
         else:
             unconfirmed_end_ids.append(f"{turn['id']}:end")
-    messages = question_replies.annotate(asset_store().enrich_delivery(thread_id, messages))
+        for row in messages[message_start:]:
+            row['_bridge_turn_id'] = turn['id']
+            row['_bridge_turn_completed'] = turn.get('status') == 'completed' and turn.get('completedAt') is not None
+            row['_bridge_turn_ended'] = turn.get('completedAt') is not None
+            row['_bridge_turn_status'] = turn.get('status')
+    messages = question_replies.annotate(reply_identity_store().enrich(thread_id, messages, asset_store()))
     return {"messages": messages, "next_cursor": result.get("nextCursor"),
             "unconfirmed_end_ids": unconfirmed_end_ids}
 
@@ -891,6 +937,9 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         job = JOBS[job_id]
         job["status"] = "running"
     try:
+        managed_reply = bool(job.get('_forward_delivery'))
+        if managed_reply:
+            prompt = reply_identity_store().prepare(job_id, thread_id, user_text(job), prompt)
         if thread_id and job.get('attachments'):
             try:
                 if job.get('edit_version'):
@@ -919,6 +968,8 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         if not response.get('delivered'):
             raise RuntimeError(response.get('error') or 'Codex 桌面未确认接收')
         actual_thread = response.get('thread_id') or thread_id
+        if managed_reply:
+            reply_identity_store().confirm(job_id, actual_thread)
         if job.get('attachments') and actual_thread != thread_id:
             try:
                 asset_store().register_delivery(actual_thread,job_id,prompt,mode='file_tool_create')
@@ -1066,11 +1117,15 @@ def export_forward(thread_id, payload):
     thread = GEMINI.get_thread(thread_id) if gemini else visible_thread(thread_id)
     if not thread: raise KeyError(thread_id)
     cursor, cursors, selected, found = None, set(), [], set()
+    snapshots = {} if gemini else reply_identity_store().snapshots(thread_id, wanted)
     with JOBS_LOCK:
         pending = [dict(job) for job in JOBS.values() if job.get('thread_id') == thread_id and job.get('status') in ('waiting', 'running')]
     pending_ids = {alias for job in pending if job['status'] == 'waiting' for alias in (job['id'] + ':user', 'local:' + job['id'])}
     while True:
-        page = GEMINI.history(thread_id, cursor, 20) if gemini else history(thread_id, cursor, 20)
+        try: page = GEMINI.history(thread_id, cursor, 20) if gemini else history(thread_id, cursor, 20, export_text=True)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            if set(wanted) <= found | set(snapshots) | pending_ids: break
+            raise forward_export.ExportError(503, '源历史暂不可用，未使用其他消息代替') from None
         current = []
         queued = {entry['id'] + ':user': entry for entry in page.get('queued_instructions', [])}
         for original in page.get('messages', []):
@@ -1086,6 +1141,10 @@ def export_forward(thread_id, payload):
         if not cursor: break
         if cursor in cursors: raise forward_export.ExportError(503, '源历史分页未完成，请刷新后重试')
         cursors.add(cursor)
+    if not gemini: snapshots.update(reply_identity_store().snapshots(thread_id, wanted))
+    for mid, snapshot in snapshots.items():
+        if mid not in found:
+            selected.append(dict(snapshot)); found.add(mid)
     for job in sorted(pending, key=lambda entry: entry.get('started_at', 0)):
         mid = job['id'] + ':user'
         if job['status'] == 'waiting' and mid not in found and (mid in wanted or 'local:' + job['id'] in wanted):
@@ -1291,17 +1350,27 @@ class Handler(BaseHTTPRequestHandler):
                 if gjob is not None:
                     return self.send_json(200, gjob)
                 with JOBS_LOCK:
-                    job = JOBS.get(match.group(1))
-                    if not job:
-                        return self.send_json(404, {"error": "Job not found"})
-                    offset = min(int(after), len(job["events"]))
-                    data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
-                    if job["status"] in ("waiting", "failed"):
-                        data["input_text"] = user_text(job)
-                    if job.get('attachment_schema'):
-                        data.update(attachments=job.get('attachments', []),attachment_schema=1)
-                    data["events"] = job["events"][offset:offset + 100]
-                    data["next"] = offset + len(data["events"])
+                    current = JOBS.get(match.group(1))
+                    job = dict(current) if current else None
+                record = None
+                if job is None or job.get('_forward_delivery') and job.get('status') in ('delivered', 'failed'):
+                    record = resolve_reply_identity(match.group(1))
+                if record and record.get('native_id'):
+                    job = {**(job or {}), 'id': match.group(1), 'thread_id': record['actual_thread'],
+                           'status': 'delivered', 'error': '', 'draft_text': record['public_text'],
+                           'events': (job or {}).get('events', []), 'attachment_schema': 1,
+                           'attachments': job.get('attachments', []) if job else asset_store().for_message(record['actual_thread'], match.group(1)+':user')}
+                if not job:
+                    return self.send_json(404, {"error": "Job not found"})
+                offset = min(int(after), len(job["events"]))
+                data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
+                if job["status"] in ("waiting", "failed"):
+                    data["input_text"] = user_text(job)
+                if job.get('attachment_schema'):
+                    data.update(attachments=job.get('attachments', []),attachment_schema=1)
+                if record: data.update(reply_identity_fields(record))
+                data["events"] = job["events"][offset:offset + 100]
+                data["next"] = offset + len(data["events"])
                 return self.send_json(200, data)
         except Exception as exc:
             return self.send_json(503, {"error": str(exc)[:300]})

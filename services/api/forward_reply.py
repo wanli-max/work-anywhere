@@ -24,6 +24,11 @@ def _final(rows):
 def select_message(messages, watch, job=None):
     rows = [row for row in (messages or []) if isinstance(row, dict)]
     job = job or {}
+    if job.get('reply_identity_pending') is True:
+        raise ForwardError(409, '尚未确认此任务的原生最终回复，未根据其他消息猜测')
+    export_error = job.get('reply_export_error')
+    if isinstance(export_error, dict) and export_error.get('status') in (409, 410, 413):
+        raise ForwardError(export_error['status'], '最终回复正文过长或完整性未确认，未转发截断内容')
     explicit = job.get('assistant_message_id') or job.get('reply_message_id')
     if explicit:
         matches = [row for row in rows if row.get('id') == explicit and _candidate(row)]

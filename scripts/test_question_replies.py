@@ -75,7 +75,8 @@ class QuestionReplyTests(unittest.TestCase):
             self.assertEqual(native.codex_rollout(path, TID)[0]['text'], reply(), 'a later call does not authorize rewriting an earlier user record')
 
     def test_normalized_sqlite_history_tail_and_page_evidence_are_read_only(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(native, 'HOME', Path(directory)):
+        with tempfile.TemporaryDirectory() as directory, patch.object(native, 'HOME', Path(directory)), \
+                patch.object(native, '_sqlite_stamp', return_value=('unchanged synthetic filesystem stamp',)):
             home = Path(directory) / '.codex'; home.mkdir(); dbpath = home / 'thread_history_1.sqlite'
             with closing(sqlite3.connect(dbpath)) as db, db:
                 db.execute('CREATE TABLE thread_items (thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,item_json TEXT)')

@@ -1963,9 +1963,19 @@ def execute(job):
             if last and (not final or last['text'].strip() == final.strip()
                          or (provider == 'gemini' and final.strip().endswith(last['text'].strip()))):
                 last['phase'] = 'final_answer'
+                if len(last.get('text', '')) >= 30000 and len(final) > len(last.get('text', '')):
+                    job['reply_export_error'] = {'status': 409, 'error': '无法确认原生最终回复是否完整，未转发截断内容'}
+                else:
+                    job['reply_message_id'] = last['id']
+                    job['reply_snapshot'] = {key: last[key] for key in ('id', 'role', 'phase', 'text', 'attachments') if key in last}
             elif final:
                 item['last_message_at'] = time.time()
                 item['messages'].append({'id': job['id'] + ':final', 'role': 'assistant', 'phase': 'final_answer', 'text': final[:30000]})
+                if len(final) > forward_export.MAX_TEXT:
+                    job['reply_export_error'] = {'status': 413, 'error': '最终回复超过转发正文预算，未转发截断内容'}
+                else:
+                    job['reply_message_id'] = job['id'] + ':final'
+                    job['reply_snapshot'] = {'id': job['reply_message_id'], 'role': 'assistant', 'phase': 'final_answer', 'text': final}
             if native_command:
                 # Native commands can return text without persisting an assistant in the transcript.
                 # Keep the result in bridge notes so a history refresh cannot hide it.
@@ -2372,9 +2382,11 @@ def export_forward(thread_id, payload):
         source = STATE['threads'].get(thread_id)
         if source is None: raise KeyError(thread_id)
         item = {**source, 'messages': [dict(message) for message in source.get('messages', [])]}
-        jobs = [dict(job) for job in STATE['jobs'].values() if job['thread_id'] == thread_id and job['status'] in ('waiting', 'running')]
+        all_jobs = [dict(job) for job in STATE['jobs'].values() if job['thread_id'] == thread_id]
+        jobs = [job for job in all_jobs if job['status'] in ('waiting', 'running')]
     messages = item['messages']
-    if item.get('native_path') and Path(item['native_path']).is_file():
+    native_history = bool(item.get('native_path') and Path(item['native_path']).is_file())
+    if native_history:
         messages = native_sessions.history(item)
     elif item.get('provider') == 'gemini':
         messages = native_sessions.visible_messages(messages)
@@ -2385,6 +2397,25 @@ def export_forward(thread_id, payload):
         row['_aliases'] = ['local:' + match[1]] if match else []
         if mid in wanted or any(alias in wanted for alias in row['_aliases']): selected.append(row)
         seen.add(mid)
+    # A native transcript may omit the bridge final result. Only a completed
+    # task's exact recorded snapshot can supply that requested identity.
+    for job in all_jobs:
+        mid = job.get('reply_message_id')
+        if job['status'] != 'completed' or mid not in wanted: continue
+        snapshot = job.get('reply_snapshot')
+        if not isinstance(snapshot, dict):
+            snapshot = next((row for row in item['messages'] if row.get('id') == mid), None)
+        if (isinstance(snapshot, dict) and snapshot.get('id') == mid and snapshot.get('role') == 'assistant'
+                and snapshot.get('phase') == 'final_answer'):
+            if mid in seen:
+                for index, row in enumerate(selected):
+                    if row.get('id') != mid: continue
+                    text, full = row.get('text', ''), snapshot.get('text', '')
+                    if not native_history or (isinstance(text, str) and isinstance(full, str)
+                            and len(text) == 30000 and len(full) > len(text) and full.startswith(text)):
+                        selected[index] = {**row, **snapshot}
+            else:
+                selected.append(dict(snapshot)); seen.add(mid)
     for job in sorted(jobs, key=lambda entry: entry.get('created_at', 0)):
         mid = job['id'] + ':user'
         if job['status'] == 'waiting' and mid not in seen and (mid in wanted or 'local:' + job['id'] in wanted):
