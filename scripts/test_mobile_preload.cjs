@@ -72,19 +72,91 @@ async function switchingBack(browser){
  }finally{await context.close()}
 }
 
+// Simulate a reply arriving while the tab was away. Release history first so a
+// visible cached message and the subsequent update are both independent of the list.
+async function reloadWithSlowList(page,server,id,machine=null){
+ const from=server.log.length,path='/api/codex/threads/'+id;
+ const originalReply=server.reply,freshId='new-'+id;
+ server.reply=(thread,m,...args)=>{
+  const data=originalReply(thread,m,...args);
+  if(thread===id&&m===machine)data.messages.push({id:freshId,role:'assistant',text:'Reply received while away'});
+  return data;
+ };
+ const releaseList=server.hold(e=>e.path==='/api/codex/projects');
+ try{
+  const releaseHistory=server.hold(e=>e.path===path);
+  try{
+   await page.reload();
+   await page.waitForSelector(`#shell.chat-open [data-message-id="m-${id}"]`);
+   assert.equal(await page.locator(`[data-message-id="${freshId}"]`).count(),0);
+   await until(()=>server.threadRequests(id,from).length>0,'the session request while the list is still loading');
+   assert.equal(server.threadRequests(id,from)[0].machine,machine);
+   assert(server.log.slice(from).some(e=>e.path==='/api/codex/projects'&&e.machine===machine),'the list was requested too');
+  }finally{releaseHistory()}
+  await page.waitForSelector(`#shell.chat-open [data-message-id="${freshId}"]`);
+  assert.deepEqual(await page.locator('#messages [data-message-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.messageId)),['m-'+id,freshId]);
+ }finally{releaseList();server.reply=originalReply}
+ return from;
+}
+
 async function reopening(browser){
  const {context,page,server,errors}=await start(browser,[thread(1),thread(2)]);
  try{
   await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>projects.length===1);
   await openSession(page,tid(1));await page.waitForSelector(`[data-message-id="m-${tid(1)}"]`);
-  const release=server.hold(e=>e.path==='/api/codex/projects'),from=server.log.length;
-  try{
-   await page.reload();
-   await until(()=>server.threadRequests(tid(1),from).length>0,'the session request while the list is still loading');
-   assert(server.log.slice(from).some(e=>e.path==='/api/codex/projects'),'the list was requested too');
-  }finally{release()}
+  const from=await reloadWithSlowList(page,server,tid(1));
   await page.waitForFunction(()=>!projectBusy&&projects.length===1&&!historyBusy);await sleep(500);
   assert.equal(server.threadRequests(tid(1),from).length,1,'the session is not requested again once the list arrives');
+  assert.deepEqual(errors,[]);
+ }finally{await context.close()}
+}
+
+async function reopeningWithLargeList(browser){
+ const {context,page,server,errors}=await start(browser,[thread(1),thread(2,{title:'x'.repeat(140000)})]);
+ try{
+  await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>projects.length===1);
+  await openSession(page,tid(1));await page.waitForSelector(`[data-message-id="m-${tid(1)}"]`);
+  assert.equal(await page.evaluate(()=>localStorage.getItem(machineKey('workanywhere-swr-projects'))),null);
+  await reloadWithSlowList(page,server,tid(1));
+  await page.waitForFunction(()=>!projectBusy&&projects[0]?.threads.length===2);
+  assert.deepEqual(errors,[]);
+ }finally{await context.close()}
+}
+
+// Many long replies can exceed the last-session storage budget. Keep the newest
+// ones visible offline and take pagination from the server when it responds.
+async function reopeningLongHistory(browser){
+ const id=tid(1),{context,page,server,errors}=await start(browser,[thread(1)]);
+ const messages=Array.from({length:25},(_,i)=>({id:'long-'+i,role:'assistant',text:'Reply '+i+' '+('abcd"\\').repeat(1400)}));
+ server.reply=(_id,_machine,query)=>{
+  const end=query.has('cursor')?Number(query.get('cursor')):messages.length;
+  const start=Math.max(0,end-4*Number(query.get('limit')));
+  return {messages:messages.slice(start,end),next_cursor:start?String(start):null};
+ };
+ const shown=()=>page.locator('#messages [data-message-id]').evaluateAll(nodes=>nodes.map(n=>n.dataset.messageId));
+ try{
+  await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>projects.length===1);
+  await openSession(page,id);await page.waitForSelector('[data-message-id="long-24"]');
+  const release=server.hold(e=>e.path==='/api/codex/threads/'+id);
+  try{
+   await page.reload();await page.waitForSelector('#shell.chat-open [data-message-id="long-24"]');
+   const ids=await shown();
+   assert.deepEqual(ids,messages.slice(-ids.length).map(m=>m.id),'the offline preview is the latest consecutive stretch');
+   assert(await page.locator('#older').isHidden(),'a shortened preview cannot use the cursor of a different page');
+   assert(await page.evaluate(()=>localStorage.getItem(machineKey('workanywhere-swr-thread')).length<=65536));
+  }finally{release()}
+  await page.waitForFunction(()=>!historyBusy&&historyCursor==='5'&&document.querySelector('[data-message-id="long-5"]'));
+  assert.deepEqual(await shown(),messages.slice(5).map(m=>m.id),'the server restores the whole first page');
+  assert.equal(await page.locator('[data-message-id="long-24"]').evaluate(n=>n._rawText),messages[24].text);
+  await page.click('#older');await page.waitForSelector('[data-message-id="long-0"]');
+  assert.deepEqual(await shown(),messages.map(m=>m.id),'older messages join without a gap or duplicates');
+
+  // The previous app stored a cropped tail with its original cursor and no
+  // indication that anything was missing.
+  await page.evaluate(({id,tail})=>localStorage.setItem(machineKey('workanywhere-swr-thread'),JSON.stringify({id,messages:tail,nextCursor:null})),
+   {id,tail:messages.slice(-12).map(m=>({...m,text:m.text.slice(0,60)}))});
+  await page.reload();await page.waitForSelector('[data-message-id="long-5"]');
+  assert.deepEqual(await shown(),messages.slice(5).map(m=>m.id),'old snapshots get a complete, pageable history too');
   assert.deepEqual(errors,[]);
  }finally{await context.close()}
 }
@@ -242,17 +314,12 @@ async function twoMachines(browser){
 
   // A reload asks the saved machine for the reopened session, alongside the list.
   await openSession(page,tid(11));await page.waitForSelector(`[data-message-id="m-${tid(11)}"]`);
-  let mark=server.log.length;const releaseLists=server.hold(e=>e.path==='/api/codex/projects');
-  try{
-   await page.reload();
-   await until(()=>server.threadRequests(tid(11),mark).length>0,'the reopened session on 218');
-   assert.equal(server.threadRequests(tid(11),mark)[0].machine,'218');
-  }finally{releaseLists()}
+  await reloadWithSlowList(page,server,tid(11),'218');
   await idle();
 
   // Switching machine before that request returns: its answer never shows on the other machine.
   server.reply=(id,machine)=>({messages:[{id:'m-'+id,role:'assistant',text:'Late reply on '+machine}],next_cursor:null});
-  mark=server.log.length;const releaseSession=server.hold(e=>e.path==='/api/codex/threads/'+tid(11));
+  let mark=server.log.length;const releaseSession=server.hold(e=>e.path==='/api/codex/threads/'+tid(11));
   await page.reload();
   await until(()=>server.threadRequests(tid(11),mark).length>0,'the early request after a reload');
   await page.evaluate(()=>switchMachine('217'));
@@ -348,15 +415,15 @@ async function withoutIndexedDb(browser){
 (async()=>{
  const browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),headless:true});
  try{
-  await switchingBack(browser);
-  await reopening(browser);
-  await localCache(browser);
-  await withoutIndexedDb(browser);
-  await hangingIndexedDb(browser);
-  await backgroundPrefetch(browser);
-  await twoMachines(browser);
-  await staleCacheGap(browser,'codex');
-  await staleCacheGap(browser,'multi');
-  console.log('PASS: switching back syncs before the stream reconnects and again after; a reload requests the open session with the list, once; sessions are kept in IndexedDB (20 at most, under 1 MB, no unconfirmed replies) and deleted on sign-out; running, unread and recent sessions are prefetched 8 per round, 2 at a time, only while visible; with two machines prefetches follow the machine on screen and stop at a switch; an out-of-date copy never shows with turns missing');
+  // Every scenario runs, so a failing one does not hide the others.
+  const failures=[];
+  for(const [name,run] of [['switching back',switchingBack],['reopening',reopening],['reopening with a large list',reopeningWithLargeList],
+   ['reopening a long history',reopeningLongHistory],['local cache',localCache],['without IndexedDB',withoutIndexedDb],
+   ['hanging IndexedDB',hangingIndexedDb],['background prefetch',backgroundPrefetch],['two machines',twoMachines],
+   ['stale cache gap (codex)',b=>staleCacheGap(b,'codex')],['stale cache gap (multi)',b=>staleCacheGap(b,'multi')]]){
+   try{await run(browser)}catch(error){failures.push(name+': '+(error.stack||error));console.error('FAIL '+name+': '+error.message)}
+  }
+  if(failures.length)throw new Error(failures.length+' scenario(s) failed:\n'+failures.join('\n'));
+  console.log('PASS: switching back syncs before the stream reconnects and again after; a reload shows the cached chat and syncs new replies before the list arrives, on the selected machine; sessions are kept in IndexedDB (20 at most, under 1 MB, no unconfirmed replies) and deleted on sign-out; running, unread and recent sessions are prefetched 8 per round, 2 at a time, only while visible; with two machines prefetches follow the machine on screen and stop at a switch; an out-of-date copy never shows with turns missing');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

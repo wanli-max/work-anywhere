@@ -69,7 +69,7 @@ class FileAttachmentTests(unittest.TestCase):
                 job = bridge.claim_job()
             paths = job['image_paths']
             self.assertEqual(len(paths), 1)
-            self.assertEqual(bridge.codex_input(job['input_text'], paths)[1], {'type': 'localImage', 'path': paths[0]})
+            self.assertEqual(bridge.codex_native.build_codex_input(job['input_text'], [], image_paths=paths)[1], {'type': 'localImage', 'path': paths[0]})
             self.assertEqual(Path(paths[0]).read_bytes(), base64.b64decode(image['data'].split(',')[1]))
             bridge.RUNNING[job['id']] = {'steer': lambda text, message_id: False}
             queued = bridge.post_turn(response['thread_id'], {'text': 'another image', 'images': [image], 'mode': 'steer', 'confirmed': True})

@@ -780,3 +780,16 @@ Jonty 问：有的界面输入框旁显示额度百分比，有的不显示，�
 设计见 `docs/superpowers/specs/2026-12-08-phone-notifications-design.md`。设置 →「手机通知」开启后，AI 等你批准或任务结束时推送到这台设备，点通知打开那条会话。iPhone 需先「添加到主屏幕」并从主屏幕打开（主屏幕应用的登录与 Safari 分开，要再登录一次）。
 - 测试：Python、API、浏览器（除单独运行必失败的 `test_web_login.cjs`）全部通过。真实推送要用户在手机上开启后才能验证。
 - 发布（12:29）：发布前线上与 GitHub main（`ff3bb20`）一致；发 `index.html`、`app.py`、新文件 `push.py`，返回哈希与 `bcdd2ce` 一致，备份 `jonty-20261208T122922-11d83a`，登录页前后 200。桥接无改动。
+
+## 2026-12-09 收尾：61 的修复、新建会话只填名称、CLI 单选（12:38 上线，main 70fb631）
+
+上午 07:00 前后，work-anywhere-61 和我的后台进程都撞上了额度上限。fix-latest（51 个提交，fix2-tests、fix2-page、fix2-bridge 都已合入）和 new-session-title（5 个提交）都没有合并，也没有部署。之后由本会话接手：
+- land-all：在 origin/main 上合入 fix-latest 和 new-session-title。冲突两边都保留；过时的测试按后来的设计更新。缺少 `text_preview.py`（管理员 Windows 端的模块，不在 git 里）的两组测试改为跳过。
+- 管理员 11:23 的 190ee17 把工具、设备切换改成多选，并去掉了未登录时自动换工具的逻辑。Jonty 决定：**CLI 模式保持单选**，保留自动换工具、默认用上次的工具、旧的会话行样式，也不读取多选保存的列表；多选只在桌面模式。他的团队共享（4f2d1e8、5c8ad10）和图片全部保留。新增 `test_mobile_cli_single_select.cjs`；桌面对比测试固定到 ada3b8b。
+- 新建会话（CLI）：「会话名称」可不填。创建时只建一个空会话、不启动 AI，第一条消息才启动 CLI；名称不会被覆盖，没填时用第一条消息的第一行。
+- 测试：Python 338 项（跳过 2）、页面 62 个全部通过。
+- 发布 12:38：index.html、app.py、push.py，备份 `jonty-20261209T123814-e44643`；发布前确认线上三个文件就是 origin/main 的版本（app.py 只有换行符不同）。登录页 200、`/` 302、未登录 `/api` 401。
+- 桥接：每次部署都要带上 7 个模块：claude_bridge、native_sessions、codex_native（新）、gemini_import、claude_account、relays、account_details。
+  - 218 于 12:38 更新，备份 `backup-20261209-123838-land-all`。
+  - 130 于 12:38 用 restart-bridge.sh 更新，备份 `backup-20261209-123852-land-all`。
+  - 217 用 `deploy-bridge-when-idle.sh 70fb631 land-all` 在空闲时替换；该脚本的 FILES 已加上 codex_native.py 和 account_details.py。

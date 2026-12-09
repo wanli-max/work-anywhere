@@ -32,7 +32,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   if(path.startsWith('/api/codex/jobs/'))return route.fulfill({json:{status:'waiting'}});
   return route.fulfill({json:{}});
  });
- const thread=id=>page.locator(`#projects .thread[data-thread-id="${id}"]`);
+ const thread=id=>page.locator(`#projects .project .thread[data-thread-id="${id}"]`);
  const holdNextPost=()=>{let release;hold=new Promise(resolve=>release=resolve);return release};
  const posted=async count=>{for(let i=0;posts.length<count;i++){assert(i<250,'the POST never arrived');await page.waitForTimeout(20)}};
  // Send from a session and go back to the list before the bridge answers.

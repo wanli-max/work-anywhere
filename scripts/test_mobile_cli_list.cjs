@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-// The tool bar scopes projects, running/unread sections and activity counts to the picked tool.
+// The tool bar scopes projects, combined running/unread section and activity counts to the picked tool.
 // Switching tools preserves the other tools' unread results.
 (async()=>{
  const browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),headless:true});
@@ -52,11 +52,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(await page.title(),'Work Anywhere');
 
  // Running and unread sessions match the picked tool, even for a shared project folder.
- assert.deepEqual(await page.locator('#runningTasks .thread-title').allTextContents(),['Claude running']);
- assert.equal(await page.locator('#runningTasks .thread-project-name').innerText(),'mat_llm');
- assert.equal(await page.locator('#runningTasks .thread-provider').getAttribute('data-provider'),'claude');
- assert.deepEqual(await page.locator('#completedTasks .thread-title').allTextContents(),['Claude done']);
- assert.equal(await page.locator('#completedTasks .thread-provider').getAttribute('data-provider'),'claude');
+ assert.deepEqual(await page.locator('#runningTasks .thread.running .thread-title').allTextContents(),['Claude running']);
+ assert.equal(await page.locator('#runningTasks .thread.running .thread-project-name').innerText(),'mat_llm');
+ assert.equal(await page.locator('#runningTasks .thread.running .thread-provider').getAttribute('data-provider'),'claude');
+ assert.deepEqual(await page.locator('#runningTasks .thread:not(.running) .thread-title').allTextContents(),['Claude done']);
+ assert.equal(await page.locator('#runningTasks .thread:not(.running) .thread-provider').getAttribute('data-provider'),'claude');
  assert.equal(await page.locator('#notificationCount').textContent(),'1');
  assert.equal(await page.locator('#runningLabel').textContent(),'最近 · 运行 1');
 
@@ -75,7 +75,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.waitForFunction(()=>projects[0].threads.length===4);
  assert.equal(await group('mat_llm').evaluate(e=>e.open),true);
  assert.deepEqual(await titlesIn('mat_llm'),['Claude new','Claude idle']);
- assert.deepEqual(await page.locator('#completedTasks .thread-title').allTextContents(),['Claude done'],'refresh keeps the tool scope');
+ assert.deepEqual(await page.locator('#runningTasks .thread:not(.running) .thread-title').allTextContents(),['Claude done'],'refresh keeps the tool scope');
 
  // Search covers the picked tool.
  await page.fill('#sessionSearch','trading');
@@ -96,7 +96,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.setViewportSize({width:390,height:844});
  assert.equal(await page.locator('#back').innerText(),'‹ 会话 · 1');
  await page.click('#back');
- await page.locator('#completedTasks .thread').click();
+ await page.locator('#runningTasks .thread:not(.running)').click();
  await page.waitForFunction(()=>selectedThread?.title==='Claude done');
  assert.equal(await page.locator('#back').innerText(),'‹ 会话','the open session is not counted');
  assert.equal(await page.evaluate(id=>Boolean(completionUnread[id]),id(4)),true,'reading Claude preserves Gemini unread');
@@ -105,8 +105,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 
  // Picking another tool lists its folders instead; same-named folders show their parent.
  await pickTool('codex');
- assert.deepEqual(await page.locator('#runningTasks .thread-title').allTextContents(),['Codex running']);
- assert.deepEqual(await page.locator('#completedTasks .thread-title').allTextContents(),['Codex done']);
+ assert.deepEqual(await page.locator('#runningTasks .thread.running .thread-title').allTextContents(),['Codex running']);
+ assert.deepEqual(await page.locator('#runningTasks .thread:not(.running) .thread-title').allTextContents(),['Codex done']);
  assert.equal(await page.locator('#notificationCount').textContent(),'1');
  await page.evaluate(()=>renderActivityPopup());
  assert((await page.locator('#activityItems .thread-provider').evaluateAll(nodes=>nodes.map(n=>n.dataset.provider))).every(provider=>provider==='codex'),'recent popup is scoped too');
@@ -114,23 +114,26 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await openGroup('trading/MiniTrading');
  assert.deepEqual(await titlesIn('trading/MiniTrading'),['Trading codex']);
  await pickTool('gemini');
- assert.deepEqual(await page.locator('#runningTasks .thread-title').allTextContents(),[]);
- assert.deepEqual(await page.locator('#completedTasks .thread-title').allTextContents(),['Gemini done']);
+ assert.deepEqual(await page.locator('#runningTasks .thread.running .thread-title').allTextContents(),[]);
+ assert.deepEqual(await page.locator('#runningTasks .thread:not(.running) .thread-title').allTextContents(),['Gemini done']);
  assert.equal(await page.locator('#runningLabel').textContent(),'最近');
  assert.equal(await page.locator('#notificationCount').textContent(),'1');
  assert.equal(await page.locator('#back').textContent(),'‹ 会话 · 1');
  assert.deepEqual(await topNames(),['work-anywhere','notes','blog']);
  assert.equal(await page.evaluate(()=>localStorage.getItem('workanywhere-provider')),'gemini','the picked tool is remembered');
 
- // Offline: the status line offers a retry that reloads the list at once.
+ // Offline: the device bar (the admin's e042f1d shows it for one machine too, in place of the status line) offers a retry
+ // that reloads the list at once.
  offline=true;await page.evaluate(()=>loadProjects(false));
- assert.equal(await page.locator('#connection').innerText(),'电脑未连接 · 重试');
+ const device=page.locator('#machineSwitch button');
+ assert.equal(await page.locator('#connection').isVisible(),false,'the device bar replaces the status line');
+ assert.equal(await device.getAttribute('aria-label'),'217 · 离线，点按重试');
  offline=false;const before=listHits;
- await page.click('#connection');
- await page.waitForFunction(()=>document.querySelector('#connection').textContent==='217 已连接',null,{timeout:1500});
+ await device.click();
+ await page.waitForFunction(()=>document.querySelector('#machineSwitch button')?.getAttribute('aria-label')==='217 · 已连接',null,{timeout:1500});
  assert(listHits>before);
 
  assert.deepEqual(errors,[]);
- console.log('PASS: tool-scoped projects, running/unread sections, recent popup and counts; unread preserved across tools; open state, search, task folder, offline retry');
+ console.log('PASS: tool-scoped projects, combined running/unread section, recent popup and counts; unread preserved across tools; open state, search, task folder, offline retry');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

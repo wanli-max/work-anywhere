@@ -16,7 +16,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  return route.fulfill({json:{status:'waiting'}});
  });
 
- await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
  await page.fill('#reply','keep draft');
  await page.evaluate(()=>{projects[0].threads[0].status={type:'active'};completionUnread[projects[0].threads[1].id]='1';renderSidebar()});
  await page.click('#runningSummary');

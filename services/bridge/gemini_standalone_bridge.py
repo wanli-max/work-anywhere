@@ -459,7 +459,7 @@ class GeminiBridge:
             cwd = Path(item.get("cwd") or FALLBACK_CWD)
             fork_ctx = item.get("fork_context") if not resume else None
             self._save()
-        process = timer = result = None
+        process = stop_watchdog = result = None
         chunks: list[str] = []
         live_id = job["id"] + ":live"
         try:
@@ -472,15 +472,45 @@ class GeminiBridge:
             if job["model"] != "default":
                 cmd += ["--model", job["model"]]
             process = subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                       stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                                        creationflags=subprocess.CREATE_NO_WINDOW)
+            stderr_chunks: list[str] = []
+
+            def drain_stderr():
+                if process.stderr is None:
+                    return
+                try:
+                    for err_line in process.stderr:
+                        if sum(len(x) for x in stderr_chunks) < 2000:
+                            stderr_chunks.append(err_line)
+                except OSError:
+                    pass
+
+            threading.Thread(target=drain_stderr, daemon=True).start()
             with self.lock:
                 self.processes[thread_id] = process
-            timer = threading.Timer(1800, lambda: process.terminate() if process.poll() is None else None)
-            timer.daemon = True
-            timer.start()
+            timed_out = False
+            stop_watchdog = threading.Event()
+            last_activity = [time.monotonic()]
+
+            def watchdog():
+                nonlocal timed_out
+                while not stop_watchdog.wait(15):
+                    if process.poll() is not None:
+                        return
+                    if time.monotonic() - last_activity[0] >= 1800:
+                        timed_out = True
+                        try:
+                            process.terminate()
+                        except OSError:
+                            pass
+                        return
+
+            threading.Thread(target=watchdog, daemon=True).start()
             assert process.stdout is not None
+            last_stream_save = 0.0
             for line in process.stdout:
+                last_activity[0] = time.monotonic()
                 try:
                     ev = json.loads(line)
                 except ValueError:
@@ -493,23 +523,75 @@ class GeminiBridge:
                         self._save({"projects": True})
                 elif kind == "step_update":
                     step = ev.get("step_update", {})
-                    if step.get("step_type") == "agent_response" and step.get("text_delta"):
+                    step_type = step.get("step_type") or ""
+                    step_index = step.get("step_index", 0)
+                    if step_type == "agent_response" and step.get("text_delta"):
                         chunks.append(step["text_delta"])
                         combined = "".join(chunks)[:30000]
+                        now_mono = time.monotonic()
                         with self.lock:
                             ex = next((m for m in reversed(item["messages"]) if m.get("id") == live_id), None)
                             if ex:
                                 ex["text"] = combined
+                                ex["streaming"] = True
                             else:
-                                item["messages"].append({"id": live_id, "role": "assistant", "phase": "commentary", "text": combined})
+                                item["messages"].append({"id": live_id, "role": "assistant", "phase": "commentary", "text": combined, "streaming": True})
                             item["updated_at"] = time.time()
-                            self._save({"history": True})
+                            if now_mono - last_stream_save >= 3.0:
+                                last_stream_save = now_mono
+                                self._save({"history": True})
+                    elif step_type and step_type not in ("user_input", "system_message", "agent_response", "unknown"):
+                        tool_name = step.get("tool_name") or step_type
+                        params = (step.get("tool_info") or {}).get("parameters") or step
+                        if not isinstance(params, dict):
+                            params = {}
+                        if "command" in tool_name.lower() or params.get("CommandLine") or params.get("command"):
+                            cmd_str = str(params.get("toolSummary") or params.get("CommandLine") or params.get("command") or "").strip()
+                            summary = ("$ " + cmd_str[:160]) if cmd_str else ("▶ " + tool_name)
+                        elif params.get("Path") or params.get("path"):
+                            summary = f"▶ {tool_name}: {Path(str(params.get('Path') or params.get('path'))).name}"
+                        else:
+                            summary = f"▶ {tool_name}"
+                        cmd_id = f"{job['id']}:cmd:{step_index}"
+                        is_streaming = step.get("state") != "DONE"
+                        now_mono = time.monotonic()
+                        with self.lock:
+                            ex = next((m for m in reversed(item["messages"]) if m.get("id") == cmd_id), None)
+                            if ex:
+                                ex["streaming"] = is_streaming
+                            else:
+                                item["messages"].append({"id": cmd_id, "role": "command", "phase": "command", "text": summary, "streaming": is_streaming})
+                            item["updated_at"] = time.time()
+                            if not is_streaming or now_mono - last_stream_save >= 3.0:
+                                last_stream_save = now_mono
+                                self._save({"history": True})
                 elif kind == "result":
                     val = ev.get("result", {})
-                    result = {"is_error": val.get("status") != "SUCCESS", "result": (val.get("response") or "").strip()}
-            code = process.wait()
-            if code or not result or result.get("is_error"):
-                raise RuntimeError("Gemini 执行未成功，请检查本机 Antigravity 登录或额度后重试")
+                    result = {
+                        "is_error": val.get("status") != "SUCCESS",
+                        "error": (val.get("error") or val.get("message") or "").strip(),
+                        "result": (val.get("response") or "").strip(),
+                    }
+                    break
+            try:
+                code = process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.terminate()
+                    code = process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    code = 0 if (result and not result.get("is_error")) else -1
+            if not result or result.get("is_error") or (code and not result):
+                if timed_out:
+                    raise RuntimeError("Gemini 连续 30 分钟无任何输出已自动终止，可发送「继续」断点续跑")
+                detail = " ".join(((result.get("error") if result else "") or "".join(stderr_chunks)).split())[:180]
+                if detail:
+                    raise RuntimeError(f"Gemini 执行未成功：{detail}")
+                raise RuntimeError(f"Gemini 执行未成功（退出码 {code}），请稍后重试")
             with self.lock:
                 final = result.get("result") or "".join(chunks).strip()
                 ex = next((m for m in reversed(item["messages"]) if m.get("id") == live_id), None)
@@ -526,8 +608,8 @@ class GeminiBridge:
             with self.lock:
                 job.update(status="failed", error=str(exc)[:250], finished_at=time.time())
         finally:
-            if timer:
-                timer.cancel()
+            if stop_watchdog:
+                stop_watchdog.set()
             with self.lock:
                 if self.processes.get(thread_id) is process:
                     self.processes.pop(thread_id, None)

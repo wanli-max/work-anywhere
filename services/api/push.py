@@ -22,6 +22,12 @@ POLL_SECONDS = 20
 MAX_SUBSCRIPTIONS = 10
 MAX_NOTICES = 10
 CONTACT = "mailto:admin@oridock.com"
+TOKEN_SECONDS = 50 * 60  # reuse a signed token this long (Apple asks not to renew it more than once an hour)
+SEND_SECONDS = 20  # one slow push service must not hold up everyone else's notices
+# The push services browsers subscribe with: FCM (Chrome, Android, Opera, Samsung), Mozilla (Firefox), Apple (Safari)
+# and WNS (Edge). A subscription may only point at one of them, so the cloud never posts to an address a page made up.
+PUSH_HOSTS = ("fcm.googleapis.com", "android.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com")
+PUSH_DOMAINS = (".push.apple.com", ".notify.windows.com", ".push.services.mozilla.com")
 
 # NIST P-256
 P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
@@ -89,29 +95,50 @@ class Vapid:
         except (OSError, ValueError, KeyError, TypeError):
             self.private = secrets.randbelow(N - 1) + 1
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # Written whole or not at all: a torn file would mean a new key, and every phone's subscription is tied to
+            # the old one.
+            temporary = self.path.with_suffix(".tmp")
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as stream:
                 json.dump({"private": format(self.private, "x")}, stream)
+            os.replace(temporary, self.path)
         self.public = b64url(public_bytes(self.private))
+        self.tokens = {}  # audience -> (made at, header)
 
     def header(self, endpoint, now=None):
         parts = urllib.parse.urlsplit(endpoint)
-        claims = {"aud": f"{parts.scheme}://{parts.netloc}", "exp": int((now or time.time()) + 12 * 3600), "sub": CONTACT}
+        audience, now = f"{parts.scheme}://{parts.netloc}", now or time.time()
+        made, header = self.tokens.get(audience, (None, None))
+        if made is not None and 0 <= now - made < TOKEN_SECONDS:
+            return header
+        claims = {"aud": audience, "exp": int(now + 12 * 3600), "sub": CONTACT}
         signing_input = (b64url(json.dumps({"typ": "JWT", "alg": "ES256"}).encode()) + "." +
                          b64url(json.dumps(claims).encode())).encode("ascii")
         token = signing_input.decode("ascii") + "." + b64url(sign(self.private, signing_input))
-        return f"vapid t={token}, k={self.public}"
+        self.tokens[audience] = (now, f"vapid t={token}, k={self.public}")
+        return self.tokens[audience][1]
 
 
 def endpoint_key(endpoint):
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
 
 
+def push_service(endpoint):
+    """Whether an endpoint is on a known push service, over plain https."""
+    try:
+        parts = urllib.parse.urlsplit(endpoint)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except (ValueError, AttributeError):
+        return False
+    return (parts.scheme == "https" and port in (None, 443) and not parts.username and not parts.password
+            and (host in PUSH_HOSTS or host.endswith(PUSH_DOMAINS)))
+
+
 def valid_subscription(value):
     if not isinstance(value, dict):
         return None
     endpoint, keys = value.get("endpoint"), value.get("keys")
-    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or len(endpoint) > 1000:
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or len(endpoint) > 1000 or not push_service(endpoint):
         return None
     if not isinstance(keys, dict) or not all(isinstance(keys.get(k), str) and 0 < len(keys[k]) < 200 for k in ("p256dh", "auth")):
         return None
@@ -125,6 +152,7 @@ class PushStore:
         self.directory = Path(directory)
         self.lock = threading.Lock()
         self.notices = {}  # (login, endpoint key) -> [notice, ...]
+        self.delivered = {}  # (login, endpoint key) -> the last notice taken
 
     def path(self, login):
         return self.directory / (hashlib.sha256(login.encode("utf-8")).hexdigest()[:32] + ".json")
@@ -176,6 +204,7 @@ class PushStore:
                 data["subscriptions"] = kept
                 self.write(login, data)
             self.notices.pop((login, endpoint_key(endpoint)), None)
+            self.delivered.pop((login, endpoint_key(endpoint)), None)
 
     def queue(self, login, endpoint, notice):
         with self.lock:
@@ -184,21 +213,39 @@ class PushStore:
             del waiting[:-MAX_NOTICES]
 
     def take(self, login, endpoint):
+        """The notices not yet shown; if a late push finds none (an earlier one took them all), the last one again:
+        it has the same id, so the phone replaces that notification instead of adding a vague one."""
+        key = (login, endpoint_key(endpoint))
         with self.lock:
-            return self.notices.pop((login, endpoint_key(endpoint)), [])
+            waiting = self.notices.pop(key, [])
+            if waiting:
+                self.delivered[key] = waiting[-1]
+                return waiting
+            return [self.delivered[key]] if key in self.delivered else []
 
 
-def send(vapid, subscription, urlopen=urllib.request.urlopen):
-    """Ping one device. Returns the push service's status; 404/410 mean the subscription is gone."""
+def send(vapid, subscription, urlopen=urllib.request.urlopen, deadline=SEND_SECONDS):
+    """Ping one device. Returns the push service's status; 404/410 mean the subscription is gone (an endpoint that is
+    not a known push service is never posted to and counts as gone). 0 when it failed or took longer than deadline."""
+    if not push_service(subscription.get("endpoint")):
+        return 410
     request = urllib.request.Request(subscription["endpoint"], data=b"", method="POST", headers={
         "TTL": "3600", "Urgency": "high", "Content-Length": "0", "Authorization": vapid.header(subscription["endpoint"])})
-    try:
-        with urlopen(request, timeout=15) as response:
-            return response.status
-    except urllib.error.HTTPError as error:
-        return error.code
-    except (OSError, ValueError):
-        return 0
+    status = [0]
+
+    def attempt():
+        try:
+            with urlopen(request, timeout=10) as response:
+                status[0] = response.status
+        except urllib.error.HTTPError as error:
+            status[0] = error.code
+        except (OSError, ValueError):
+            pass
+
+    worker = threading.Thread(target=attempt, daemon=True)  # the socket timeout is per read; this bounds the whole send
+    worker.start()
+    worker.join(deadline)
+    return status[0]
 
 
 TOOL_NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
@@ -215,7 +262,8 @@ def changes(before, after):
         if then is None:
             continue
         name = " · ".join(part for part in (now["machine_label"], TOOL_NAMES.get(now["provider"], ""), now["title"]) if part)
-        if now["approvals"] > then["approvals"]:
+        newer = now["approval_at"] is not None and then["approval_at"] is not None and now["approval_at"] > then["approval_at"]
+        if now["approvals"] > then["approvals"] or (now["approvals"] and newer):  # newer: one answered, the next asked
             found.append({"kind": "approval", "title": "需要你批准", "body": name})
         elif then["phase"] in ("running", "waiting") and now["phase"] == "idle" and not now["approvals"]:
             found.append({"kind": "finished", "title": "任务已结束", "body": name})
@@ -236,47 +284,82 @@ def sessions(listing, machine_id, machine_label):
                 "thread": thread["id"], "machine": machine_id, "machine_label": machine_label,
                 "title": str(thread.get("title") or "")[:80], "provider": thread.get("provider") or project.get("provider") or "",
                 "phase": thread.get("runtime_phase") or ("running" if (thread.get("status") or {}).get("type") == "active" else "idle"),
-                "approvals": int(thread.get("approvals_pending") or 0)}
+                "approvals": int(thread.get("approvals_pending") or 0), "approval_at": approval_at(thread)}
     return found
+
+
+def approval_at(thread):
+    """When the newest pending approval was asked (bridges since 2026-12-09 list it), or None."""
+    value = thread.get("approval_at")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 class Notifier:
     """Every POLL_SECONDS, for each login with a subscription: read its machines (and the devices they relay), turn
     changes into notices, queue them for each device and ping it."""
 
-    def __init__(self, store, vapid, machines_for, fetch, urlopen=urllib.request.urlopen, sleep=time.sleep):
+    def __init__(self, store, vapid, machines_for, fetch, urlopen=urllib.request.urlopen, sleep=time.sleep, *, names_for=None):
         self.store, self.vapid, self.machines_for, self.fetch = store, vapid, machines_for, fetch
         self.urlopen, self.sleep = urlopen, sleep
-        self.seen = {}  # login -> {session key: info}
+        self.names_for = names_for
+        self.seen = {}  # login -> {machine or relayed device id: {session key: info}}
 
     def look(self, login):
+        """{machine or "<machine>/<device>" id: its sessions}, None for one that did not answer."""
         found = {}
+        names = self.names_for(login) if self.names_for else {}
         for machine in self.machines_for(login):
             code, listing = self.fetch(machine, "/projects")
             if code != 200 or not isinstance(listing, dict):
-                return None  # a machine that did not answer: compare again once all have
-            found.update(sessions(listing, machine["id"], machine["label"]))
+                found[machine["id"]] = None
+                continue
+            found[machine["id"]] = sessions(listing, machine["id"], names.get(machine["id"], machine["label"]))
             for relay in listing.get("relays") or []:
                 if isinstance(relay, dict) and isinstance(relay.get("id"), str):
                     relayed = {**machine, "id": machine["id"] + "/" + relay["id"], "label": str(relay.get("label") or relay["id"]),
                                "base": machine["base"] + "/relay/" + relay["id"]}
                     code, inner = self.fetch(relayed, "/projects")
-                    if code == 200 and isinstance(inner, dict):
-                        found.update(sessions(inner, relayed["id"], relayed["label"]))
+                    found[relayed["id"]] = (sessions(inner, relayed["id"], names.get(relayed["id"], relayed["label"]))
+                                            if code == 200 and isinstance(inner, dict) else None)
         return found
 
     def poll(self):
-        for login in self.store.logins():
-            now = self.look(login)
-            if now is None:
+        logins = self.store.logins()
+        for login in set(self.seen) - set(logins):
+            del self.seen[login]  # nobody to tell: a device subscribing later starts from a fresh baseline
+        for login in logins:
+            try:
+                self.poll_login(login)
+            except Exception:  # one login's bad answer must not hold up the others
                 continue
-            notices = changes(self.seen.get(login, {}), now) if login in self.seen else []
-            self.seen[login] = now
-            for subscription in self.store.subscriptions(login) if notices else []:
-                for notice in notices:
-                    self.store.queue(login, subscription["endpoint"], notice)
-                if send(self.vapid, subscription, self.urlopen) in (404, 410):
-                    self.store.remove(login, subscription["endpoint"])
+
+    def poll_login(self, login):
+        looked = self.look(login)
+        before = self.seen.get(login)
+        after, notices = {}, []
+        # Each machine and device is compared with its own last answer: one that is off or misses a look keeps its
+        # baseline (and so do the devices of a machine that did not answer) without holding up the others.
+        for source, now in looked.items():
+            then = (before or {}).get(source)
+            if now is None:
+                if then is not None:
+                    after[source] = then
+                continue
+            if then is not None:
+                notices += changes(then, now)
+            after[source] = now
+        for source, then in (before or {}).items():
+            host = source.partition("/")[0]
+            if source not in looked and host != source and host in looked and looked[host] is None:
+                after[source] = then
+        self.seen[login] = after
+        for subscription in self.store.subscriptions(login) if notices else []:
+            for notice in notices:
+                self.store.queue(login, subscription["endpoint"], notice)
+            if send(self.vapid, subscription, self.urlopen) in (404, 410):
+                self.store.remove(login, subscription["endpoint"])
+        if notices and not self.store.subscriptions(login):
+            self.seen.pop(login, None)  # its last device is gone
 
     def run(self):
         while True:
@@ -287,17 +370,67 @@ class Notifier:
             self.sleep(POLL_SECONDS)
 
 
-SERVICE_WORKER = r"""// Work Anywhere: shows the notices the cloud has for this device when it is pinged, and opens the session on a tap.
-self.addEventListener('install',()=>self.skipWaiting());
-self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
+SERVICE_WORKER = r"""// Work Anywhere: caches the app shell on device for instant mobile launch (Stale-While-Revalidate),
+// shows cloud push notices when pinged, and opens the target session on tap.
+const SHELL_CACHE='wa-shell-v1';
+const SHELL_ASSETS=['/','/assets/markdown-it.min.js?v=1'];
+self.addEventListener('install',event=>{
+  event.waitUntil((async()=>{
+    try{
+      const cache=await caches.open(SHELL_CACHE);
+      await Promise.all(SHELL_ASSETS.map(async url=>{
+        try{
+          const res=await fetch(url,{credentials:'include',cache:'no-cache'});
+          if(res&&res.ok&&res.type==='basic'&&!res.redirected)await cache.put(url,res.clone());
+        }catch(_){}
+      }));
+    }catch(_){}
+    await self.skipWaiting();
+  })());
+});
+self.addEventListener('activate',event=>{
+  event.waitUntil((async()=>{
+    try{
+      const keys=await caches.keys();
+      await Promise.all(keys.filter(k=>k!==SHELL_CACHE).map(k=>caches.delete(k)));
+    }catch(_){}
+    await self.clients.claim();
+  })());
+});
+self.addEventListener('fetch',event=>{
+  const req=event.request;
+  if(req.method!=='GET')return;
+  const url=new URL(req.url);
+  if(url.origin!==self.location.origin)return;
+  const isShellDoc=url.pathname==='/'||url.pathname==='/index.html';
+  const isAsset=url.pathname.startsWith('/assets/');
+  if(!isShellDoc&&!isAsset)return;
+  event.respondWith((async()=>{
+    const cache=await caches.open(SHELL_CACHE);
+    const cacheKey=isShellDoc?'/':req;
+    const cached=await cache.match(cacheKey);
+    if(isAsset&&cached)return cached;
+    const netFetch=fetch(req,{cache:'no-cache'}).then(async res=>{
+      if(res&&res.ok&&res.type==='basic'&&!res.redirected){
+        await cache.put(cacheKey,res.clone());
+      }else if(isShellDoc&&res&&(res.redirected||res.status===401||res.status===403)){
+        await cache.delete('/');
+      }
+      return res;
+    }).catch(()=>null);
+    if(cached){event.waitUntil(netFetch);return cached;}
+    return (await netFetch)||new Response('离线，请检查网络连接',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+  })());
+});
 self.addEventListener('push',event=>event.waitUntil((async()=>{
   const subscription=await self.registration.pushManager.getSubscription();
   let notices=[];
   try{const response=await fetch('/api/push/notices?endpoint='+encodeURIComponent(subscription?subscription.endpoint:''),{credentials:'include',cache:'no-store'});if(response.ok)notices=(await response.json()).notices||[]}catch(error){}
+  // Every push must show a notification (Safari withdraws the permission otherwise); with the page on screen it is quiet.
   const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
-  if(windows.some(client=>client.visibilityState==='visible'))return;  // the page on screen shows it already
+  const quiet=windows.some(client=>client.visibilityState==='visible');
   if(!notices.length)notices=[{id:'update',title:'Work Anywhere',body:'会话有新动态'}];
-  for(const notice of notices.slice(-3))await self.registration.showNotification(notice.title,{body:notice.body,tag:notice.id,renotify:true,data:{thread:notice.thread||'',machine:notice.machine||''}});
+  for(const notice of notices.slice(-3))await self.registration.showNotification(notice.title,{body:notice.body,tag:String(notice.id),renotify:!quiet,silent:quiet,data:{thread:notice.thread||'',machine:notice.machine||''}});
 })()));
 self.addEventListener('notificationclick',event=>{
   event.notification.close();

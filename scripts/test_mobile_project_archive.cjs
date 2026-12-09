@@ -64,6 +64,9 @@ function helpers(page,mock){
   fold:()=>page.locator('#archivedProjects'),
   foldLabel:()=>page.locator('#archivedProjects > summary').innerText(),
   foldOpen:()=>page.locator('#archivedProjects').evaluate(e=>e.open),
+  // Scrolling the list closes the project menu. The list is shorter since the admin's 近期会话 section and home quick-chat box
+  // (4e23f77), so a row may need scrolling into view: do that and let its scroll event pass before the right-click.
+  rightClick:async target=>{await target.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await target.click({button:'right'})},
   // Ask the page to reload the list, wait for the request, then let the redraw settle.
   sync:async()=>{const before=mock.listHits;await page.evaluate(()=>queueSync({projects:true}));for(let k=0;k<200&&mock.listHits<=before;k++)await page.waitForTimeout(10);await page.waitForTimeout(200)},
  };
@@ -150,14 +153,14 @@ async function actions(browser,kind){
  const {key}=backends[kind],{mock,errors,openPage}=backend(browser,kind),label=kind+': ';
  mock.cloud=[key(8)];
  let page=await openPage({viewport:{width:1280,height:900}});
- let {group,row,topNames,archivedNames,foldOpen,sync}=helpers(page,mock);
+ let {group,row,topNames,archivedNames,foldOpen,sync,rightClick}=helpers(page,mock);
  const menu=page.locator('#projectMenu'),item=page.locator('#projectMenu [role="menuitem"]'),failure=page.locator('#archiveFailure');
  const focusedKey=()=>page.evaluate(()=>document.activeElement?.tagName==='SUMMARY'?document.activeElement.parentElement.dataset.projectId:null);
  const settled=()=>page.waitForFunction(()=>!pendingArchive.size);
  await page.goto('http://workanywhere.test/');await page.waitForSelector('#archivedProjects');
 
  // Desktop: right-click a project row.
- await row('P2').click({button:'right'});
+ await rightClick(row('P2'));
  assert(await menu.isVisible(),label+'right-click opens the project menu');
  assert.equal(await item.innerText(),'归档项目');
  assert(await item.evaluate(e=>e.offsetHeight)>=40,label+'menu item at least 40px tall');
@@ -172,23 +175,23 @@ async function actions(browser,kind){
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('workanywhere-swr-projects')).archived_projects.sort().join()),[key(2),key(8)].sort().join(),label+'the cache follows');
 
  await page.locator('#archivedProjects > summary').click();
- await row('P2').click({button:'right'});
+ await rightClick(row('P2'));
  assert.equal(await item.innerText(),'取消归档',label+'an archived row offers to unarchive');
  await page.keyboard.press('Escape');
  assert.equal(await menu.isVisible(),false,label+'Esc closes the menu');
  assert.equal(await focusedKey(),key(2),label+'and gives focus back to the row');
- await row('P2').click({button:'right'});
+ await rightClick(row('P2'));
  await page.mouse.click(900,450);
  assert.equal(await menu.isVisible(),false,label+'a click elsewhere closes the menu');
- await row('P2').click({button:'right'});
+ await rightClick(row('P2'));
  await page.evaluate(()=>$('projects').dispatchEvent(new Event('scroll')));
  assert.equal(await menu.isVisible(),false,label+'scrolling the list closes the menu');
- await row('P2').click({button:'right'});
+ await rightClick(row('P2'));
  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
  assert.equal(await menu.isVisible(),false,label+'leaving the window closes the menu');
  assert.equal(mock.posts.length,1,label+'closing the menu sends nothing');
 
- await row('P2').click({button:'right'});await item.click();
+ await rightClick(row('P2'));await item.click();
  assert.deepEqual(await topNames(),['P1','P2','P3','P4','P5','P6','P7'],label+'unarchived P2 is listed again');
  await settled();
  assert.deepEqual(mock.posts[1],{project:key(2),archived:false});
@@ -203,7 +206,7 @@ async function actions(browser,kind){
  await settled();
  assert.deepEqual(await archivedNames(),['P1','P8'],label+'Enter archives');
  assert.equal(await focusedKey(),key(1),label+'focus follows the row into the open archived group');
- await row('P1').click({button:'right'});await item.click();await settled();
+ await rightClick(row('P1'));await item.click();await settled();
 
  // At the window's right and bottom edges the menu opens leftward and upward.
  await page.evaluate(()=>{const head=document.querySelector('#projects details.project > summary');head.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:innerWidth-4,clientY:innerHeight-4}))});
@@ -215,12 +218,12 @@ async function actions(browser,kind){
 
  // A failed request puts the group back and says so for five seconds.
  mock.failPost=true;
- await row('P8').click({button:'right'});await item.click();
+ await rightClick(row('P8'));await item.click();
  await settled();
  assert.deepEqual(await archivedNames(),['P8'],label+'a failed unarchive leaves P8 archived');
  assert.equal(await failure.innerText(),'取消归档失败，请重试');
  mock.hold=true;
- await row('P3').click({button:'right'});await item.click();
+ await rightClick(row('P3'));await item.click();
  assert.deepEqual(await archivedNames(),['P3','P8'],label+'archived at once');
  mock.hold=false;mock.held.shift()();await settled();
  assert.deepEqual(await topNames(),['P1','P2','P3','P4','P5','P6','P7'],label+'a failed archive puts P3 back');
@@ -232,22 +235,22 @@ async function actions(browser,kind){
 
  // While a request is on its way, a refresh with the old list does not undo the change, either way.
  mock.hold=true;
- await row('P4').click({button:'right'});await item.click();
+ await rightClick(row('P4'));await item.click();
  await page.waitForFunction(()=>pendingArchive.size===1);
  await sync();
  assert.deepEqual(await archivedNames(),['P4','P8'],label+'a refresh with the old list keeps P4 archived');
  mock.held.shift()();await settled();await page.waitForTimeout(100);
  assert.deepEqual(await archivedNames(),['P4','P8']);
  assert.deepEqual(mock.cloud,[key(8),key(4)]);
- await row('P4').click({button:'right'});await item.click();
+ await rightClick(row('P4'));await item.click();
  await page.waitForFunction(()=>pendingArchive.size===1);
  await sync();
  assert.deepEqual(await archivedNames(),['P8'],label+'a refresh with the old list keeps P4 unarchived');
  mock.held.shift()();await settled();
  assert.deepEqual(mock.cloud,[key(8)]);
  // Two quick changes to one group: the answer to the first does not undo the second.
- await row('P5').click({button:'right'});await item.click();
- await row('P5').click({button:'right'});await item.click();
+ await rightClick(row('P5'));await item.click();
+ await rightClick(row('P5'));await item.click();
  for(let k=0;k<200&&mock.held.length<2;k++)await page.waitForTimeout(10);
  assert.equal(mock.held.length,2,label+'both requests are on their way');
  mock.held.shift()();await page.waitForTimeout(200);
@@ -256,7 +259,7 @@ async function actions(browser,kind){
  assert.deepEqual(await archivedNames(),['P8']);
  assert.deepEqual(mock.cloud,[key(8)]);
  // Another device undoes a change made here: the next refresh shows it.
- await row('P6').click({button:'right'});await item.click();await settled();
+ await rightClick(row('P6'));await item.click();await settled();
  mock.cloud=[key(8)];await sync();
  assert.deepEqual(await archivedNames(),['P8'],label+'a change from another device shows on the next refresh');
 
@@ -300,30 +303,33 @@ async function actions(browser,kind){
   await page.keyboard.press('Enter');await settled();
   assert.deepEqual(await archivedNames(),['P8'],label+'and 取消归档 the same way');
   // A folder archived under Claude is archived under Codex too.
-  await row('P2').click({button:'right'});await item.click();await settled();
+  await rightClick(row('P2'));await item.click();await settled();
   assert.deepEqual(mock.posts.at(-1),{project:'folder:/home/u/p2',archived:true});
   await page.locator('#providerSwitch [data-provider="codex"]').click();
   assert.deepEqual(await topNames(),['P3'],label+'Codex lists only its unarchived folder');
   assert.deepEqual(await archivedNames(),['P2'],label+'the folder archived under Claude stays archived under Codex');
   await page.locator('#providerSwitch [data-provider="claude"]').click();
-  await row('P2').click({button:'right'});await item.click();await settled();
+  await rightClick(row('P2'));await item.click();await settled();
  }
 
  // Search results and session cards have no archive menu.
  await page.fill('#sessionSearch','Task');
- await page.locator('#searchResults .thread').first().click({button:'right'});
+ await rightClick(page.locator('#searchResults .thread').first());
  assert.equal(await menu.isVisible(),false,label+'no menu on search results');
  await page.keyboard.press('Escape');await page.fill('#sessionSearch','');
  await page.close();
 
  // Phones: slide a row left to uncover its button.
  page=await openPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
- ({group,row,topNames,archivedNames,foldOpen,sync}=helpers(page,mock));
+ ({group,row,topNames,archivedNames,foldOpen,sync,rightClick}=helpers(page,mock));
  await page.goto('http://workanywhere.test/');await page.waitForSelector('#archivedProjects');
  const cdp=await page.context().newCDPSession(page);
  const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]});
- const drag=async(name,dx,dy=0)=>{const box=await row(name).boundingBox(),x=box.x+box.width-40,y=box.y+box.height/2;await touch('touchStart',x,y);for(let k=1;k<=8;k++){await touch('touchMove',x+dx*k/8,y+dy*k/8);await page.waitForTimeout(16)}await touch('touchEnd');await page.waitForTimeout(260)};
- const tap=async locator=>{const box=await locator.boundingBox();await touch('touchStart',box.x+box.width/2,box.y+box.height/2);await touch('touchEnd');await page.waitForTimeout(260)};
+ // Touches go to screen points: bring the target into the list's view first (the list is shorter since 4e23f77) and let the
+ // scroll pass, as a thumb would. Already in view, nothing scrolls, so an open row stays open.
+ const into=async locator=>{await locator.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await page.waitForTimeout(50)};
+ const drag=async(name,dx,dy=0)=>{await into(row(name));const box=await row(name).boundingBox(),x=box.x+box.width-40,y=box.y+box.height/2;await touch('touchStart',x,y);for(let k=1;k<=8;k++){await touch('touchMove',x+dx*k/8,y+dy*k/8);await page.waitForTimeout(16)}await touch('touchEnd');await page.waitForTimeout(260)};
+ const tap=async locator=>{await into(locator);const box=await locator.boundingBox();await touch('touchStart',box.x+box.width/2,box.y+box.height/2);await touch('touchEnd');await page.waitForTimeout(260)};
  const button=name=>row(name).locator('.project-swipe');
  const shift=name=>row(name).evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).m41);
 
@@ -401,10 +407,10 @@ async function twoMachines(browser){
   if(path.startsWith('/api/codex/threads/'))return route.fulfill({json:{messages:[],next_cursor:null}});
   return route.fulfill({json:{}});
  });
- const {row,topNames,archivedNames}=helpers(page,mock),item=page.locator('#projectMenu [role="menuitem"]');
+ const {row,topNames,archivedNames,rightClick}=helpers(page,mock),item=page.locator('#projectMenu [role="menuitem"]');
  const settled=()=>page.waitForFunction(()=>!pendingArchive.size);
  const switchTo=async name=>{await page.locator('#machineSwitch button[data-machine="'+name+'"]').click();await page.waitForFunction(name=>document.querySelector('#connection').textContent===name+' 已连接',name);await page.waitForTimeout(150)};
- const archive=async name=>{await row(name).click({button:'right'});await item.click();await settled()};
+ const archive=async name=>{await rightClick(row(name));await item.click();await settled()};
  await page.goto('http://workanywhere.test/');
  await page.waitForFunction(()=>document.querySelector('#connection').textContent==='217 已连接');
  assert.deepEqual(await topNames(),['x','y']);
@@ -427,7 +433,7 @@ async function twoMachines(browser){
 
  // An archive answered after the page left its machine still lands in the shared list.
  mock.hold=true;
- await row('z').click({button:'right'});await item.click();
+ await rightClick(row('z'));await item.click();
  for(let k=0;k<200&&!mock.held.length;k++)await page.waitForTimeout(10);
  await switchTo('217');
  assert.deepEqual([await topNames(),await archivedNames()],[['x'],['y']]);

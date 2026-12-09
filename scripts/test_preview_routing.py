@@ -65,6 +65,7 @@ class PreviewRoutingTests(unittest.TestCase):
             self.assertEqual(self.get(target, other_machine)[0], 403)
             self.assertEqual(self.get('../authorized other project/different name.py', machine)[0], 403)
 
+    @unittest.skipUnless(__import__('shutil').which('node'), 'Node.js required for browser integration; run on browser test host')
     def test_browser_clicks_dynamic_paths_through_real_http(self):
         import os
         import subprocess

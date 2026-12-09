@@ -30,6 +30,146 @@ class BridgeTests(unittest.TestCase):
     def submit(self, tid=None, **kwargs):
         return self.bridge.post_turn(tid, {'text': 'hello', 'confirmed': True, **kwargs})
 
+    def command_process(self, events):
+        writes = []
+        class Input(io.StringIO):
+            def write(self, value):
+                writes.extend(json.loads(line) for line in value.splitlines() if line)
+                return super().write(value)
+        class Process:
+            stdin = Input()
+            stdout = io.StringIO('\n'.join(json.dumps(e) for e in events))
+            def wait(self, timeout=None): return 0
+            def poll(self): return 0
+        return Process(), writes
+
+    def command_init(self, *names):
+        return {'type': 'control_response', 'response': {'subtype': 'success', 'request_id': 'native-command',
+                'response': {'commands': [{'name': n} for n in names]}}}
+
+    def test_native_command_is_validated_before_user_input(self):
+        b = self.bridge
+        for text, supported in [('/compact', ['context']), ('/custom-review', ['custom-review'])]:
+            with self.subTest(text=text):
+                accepted = self.submit(text=text)
+                process, writes = self.command_process([self.command_init(*supported), {'type': 'result', 'result': 'done'}])
+                with patch.object(b.subprocess, 'Popen', return_value=process):
+                    b.execute(b.STATE['jobs'][accepted['job_id']])
+                self.assertEqual(writes[0]['type'], 'control_request')
+                users = [r for r in writes if r['type'] == 'user']
+                self.assertEqual(len(users), int(text == '/custom-review'))
+                job = b.STATE['jobs'][accepted['job_id']]
+                self.assertEqual(job['status'], 'completed' if users else 'failed')
+                if users: self.assertEqual(users[0]['message']['content'], text)
+
+    def test_compact_requires_boundary_and_keeps_session_identity(self):
+        b = self.bridge
+        for boundary in [False, True]:
+            with self.subTest(boundary=boundary):
+                accepted = self.submit(text='/compact 保留目标')
+                tid = accepted['thread_id']
+                events = [self.command_init('compact'), {'type': 'system', 'subtype': 'status', 'status': 'compacting'}]
+                if boundary: events.append({'type': 'system', 'subtype': 'compact_boundary', 'compact_metadata': {'pre_tokens': 730000}})
+                events.append({'type': 'result', 'result': 'Compacted' if boundary else 'Not enough messages to compact.', 'is_error': False})
+                process, writes = self.command_process(events)
+                with patch.object(b.subprocess, 'Popen', return_value=process): b.execute(b.STATE['jobs'][accepted['job_id']])
+                job = b.STATE['jobs'][accepted['job_id']]
+                self.assertEqual(job['status'], 'completed' if boundary else 'failed')
+                self.assertEqual(job['thread_id'], tid)
+                if boundary:
+                    self.assertEqual(job['compaction']['pre_tokens'], 730000)
+                    self.assertIn('压缩完成', job['notes'][0]['text'])
+                else: self.assertIn('未完成压缩', job['error'])
+
+    def test_slash_command_queues_instead_of_steering(self):
+        b = self.bridge
+        accepted = self.submit()
+        with b.LOCK: b.claim_job()
+        with patch.object(b, 'steer_running_job') as steer:
+            queued = self.submit(accepted['thread_id'], text='/context', mode='steer')
+        steer.assert_not_called()
+        self.assertEqual(b.STATE['jobs'][queued['job_id']]['status'], 'waiting')
+        with self.assertRaises(ValueError): self.submit(accepted['thread_id'], text='/clear', mode='queue')
+
+    def test_commands_query_avoids_history_and_keeps_project_scope(self):
+        b = self.bridge
+        accepted = self.submit()
+        request = self._bridge_server()
+        snapshot = {'state': 'ready', 'commands': [{'name': 'compact'}]}
+        with patch.object(b.CLAUDE_COMMANDS, 'snapshot', return_value=snapshot) as catalog, patch.object(b.native_sessions, 'history') as history:
+            code, data = request('/threads/' + accepted['thread_id'] + '?commands=1')
+        self.assertEqual(code, 200)
+        self.assertEqual(data, {'native_commands': snapshot})
+        catalog.assert_called_once_with('claude', str(b.ROOT))
+        history.assert_not_called()
+
+    def test_account_summary_is_added_without_changing_usage_or_jobs(self):
+        b = self.bridge
+        request = self._bridge_server()
+        accounts = {'experimental': True, 'providers': {'claude': {'state': 'ready', 'identity': 'test@example.com', 'plan': 'Claude Max'}}}
+        before = json.dumps(b.STATE)
+        with patch.object(b.ACCOUNT_DETAILS, 'snapshot', return_value=accounts):
+            code, payload = request('/usage')
+        self.assertEqual(code, 200)
+        self.assertEqual(payload['accounts'], accounts)
+        self.assertEqual(payload['usageByProvider']['claude'], b.ACCOUNT.usage)
+        self.assertEqual(json.dumps(b.STATE), before)
+
+    def test_web_projects_create_discover_attach_and_start_first_turn(self):
+        b = self.bridge
+        home = Path(self.tmp.name)
+        request = self._bridge_server()
+        with patch.object(b, 'MULTI', True), patch.object(b, 'GEMINI', True), patch.object(b.native_sessions, 'HOME', home):
+            created = request('/projects', {'action': 'create', 'name': '材料 研究'})[1]
+            root = home / 'workspace' / '材料 研究'
+            self.assertEqual(created['root'], str(root))
+            self.assertTrue(root.is_dir())
+            self.assertEqual({p['provider'] for p in created['projects']}, {'claude', 'codex', 'gemini'})
+            self.assertEqual(request('/project-directories?path=workspace')[1]['directories'], ['材料 研究'])
+            (root / 'original.txt').write_text('preserve')
+            with self.assertRaises(urllib.error.HTTPError) as conflict:
+                request('/projects', {'action': 'create', 'name': '材料 研究'})
+            self.assertEqual(conflict.exception.code, 409)
+            self.assertEqual((root / 'original.txt').read_text(), 'preserve')
+
+            external = root.parent / 'copied-in'
+            external.mkdir()
+            visible = request('/projects')[1]
+            self.assertTrue(visible['can_manage_projects'])
+            self.assertEqual(sum(p['root'] == str(external) for p in visible['projects']), 3)
+
+            nested = home / 'research' / 'existing'
+            nested.mkdir(parents=True)
+            for _ in range(2):
+                added = request('/projects', {'action': 'add', 'path': 'research/existing'})[1]
+            self.assertEqual(json.loads(b.STATE_FILE.read_text())['project_paths'], ['research/existing'])
+            project = next(p for p in added['projects'] if p['provider'] == 'claude')
+            status, job = request('/projects/' + project['id'] + '/threads', {'text': 'first task', 'confirmed': True})
+            self.assertEqual(status, 202)
+            self.assertEqual(b.STATE['threads'][job['thread_id']]['cwd'], str(nested))
+            nested.rmdir()
+            external.rmdir()
+            self.assertNotIn('research/existing', b.managed_project_paths())
+            self.assertFalse(any(p['root'] == str(external) for p in request('/projects')[1]['projects']))
+
+    def test_project_browser_limits_choices_to_visible_real_directories(self):
+        b = self.bridge
+        home = Path(self.tmp.name)
+        (home / 'visible').mkdir()
+        (home / '.config').mkdir()
+        (home / 'link').symlink_to(home / 'visible', target_is_directory=True)
+        request = self._bridge_server()
+        with patch.object(b, 'MULTI', True), patch.object(b.native_sessions, 'HOME', home):
+            self.assertEqual(request('/project-directories')[1]['directories'], ['visible'])
+            for path in ('.config', 'link', 'gone'):
+                with self.assertRaises(urllib.error.HTTPError):
+                    request('/projects', {'action': 'add', 'path': path})
+            for name in ('nested/name', '..', '  '):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    request('/projects', {'action': 'create', 'name': name})
+                self.assertEqual(error.exception.code, 400)
+            self.assertFalse((home / 'workspace').exists())
+
     def test_cancel_one_waiting_job_preserves_running_and_other_queues(self):
         b = self.bridge
         first = self.submit()
@@ -1052,6 +1192,33 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(b.STATE['threads'][tid]['native_id'], 'codex-native-1')
         finally:
             b.unsubscribe_events(subscriber)
+
+    def test_a_worker_survives_an_error_outside_the_task_and_fails_that_task(self):
+        b = self.bridge
+        first, second = self.submit(text='one'), self.submit(text='two')
+        real_save, saves = b.save, []
+        def save(*args, **kwargs):
+            saves.append(1)
+            if len(saves) in (1, 3):  # claiming the first task, then the save that starts it: the disk is full
+                raise OSError(28, 'No space left on device')
+            return real_save(*args, **kwargs)
+        class Stop(BaseException):
+            pass
+        started = []
+        def popen(command, **kwargs):
+            started.append(command)
+            raise Stop()  # ends the worker once it has gone on to the second task
+        with patch.object(b, 'save', side_effect=save), patch.object(b.subprocess, 'Popen', side_effect=popen), \
+             patch.object(threading, 'excepthook', lambda args: None):
+            worker = threading.Thread(target=b.worker, daemon=True)
+            worker.start()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(b.STATE['jobs'][first['job_id']]['status'], 'failed')
+        self.assertTrue(b.STATE['jobs'][first['job_id']]['error'])
+        self.assertNotIn(first['job_id'], b.RUNNING)
+        self.assertEqual(len(started), 1, 'the worker went on to the next task')
+        self.assertIn('started_at', b.STATE['jobs'][second['job_id']])
 
     def test_claim_job_serializes_same_thread_and_runs_distinct_threads_concurrently(self):
         b = self.bridge
@@ -2591,6 +2758,32 @@ class BridgeTests(unittest.TestCase):
                 b.native_monitor()
         self.assertEqual(calls, ['refresh', 'preread', 'refresh', 'preread'])
 
+    def test_saved_state_keeps_a_bounded_copy_of_each_session(self):
+        b = self.bridge
+        def thread(provider, turns, size, **fields):
+            tid = self.submit(text='first')['thread_id']
+            b.STATE['jobs'].clear()
+            messages = [{'id': f'{tid}:{n}:{k}', 'role': 'user' if k == 0 else 'command', 'text': f'{n}.{k}'}
+                        for n in range(turns) for k in range(size)]
+            b.STATE['threads'][tid].update(provider=provider, messages=messages, **fields)
+            return tid, messages[-1]
+        native = Path(self.tmp.name) / 'session.jsonl'
+        claude, claude_last = thread('claude', 100, 5, native_path=str(native))  # 500, its history read from its file
+        codex, _ = thread('codex', 100, 5, native_path=str(native))
+        gemini, gemini_last = thread('gemini', 357, 7, native_path=str(native))  # 2499: its history merges this copy
+        own, _ = thread('claude', 500, 5)  # 2500, no session file yet: this copy is its history
+        small, _ = thread('claude', 30, 5, native_path=str(native))
+        with b.LOCK:
+            b.save()
+        saved = json.loads(b.STATE_FILE.read_text())['threads']
+        lengths = {tid: len(saved[tid]['messages']) for tid in (claude, codex, gemini, own, small)}
+        self.assertEqual(lengths, {claude: 200, codex: 200, gemini: 2002, own: 2000, small: 150})
+        self.assertEqual(saved[claude]['messages'][-1], claude_last)
+        self.assertEqual(saved[gemini]['messages'][-1], gemini_last)
+        # Cut where a prompt starts: Gemini pairs the bridge's turns with its transcript by their prompts.
+        self.assertEqual((saved[gemini]['messages'][0]['role'], saved[own]['messages'][0]['role']), ('user', 'user'))
+        self.assertEqual(b.STATE['threads'][claude]['messages'], saved[claude]['messages'])
+
     def test_targeted_save_does_not_push_history_change_to_other_threads(self):
         b = self.bridge
         first = self.submit()
@@ -2773,8 +2966,9 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(calls, [('add', '130', 'bad'), ('add', '130', 'u@h'), ('proxy', 'GET', '/relay/130/projects?x=1'),
                                  ('proxy', 'POST', '/relay/130/threads/abc/turns'), ('remove', '130'), ('remove', '130')])
     # 权限: below full access the CLI asks before acting, the page answers, and the answer goes back to the CLI.
-    def _scripted_process(self, replies):
-        """A CLI process whose stdout is fed by `replies(line)`, called with every line written to its stdin."""
+    def _scripted_process(self, replies, close_ends_output=True):
+        """A CLI process whose stdout is fed by `replies(line)`, called with every line written to its stdin. Without
+        close_ends_output it goes on printing after its stdin is closed, as Claude does, until a reply gives None."""
         import queue as queue_module
         out, written = queue_module.Queue(), []
         class Process:
@@ -2795,7 +2989,8 @@ class BridgeTests(unittest.TestCase):
             def close(self):
                 if not self.closed:
                     self.closed = True
-                    out.put(None)
+                    if close_ends_output:
+                        out.put(None)
             def wait(self, timeout=None): return 0
             def poll(self): return 0 if self.closed else None
         return Process, written
@@ -2880,6 +3075,22 @@ class BridgeTests(unittest.TestCase):
         listed = next(t for p in b.snapshot()['projects'] for t in p['threads'] if t['id'] == tid)
         self.assertNotIn('approvals_pending', listed)
 
+    def test_the_list_says_when_the_newest_pending_request_came(self):
+        b = self.bridge
+        tid = self.submit(permission='ask')['thread_id']
+        with b.LOCK:
+            job = b.claim_job()
+        listed = lambda: next(t for p in b.snapshot()['projects'] for t in p['threads'] if t['id'] == tid)
+        self.assertNotIn('approval_at', listed())
+        job['approvals'] = [{'id': 'r1', 'status': 'pending', 'created_at': 100.5}, {'id': 'r2', 'status': 'allowed', 'created_at': 300.0},
+                            {'id': 'r3', 'status': 'pending', 'created_at': 200.25}]
+        self.assertEqual((listed()['approvals_pending'], listed()['approval_at']), (2, 200.25))
+        job['approvals'][2]['status'] = 'denied'
+        self.assertEqual((listed()['approvals_pending'], listed()['approval_at']), (1, 100.5))
+        job['approvals'][0]['status'] = 'expired'
+        self.assertNotIn('approvals_pending', listed())
+        self.assertNotIn('approval_at', listed())
+
     def test_a_stopped_turn_drops_its_requests(self):
         b = self.bridge
         with b.LOCK:
@@ -2901,6 +3112,132 @@ class BridgeTests(unittest.TestCase):
             runner.join(5)
         self.assertEqual(b.STATE['jobs'][new['job_id']]['approvals'][0]['status'], 'expired')
         self.assertIsNone(b.answer_approval(new['thread_id'], 'r1', 'allow'))
+
+    @staticmethod
+    def _ask(request_id, tool, tool_input):
+        return {'type': 'control_request', 'request_id': request_id, 'request': {'subtype': 'can_use_tool', 'tool_name': tool, 'input': tool_input}}
+
+    def test_a_request_claude_makes_after_its_turn_ended_is_not_offered(self):
+        # Claude's input is closed at its first result, yet a message it took meanwhile runs as one more turn: a
+        # request made there can never be answered, so the page gets a note instead of a card.
+        b = self.bridge
+        with b.LOCK:
+            new = b.submit(None, {'text': 'go', 'confirmed': True, 'permission': 'ask'})
+        tid = new['thread_id']
+        def replies(msg):
+            if msg.get('type') == 'user' and not msg.get('uuid'):
+                return [{'type': 'system', 'subtype': 'init'}]
+            if msg.get('type') == 'user':
+                return [{'type': 'user', 'isReplay': True, 'uuid': msg['uuid'], 'message': {'content': msg['message']['content']}},
+                        {'type': 'result', 'is_error': False, 'result': 'first'},
+                        self._ask('late-1', 'Bash', {'command': 'make\nmake install'}),
+                        {'type': 'result', 'is_error': False, 'result': 'I could not build it'}, None]
+            return []
+        Process, written = self._scripted_process(replies, close_ends_output=False)
+        with patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: Process()):
+            runner = threading.Thread(target=b.execute, args=(b.STATE['jobs'][new['job_id']],), daemon=True)
+            runner.start()
+            self._until(lambda: b.RUNNING.get(new['job_id'], {}).get('steer'))
+            b.post_turn(tid, {'text': 'then build it', 'confirmed': True, 'mode': 'steer'})
+            runner.join(5)
+        job = b.STATE['jobs'][new['job_id']]
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(job.get('approvals', []), [], 'no card that cannot be answered')
+        self.assertIsNone(b.answer_approval(tid, 'late-1', 'allow'))
+        self.assertEqual([m for m in written if m.get('type') == 'control_response'], [])
+        note = {'id': job['id'] + ':unanswered:late-1', 'role': 'system', 'phase': None,
+                'text': '这一步需要批准，但这一轮已经结束，没有执行：运行命令 make'}
+        self.assertIn(note, b.STATE['threads'][tid]['messages'])
+        # A session file has no such note: the history of a session read from its file shows it all the same.
+        path = Path(self.tmp.name) / 'native.jsonl'
+        rows = [{'uuid': 'u1', 'parentUuid': None, 'type': 'user', 'message': {'content': 'go'}},
+                {'uuid': 'a1', 'parentUuid': 'u1', 'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'first'}]}}]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        b.STATE['threads'][tid]['native_path'] = str(path)
+        messages = self._bridge_server()(f'/threads/{tid}')[1]['messages']
+        self.assertEqual([m['id'] for m in messages], ['u1', 'a1', note['id']])
+        self.assertEqual(messages[-1], note)
+
+    def test_an_answer_that_cannot_reach_claude_is_not_reported_as_given(self):
+        b = self.bridge
+        with b.LOCK:
+            new = b.submit(None, {'text': 'go', 'confirmed': True, 'permission': 'ask'})
+        tid = new['thread_id']
+        Process, written = self._scripted_process(lambda msg: [self._ask('r1', 'Bash', {'command': 'make'})] if msg.get('type') == 'user' else [])
+        procs = []
+        def start(*args, **kwargs):
+            procs.append(Process())
+            return procs[-1]
+        request = self._bridge_server()
+        with patch.object(b.subprocess, 'Popen', side_effect=start):
+            runner = threading.Thread(target=b.execute, args=(b.STATE['jobs'][new['job_id']],), daemon=True)
+            runner.start()
+            self._until(lambda: b.STATE['jobs'][new['job_id']].get('approvals'))
+            def gone(data):
+                raise BrokenPipeError(32, 'Broken pipe')
+            procs[0].write = gone  # Claude has stopped reading
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                request(f'/threads/{tid}/approvals/r1', {'decision': 'allow'})
+            self.assertEqual(refused.exception.code, 409)
+            self.assertEqual(b.STATE['jobs'][new['job_id']]['approvals'][0]['status'], 'expired')
+            procs[0].close()
+            runner.join(5)
+        self.assertNotIn('decision', b.STATE['jobs'][new['job_id']]['approvals'][0])
+
+    def test_a_request_claude_cancels_leaves_the_page(self):
+        b = self.bridge
+        with b.LOCK:
+            new = b.submit(None, {'text': 'go', 'confirmed': True, 'permission': 'ask'})
+        tid = new['thread_id']
+        def replies(msg):
+            if msg.get('type') == 'user':
+                return [self._ask('r1', 'Bash', {'command': 'sleep 100'}), {'type': 'control_cancel_request', 'request_id': 'r1'},
+                        self._ask('r2', 'Write', {'file_path': '/tmp/x', 'content': 'x'})]
+            if msg.get('type') == 'control_response':
+                return [{'type': 'result', 'is_error': False, 'result': 'done'}]
+            return []
+        Process, written = self._scripted_process(replies)
+        with patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: Process()):
+            runner = threading.Thread(target=b.execute, args=(b.STATE['jobs'][new['job_id']],), daemon=True)
+            runner.start()
+            job = b.STATE['jobs'][new['job_id']]
+            self._until(lambda: len(job.get('approvals', ())) == 2)
+            self.assertEqual([(a['id'], a['status']) for a in job['approvals']], [('r1', 'expired'), ('r2', 'pending')])
+            listed = next(t for p in b.snapshot()['projects'] for t in p['threads'] if t['id'] == tid)
+            self.assertEqual(listed['approvals_pending'], 1)
+            self.assertIsNone(b.answer_approval(tid, 'r1', 'allow'))
+            self.assertEqual(b.answer_approval(tid, 'r2', 'deny')['status'], 'denied')
+            runner.join(5)
+        self.assertEqual([m['response']['request_id'] for m in written if m.get('type') == 'control_response'], ['r2'])
+        self.assertEqual(job['status'], 'completed')
+
+    def test_allowing_a_tool_for_the_session_answers_its_other_waiting_requests(self):
+        b = self.bridge
+        with b.LOCK:
+            new = b.submit(None, {'text': 'go', 'confirmed': True, 'permission': 'ask'})
+        tid = new['thread_id']
+        def replies(msg):
+            if msg.get('type') == 'user':
+                # Calls made side by side (or by subagents) ask at once.
+                return [self._ask('r1', 'Bash', {'command': 'ls'}), self._ask('r2', 'Write', {'file_path': '/tmp/x', 'content': 'x'}),
+                        self._ask('r3', 'Bash', {'command': 'pwd'})]
+            if msg.get('type') == 'control_response' and msg['response']['request_id'] == 'r2':
+                return [{'type': 'result', 'is_error': False, 'result': 'done'}]
+            return []
+        Process, written = self._scripted_process(replies)
+        with patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: Process()):
+            runner = threading.Thread(target=b.execute, args=(b.STATE['jobs'][new['job_id']],), daemon=True)
+            runner.start()
+            job = b.STATE['jobs'][new['job_id']]
+            self._until(lambda: len(job.get('approvals', ())) == 3)
+            self.assertEqual(b.answer_approval(tid, 'r1', 'allow_session')['status'], 'allowed')
+            self.assertEqual([(a['id'], a['status']) for a in job['approvals']], [('r1', 'allowed'), ('r2', 'pending'), ('r3', 'allowed')])
+            self.assertNotIn('tool', b.public_approval(job['approvals'][0]))
+            b.answer_approval(tid, 'r2', 'deny')
+            runner.join(5)
+        answers = [(m['response']['request_id'], m['response']['response']['behavior']) for m in written if m.get('type') == 'control_response']
+        self.assertEqual(answers, [('r1', 'allow'), ('r3', 'allow'), ('r2', 'deny')])
+        self.assertEqual(job['status'], 'completed')
 
     def test_codex_asks_and_the_page_answers(self):
         b = self.bridge
@@ -2947,6 +3284,103 @@ class BridgeTests(unittest.TestCase):
                          [(40, {'decision': 'accept'}), (41, {'decision': 'acceptForSession'})])
         self.assertEqual(job['status'], 'completed')
 
+    def test_codex_speed_reaches_turn_start_and_uses_resolved_model(self):
+        b = self.bridge
+        b.MULTI = True
+        root = Path(self.tmp.name)
+        cache = root / '.codex' / 'models_cache.json'
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps({'models': [
+            {'slug': 'model-a', 'service_tiers': [{'id': 'priority', 'name': 'Fast'}]},
+            {'slug': 'model-b', 'additional_speed_tiers': ['fast']},
+            {'slug': 'plain', 'service_tiers': []},
+        ]}))
+        project = {'provider': 'codex', 'root': str(root)}
+        with patch.object(b.native_sessions, 'HOME', root), patch.object(b.native_sessions, 'codex_turn_speed_available', return_value=True):
+            for speed, model, resolved, expected in [
+                (None, 'default', 'model-a', None), ('standard', 'default', 'model-a', 'default'),
+                ('fast', 'default', 'model-a', 'priority'), ('fast', 'model-b', 'model-b', 'fast'),
+                ('fast', 'default', 'plain', 'unsupported'),
+            ]:
+                with self.subTest(speed=speed, model=model, resolved=resolved), b.LOCK:
+                    payload = {'confirmed': True, 'text': 'next', 'model': model}
+                    if speed:
+                        payload['speed'] = speed
+                    posted = b.submit(None, payload, project)
+                    job = b.STATE['jobs'][posted['job_id']]
+                    self.assertEqual(job.get('speed'), speed)
+                def replies(msg):
+                    return {'initialize': [{'id': 1, 'result': {}}],
+                            'thread/start': [{'id': 2, 'result': {'thread': {'id': 'c'}, 'model': resolved}}],
+                            'turn/start': [{'id': 3, 'result': {'turn': {'id': 't'}}},
+                                           {'method': 'turn/completed', 'params': {'turn': {'id': 't', 'status': 'completed'}}}]}.get(msg.get('method'), [])
+                process, written = self._scripted_process(replies)
+                with patch.object(b.native_sessions, 'codex_binary', return_value='codex'), patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: process()):
+                    b.execute(job)
+                turns = [m['params'] for m in written if m.get('method') == 'turn/start']
+                if expected == 'unsupported':
+                    self.assertEqual(turns, [])
+                    self.assertIn('未提供 Fast', job['error'])
+                else:
+                    self.assertEqual(len(turns), 1)
+                    self.assertEqual(turns[0].get('serviceTierForTurn'), expected)
+                    self.assertNotIn('serviceTier', turns[0])
+            for provider, model, speed in [('codex', 'plain', 'fast'), ('claude', 'default', 'fast'), ('codex', 'default', 'invalid')]:
+                with self.assertRaises(ValueError), b.LOCK:
+                    b.submit(None, {'text': 'x', 'confirmed': True, 'model': model, 'speed': speed}, {**project, 'provider': provider})
+
+    def test_codex_speed_change_during_a_turn_is_queued(self):
+        b = self.bridge
+        models = [{'id': 'default', 'provider': 'codex', 'fast_tier': 'priority'}]
+        with patch.object(b, 'model_catalog', return_value=models), b.LOCK:
+            first = self._codex_thread()
+            running = b.claim_job()
+            b.RUNNING[running['id']] = {'steer': lambda *args: True}
+            payload = {'text': 'next', 'confirmed': True, 'mode': 'steer', 'speed': 'fast'}
+            queued = b.submit(first['thread_id'], payload)
+            self.assertEqual(queued['status'], 'waiting')
+            self.assertEqual(b.STATE['jobs'][queued['job_id']]['speed'], 'fast')
+            running['speed'] = 'fast'
+            inherited = b.submit(first['thread_id'], {'text': 'follow native', 'confirmed': True, 'mode': 'steer'})
+            self.assertEqual(inherited['status'], 'waiting')
+            self.assertNotIn('speed', b.STATE['jobs'][inherited['job_id']])
+            inserted = b.submit(first['thread_id'], payload)
+            self.assertEqual(inserted['status'], 'steered')
+            b.requeue_steer(running, inserted['message_id'])
+            self.assertEqual(b.STATE['jobs'][running['steers'][0]['queued_as']]['speed'], 'fast')
+
+    def test_a_codex_subagent_file_change_request_shows_its_changes(self):
+        b = self.bridge
+        b.MULTI = True
+        with b.LOCK:
+            new = b.submit(None, {'text': 'edit', 'confirmed': True, 'permission': 'ask'}, {'provider': 'codex', 'root': str(b.ROOT)})
+        def replies(msg):
+            method = msg.get('method')
+            if method == 'initialize':
+                return [{'id': 1, 'result': {}}]
+            if method == 'thread/start':
+                return [{'id': 2, 'result': {'thread': {'id': 'main'}}}]
+            if method == 'turn/start':
+                # A subagent's events come under its own thread id.
+                return [{'id': 3, 'result': {'turn': {'id': 't1'}}},
+                        {'method': 'item/started', 'params': {'threadId': 'sub-1', 'item': {'id': 'f9', 'type': 'fileChange', 'changes': [{'path': 'b.py', 'diff': '-old\n+new'}]}}},
+                        {'id': 50, 'method': 'item/fileChange/requestApproval', 'params': {'threadId': 'sub-1', 'turnId': 'st', 'itemId': 'f9'}}]
+            if msg.get('id') == 50:
+                return [{'method': 'turn/completed', 'params': {'turn': {'id': 't1', 'status': 'completed'}}}]
+            return []
+        Process, written = self._scripted_process(replies)
+        with patch.object(b.native_sessions, 'codex_binary', return_value='codex'), \
+             patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: Process()):
+            runner = threading.Thread(target=b.execute, args=(b.STATE['jobs'][new['job_id']],))
+            runner.start()
+            job = b.STATE['jobs'][new['job_id']]
+            self._until(lambda: job.get('approvals'))
+            card = b.public_approval(job['approvals'][0])
+            b.answer_approval(new['thread_id'], card['id'], 'deny')
+            runner.join(5)
+        self.assertEqual((card['kind'], card['path'], card['detail']), ('file', 'b.py', '-old\n+new'))
+        self.assertEqual(job['status'], 'completed')
+
     def test_codex_auto_review_and_full_access(self):
         b = self.bridge
         b.MULTI = True
@@ -2966,6 +3400,36 @@ class BridgeTests(unittest.TestCase):
             turn = next(m for m in written if m.get('method') == 'turn/start')['params']
             self.assertEqual((start['approvalPolicy'], start['sandbox'], turn['sandboxPolicy'], turn.get('approvalsReviewer')), expected, permission)
             self.assertEqual(start.get('approvalsReviewer'), expected[3])
+
+    def test_a_requeued_message_keeps_the_permission_it_was_sent_with(self):
+        b = self.bridge
+        tid = self.submit(text='Long job', permission='ask')['thread_id']
+        with b.LOCK:
+            job = b.claim_job()
+        process, out = self._live_claude()
+        with patch.object(b.subprocess, 'Popen', return_value=process), patch.object(b.os, 'killpg'), patch.object(b.os, 'kill'):
+            worker = self._run_in_thread(job)
+            self._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('steer'))
+            self.submit(tid, text='Also this', mode='steer')
+            out.put({'type': 'result', 'is_error': True, 'result': 'API Error: overloaded'})  # it never took the message
+            out.put(None)
+            worker.join(5)
+        with b.LOCK:
+            queued = b.claim_job()
+        self.assertEqual((queued['input_text'], queued['permission']), ('Also this', 'ask'))
+        commands = []
+        def start(command, **kwargs):
+            commands.append(command)
+            raise OSError('stop here')
+        with patch.object(b.subprocess, 'Popen', side_effect=start):
+            b.execute(queued)
+            # A job saved without its mode (before jobs kept one) runs in the session's mode, never with full access.
+            with b.LOCK:
+                legacy = b.submit(tid, {'text': 'old', 'confirmed': True})
+            del b.STATE['jobs'][legacy['job_id']]['permission']
+            b.execute(b.STATE['jobs'][legacy['job_id']])
+        for command in commands:
+            self.assertEqual(command[command.index('--permission-mode') + 1], 'manual')
 
     def test_gemini_always_runs_with_full_access(self):
         b = self.bridge
@@ -2993,6 +3457,237 @@ class BridgeTests(unittest.TestCase):
         base = '/threads/' + new['thread_id'] + '/approvals/'
         self.assertEqual(post(base + 'abc', {'decision': 'maybe'}), (400, {'error': '无效的批准结果'}))
         self.assertEqual(post(base + 'abc', {'decision': 'allow'}), (409, {'error': '这个请求已经处理过，或者这一轮已经结束'}))
+
+    # 新建会话 (the CLI workspace): the dialog names a session and creates it empty. Nothing runs until its first message,
+    # which starts the CLI session like any send.
+    def _new_session(self, request, provider, body):
+        return request('/projects/' + self.bridge.project_id(provider, str(self.bridge.ROOT)) + '/threads', body)
+
+    def _native_source(self, provider, native_id, native_path):
+        """A session as native discovery lists it once the CLI has written it, under the CLI's own title."""
+        return {'id': native_id, 'native_id': native_id, 'provider': provider, 'cwd': str(self.bridge.ROOT), 'title': 'CLI 自己的标题',
+                'updated_at': time.time() + 5, 'model': 'default', 'resumable': True, 'native_path': str(native_path),
+                'archived': False, 'external_active': False, **({'desktop_only': False} if provider == 'gemini' else {})}
+
+    def _discover(self, *sources):
+        b = self.bridge
+        with patch.object(b.native_sessions, 'discover', return_value=[s for s in sources if s['provider'] != 'gemini']), \
+             patch.object(b.native_sessions, 'gemini_discover', return_value=[s for s in sources if s['provider'] == 'gemini']):
+            b.refresh_native()
+
+    def _claude_cli(self, home, commands):
+        """A `claude -p` stand-in that writes its session file, as Claude Code does, and answers ok."""
+        def process(command, **kwargs):
+            commands.append(command)
+            flag = '--session-id' if '--session-id' in command else '--resume'
+            session = home / '.claude/projects/-tmp' / (command[command.index(flag) + 1] + '.jsonl')
+            session.parent.mkdir(parents=True, exist_ok=True)
+            session.touch()
+            class Process:
+                pid = 2 ** 22 + 1  # no such process (pid_max is 2 ** 22); the tests patch os.killpg and os.kill as well
+                stdin = io.StringIO()
+                stdout = io.StringIO('\n'.join(json.dumps(e) for e in [
+                    {'type': 'system', 'subtype': 'init'},
+                    {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'ok'}]}},
+                    {'type': 'result', 'result': 'ok', 'is_error': False}]))
+                def wait(self): return 0
+            return Process()
+        return process
+
+    def test_new_session_is_created_empty_with_its_name_and_starts_nothing(self):
+        b = self.bridge
+        b.MULTI = b.GEMINI = True
+        b.CONFIG['gemini'] = 'agy'
+        request = self._bridge_server()
+        with patch.object(b.native_sessions, 'HOME', Path(self.tmp.name) / 'home'), \
+             patch.object(b.subprocess, 'Popen', side_effect=AssertionError('creating a session starts no CLI')) as run:
+            for provider, model in (('claude', 'sonnet'), ('codex', 'default'), ('gemini', 'default')):
+                with self.subTest(provider=provider):
+                    name = '整理交易日志 ' + provider
+                    status, created = self._new_session(request, provider, {'title': '  ' + name + ' ', 'model': model, 'permission': 'auto'})
+                    self.assertEqual(status, 201)
+                    tid = created['thread_id']
+                    self.assertEqual(created, {'thread_id': tid, 'title': name, 'status': 'idle'})
+                    item = b.STATE['threads'][tid]
+                    self.assertEqual((item['provider'], item['cwd'], item['model'], item['messages'], item['resumable']),
+                                     (provider, str(b.ROOT), model, [], False))
+                    self.assertEqual(item['permission'], 'full' if provider == 'gemini' else 'auto')
+                    self.assertFalse([j for j in b.STATE['jobs'].values() if j['thread_id'] == tid], 'no job is created')
+                    listed = next(t for p in request('/projects')[1]['projects'] for t in p['threads'] if t['id'] == tid)
+                    self.assertEqual((listed['title'], listed['provider'], listed['status'], listed['runtime_phase'], listed['queued_count']),
+                                     (name, provider, {'type': 'idle'}, 'idle', 0))
+                    self.assertNotIn('last_message_at', listed, 'nothing was said in it yet')
+                    self.assertEqual(request('/threads/' + tid)[1]['messages'], [])
+                    self.assertEqual(json.loads(b.STATE_FILE.read_text())['threads'][tid]['title'], name)
+            run.assert_not_called()
+        with b.LOCK:
+            self.assertIsNone(b.claim_job(), 'the workers find nothing to run')
+
+    def test_new_session_checks_its_name_and_settings(self):
+        b = self.bridge
+        request = self._bridge_server()
+        source = self.submit()['thread_id']
+        for body in ({'title': 'x' * 81}, {'title': '两行\n名称'}, {'title': 'tab\there'}, {'title': 7}, {'title': None}, {'title': ['x']},
+                     {'title': 'ok', 'model': 'no-such-model'}, {'title': 'ok', 'permission': 'root'}, {'title': 'ok', 'continue_from': source}):
+            with self.subTest(body=body), self.assertRaises(urllib.error.HTTPError) as caught:
+                self._new_session(request, 'claude', body)
+            self.assertEqual(caught.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            request('/quick-chat', {'title': 'a chat needs its first message'})
+        self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(list(b.STATE['threads']), [source])
+        status, created = self._new_session(request, 'claude', {'title': ' ' + 'x' * 80 + ' '})
+        self.assertEqual((status, created['title']), (201, 'x' * 80))
+        # With text, the request is a task as before: it creates the session and runs the text at once.
+        status, task = self._new_session(request, 'claude', {'title': 'ignored', 'text': 'first task', 'confirmed': True})
+        self.assertEqual((status, task['status']), (202, 'waiting'))
+        self.assertEqual(b.STATE['threads'][task['thread_id']]['title'], 'first task')
+
+    def test_unnamed_new_session_takes_the_first_line_of_its_first_message(self):
+        b = self.bridge
+        request = self._bridge_server()
+        for name in ('', '   '):
+            with self.subTest(name=name):
+                status, created = self._new_session(request, 'claude', {'title': name})
+                tid = created['thread_id']
+                self.assertEqual((status, created['title']), (201, '新会话'))
+                self.assertEqual(next(t for p in b.snapshot()['projects'] for t in p['threads'] if t['id'] == tid)['title'], '新会话')
+                request('/threads/' + tid + '/turns', {'text': '  修复登录页\n细节见日志', 'confirmed': True, 'mode': 'queue'})
+                self.assertEqual(b.STATE['threads'][tid]['title'], '修复登录页')
+                self.assertEqual(json.loads(b.STATE_FILE.read_text())['threads'][tid]['title'], '修复登录页')
+                request('/threads/' + tid + '/turns', {'text': '第二条消息', 'confirmed': True, 'mode': 'queue'})
+                self.assertEqual(b.STATE['threads'][tid]['title'], '修复登录页', 'later messages leave the name alone')
+        # Renamed before its first message: the name given stays.
+        tid = self._new_session(request, 'claude', {'title': ''})[1]['thread_id']
+        request('/threads/' + tid + '/rename', {'title': '手动命名'})
+        request('/threads/' + tid + '/turns', {'text': '第一条', 'confirmed': True, 'mode': 'queue'})
+        self.assertEqual(b.STATE['threads'][tid]['title'], '手动命名')
+
+    def test_first_message_in_a_new_session_starts_a_new_claude_session_and_keeps_the_name(self):
+        b = self.bridge
+        b.MULTI = True  # native discovery runs on multi-tool bridges
+        home = Path(self.tmp.name) / 'home'
+        request = self._bridge_server()
+        tid = self._new_session(request, 'claude', {'title': '交易日志', 'model': 'sonnet'})[1]['thread_id']
+        commands = []
+        with patch.object(b.native_sessions, 'HOME', home), patch.object(b.subprocess, 'Popen', side_effect=self._claude_cli(home, commands)), \
+             patch.object(b.os, 'killpg'), patch.object(b.os, 'kill'):
+            sent = request('/threads/' + tid + '/turns', {'text': '把交易日志整理成表格\n按日期排序', 'confirmed': True, 'model': 'sonnet', 'mode': 'queue'})[1]
+            self.assertEqual((sent['thread_id'], sent['status']), (tid, 'waiting'))
+            b.execute(b.STATE['jobs'][sent['job_id']])
+            first = commands[-1]
+            self.assertEqual(first[first.index('--session-id') + 1], tid, 'a new Claude session under the session\'s id')
+            self.assertNotIn('--resume', first)
+            self.assertEqual(first[first.index('--model') + 1], 'sonnet')
+            self.assertEqual(b.STATE['jobs'][sent['job_id']]['status'], 'completed')
+            # Discovery finds the session file under the same id: no second session, and the CLI's title does not replace the name.
+            self._discover(self._native_source('claude', tid, next((home / '.claude/projects').glob('*/' + tid + '.jsonl'))))
+            self.assertEqual(list(b.STATE['threads']), [tid])
+            self.assertEqual(b.STATE['threads'][tid]['title'], '交易日志')
+            again = request('/threads/' + tid + '/turns', {'text': '再加一列', 'confirmed': True, 'model': 'sonnet', 'mode': 'queue'})[1]
+            b.execute(b.STATE['jobs'][again['job_id']])
+            self.assertEqual(commands[-1][commands[-1].index('--resume') + 1], tid, 'later messages resume it')
+        self.assertEqual(b.STATE['threads'][tid]['title'], '交易日志')
+
+    def test_first_message_in_a_new_session_starts_a_new_codex_thread_and_keeps_the_name(self):
+        b = self.bridge
+        b.MULTI = True
+        request = self._bridge_server()
+        tid = self._new_session(request, 'codex', {'title': '交易日志'})[1]['thread_id']
+        def replies(msg):
+            return {'initialize': [{'id': 1, 'result': {}}], 'thread/start': [{'id': 2, 'result': {'thread': {'id': 'codex-new'}}}],
+                    'turn/start': [{'id': 3, 'result': {'turn': {'id': 't'}}},
+                                   {'method': 'turn/completed', 'params': {'turn': {'id': 't', 'status': 'completed'}}}]}.get(msg.get('method'), [])
+        Process, written = self._scripted_process(replies)
+        rollout = Path(self.tmp.name) / 'rollout-codex-new.jsonl'
+        rollout.write_text('')
+        with patch.object(b.native_sessions, 'HOME', Path(self.tmp.name) / 'home'), \
+             patch.object(b.native_sessions, 'codex_binary', return_value='codex'), \
+             patch.object(b.subprocess, 'Popen', side_effect=lambda *a, **kw: Process()), \
+             patch.object(b.os, 'killpg'), patch.object(b.os, 'kill'):
+            sent = request('/threads/' + tid + '/turns', {'text': '整理交易日志\n按日期', 'confirmed': True, 'mode': 'queue'})[1]
+            b.execute(b.STATE['jobs'][sent['job_id']])
+        methods = [m.get('method') for m in written]
+        self.assertIn('thread/start', methods)
+        self.assertNotIn('thread/resume', methods)
+        turn = next(m for m in written if m.get('method') == 'turn/start')['params']
+        self.assertEqual(turn['input'], [{'type': 'text', 'text': '整理交易日志\n按日期'}])
+        self.assertEqual(b.STATE['jobs'][sent['job_id']]['status'], 'completed')
+        self.assertEqual(b.STATE['threads'][tid]['native_id'], 'codex-new')
+        self._discover(self._native_source('codex', 'codex-new', rollout))
+        self.assertEqual(list(b.STATE['threads']), [tid], 'the Codex thread is not listed twice')
+        self.assertEqual(b.STATE['threads'][tid]['title'], '交易日志')
+        self.assertEqual(b.STATE['threads'][tid]['native_path'], str(rollout))
+
+    def test_first_message_in_an_unnamed_new_session_starts_a_new_gemini_conversation(self):
+        b = self.bridge
+        b.MULTI = b.GEMINI = True
+        b.CONFIG['gemini'] = 'agy'
+        home = Path(self.tmp.name) / 'home'
+        request = self._bridge_server()
+        tid = self._new_session(request, 'gemini', {'title': ''})[1]['thread_id']
+        commands = []
+        def process(command, **kwargs):
+            commands.append(command)
+            conversation = home / '.gemini/antigravity-cli/conversations/gemini-new.db'
+            conversation.parent.mkdir(parents=True, exist_ok=True)
+            conversation.touch()
+            class Process:
+                pid = 2 ** 22 + 1  # no such process (pid_max is 2 ** 22); the tests patch os.killpg and os.kill as well
+                stdin = io.StringIO()
+                stdout = io.StringIO('\n'.join(json.dumps(e) for e in [
+                    {'event': 'init', 'conversation_id': 'gemini-new'},
+                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'ok'}}]))
+                def wait(self): return 0
+            return Process()
+        with patch.object(b.native_sessions, 'HOME', home), patch.object(b.subprocess, 'Popen', side_effect=process), \
+             patch.object(b.os, 'killpg'), patch.object(b.os, 'kill'):
+            sent = request('/threads/' + tid + '/turns', {'text': '查一下天气\n明天的', 'confirmed': True, 'mode': 'queue'})[1]
+            self.assertEqual(b.STATE['threads'][tid]['title'], '查一下天气')
+            b.execute(b.STATE['jobs'][sent['job_id']])
+            self.assertNotIn('--conversation', commands[-1])
+            self.assertEqual(b.STATE['jobs'][sent['job_id']]['status'], 'completed')
+            self.assertEqual(b.STATE['threads'][tid]['native_id'], 'gemini-new')
+            self._discover(self._native_source('gemini', 'gemini-new', home / '.gemini/antigravity-cli/conversations/gemini-new.db'))
+            self.assertEqual(list(b.STATE['threads']), [tid], 'the conversation is not listed twice')
+            self.assertEqual(b.STATE['threads'][tid]['title'], '查一下天气')
+            again = request('/threads/' + tid + '/turns', {'text': '后天呢', 'confirmed': True, 'mode': 'queue'})[1]
+            b.execute(b.STATE['jobs'][again['job_id']])
+            self.assertEqual(commands[-1][commands[-1].index('--conversation') + 1], 'gemini-new')
+        self.assertEqual(b.STATE['threads'][tid]['title'], '查一下天气')
+
+    def test_new_session_survives_a_bridge_restart_and_discovery(self):
+        b = self.bridge
+        b.MULTI = True
+        home = Path(self.tmp.name) / 'home'
+        request = self._bridge_server()
+        named = self._new_session(request, 'claude', {'title': '重启后还在'})[1]['thread_id']
+        unnamed = self._new_session(request, 'codex', {'title': ''})[1]['thread_id']
+        with patch.dict(os.environ, WORKANYWHERE_CONFIG=str(Path(self.tmp.name) / 'config.json')):
+            spec = importlib.util.spec_from_file_location('bridge_restarted', Path(__file__).resolve().parents[1] / 'services/bridge/claude_bridge.py')
+            restarted = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(restarted)
+        restarted.MULTI = True
+        self.bridge = restarted
+        restarted.fail_interrupted_jobs()
+        self._discover()  # nothing on disk yet: an empty session has no CLI session to find, and is kept
+        for tid, title, provider in ((named, '重启后还在', 'claude'), (unnamed, '新会话', 'codex')):
+            item = restarted.STATE['threads'][tid]
+            self.assertEqual((item['title'], item['provider'], item['messages'], item['resumable']), (title, provider, [], False))
+            self.assertEqual(next(t for p in restarted.snapshot()['projects'] for t in p['threads'] if t['id'] == tid)['title'], title)
+        self.assertEqual(restarted.STATE['jobs'], {})
+        commands = []
+        with patch.object(restarted.native_sessions, 'HOME', home), \
+             patch.object(restarted.subprocess, 'Popen', side_effect=self._claude_cli(home, commands)), \
+             patch.object(restarted.os, 'killpg'), patch.object(restarted.os, 'kill'):
+            with restarted.LOCK:
+                sent = restarted.submit(named, {'text': '重启后的第一条', 'confirmed': True})
+            restarted.execute(restarted.STATE['jobs'][sent['job_id']])
+            with restarted.LOCK:
+                restarted.submit(unnamed, {'text': '重启后起名', 'confirmed': True})
+        self.assertEqual(commands[-1][commands[-1].index('--session-id') + 1], named)
+        self.assertEqual(restarted.STATE['threads'][named]['title'], '重启后还在')
+        self.assertEqual(restarted.STATE['threads'][unnamed]['title'], '重启后起名', 'an unnamed session is still named by its first message')
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -203,6 +204,30 @@ class RelaysTest(unittest.TestCase):
         # tearDown shuts a serving server down; start a fresh one for it.
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Device)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def test_a_device_added_again_during_the_back_off_keeps_one_forward(self):
+        backoff = threading.Event()
+        def sleep(seconds):
+            if seconds >= 5:
+                backoff.wait(5)  # keep()'s wait after a forward ended
+        self.relays.sleep = sleep
+        self.relays.add('130', 'jianguo@10.96.184.130')
+        self.relays.remove('130')  # say it was reinstalled: its keeper now waits out the back-off
+        self.relays.add('130', 'jianguo@10.96.184.130')  # same name, same id
+        backoff.set()  # the first keeper wakes while the device is listed again
+        time.sleep(0.3)
+        self.assertEqual(sum(proc.poll() is None for proc in self.procs), 1, 'one forward for one device')
+        self.relays.remove('130')
+        self.assertEqual(sum(proc.poll() is None for proc in self.procs), 0, 'removing it closes every forward')
+
+    def test_a_device_that_no_longer_takes_the_token_says_to_add_it_again(self):
+        self.relays.add('130', 'jianguo@10.96.184.130')
+        self.relays.items['130']['token'] = 'before-reinstall'  # the device's bridge has a new token now
+        handler = Handler('/relay/130/projects')
+        self.relays.proxy(handler, 'GET')
+        self.assertEqual(handler.status, 502)
+        self.assertRegex(handler.json['error'], '130.*令牌.*删除.*重新添加')
+        self.assertTrue(handler.close_connection)
 
     def test_removing_closes_the_forward_and_forgets_the_token(self):
         self.relays.add('130', 'jianguo@10.96.184.130')

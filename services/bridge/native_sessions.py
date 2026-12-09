@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -796,10 +798,20 @@ def _claude_node(row):
     if queued:
         role = shown = 'user'
         shown_id, text = queued
+    elif role == 'system' and row.get('subtype') == 'local_command' and not meta:
+        content = row.get('content') or ''
+        match = re.fullmatch(r'<local-command-(?:stdout|stderr)>([\s\S]*)</local-command-(?:stdout|stderr)>', content.strip()) if isinstance(content, str) else None
+        if match:
+            role = shown = 'assistant'
+            text, stop = match[1][:30000], 'end_turn'
     elif role in ('user', 'assistant') and not meta:
         message = row.get('message', {})
         if isinstance(message, dict):
             text, stop = claude_text(row)[:30000], message.get('stop_reason')
+            command_name = re.search(r'<command-name>(/[^<]+)</command-name>', text) if role == 'user' and row.get('entrypoint') == 'sdk-cli' else None
+            if command_name:
+                command_args = re.search(r'<command-args>([\s\S]*?)</command-args>', text)
+                text = command_name[1] + (' ' + command_args[1].strip() if command_args and command_args[1].strip() else '')
             note = claude_notice(row, text) if role == 'user' else None
             if note is not None:
                 text, shown = note, 'system'
@@ -1030,13 +1042,43 @@ def codex_rollout(path, session_id):
     return result
 
 
+@lru_cache(maxsize=4)
+def _has_turn_speed(binary, _modified):
+    # Older app-servers silently ignore unknown turn/start fields. Probe this build once.
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([binary, 'app-server', 'generate-json-schema', '--out', folder],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            schema = Path(folder) / 'v2/TurnStartParams.json'
+            return 'serviceTierForTurn' in json.loads(schema.read_bytes()).get('properties', {})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def codex_turn_speed_available():
+    try:
+        binary = codex_binary()
+        return _has_turn_speed(binary, Path(binary).stat().st_mtime_ns)
+    except (OSError, RuntimeError):
+        return False
+
+
 def models():
     result = [{'id': 'default', 'name': 'Codex 默认', 'provider': 'codex'}]
     try:
         data = json.loads((HOME / '.codex/models_cache.json').read_text())
+        supports_speed = codex_turn_speed_available()
         for model in data.get('models', []):
             if model.get('slug') and model.get('visibility', 'list') == 'list':
-                result.append({'id': model['slug'], 'name': model.get('display_name') or model['slug'], 'provider': 'codex'})
+                entry = {'id': model['slug'], 'name': model.get('display_name') or model['slug'], 'provider': 'codex'}
+                tiers = model.get('service_tiers')
+                if isinstance(tiers, list):
+                    fast = next((t['id'] for t in tiers if isinstance(t, dict) and t.get('id') in ('priority', 'fast')), None)
+                else:
+                    fast = 'fast' if 'fast' in (model.get('additional_speed_tiers') or []) else None
+                if fast and supports_speed:
+                    entry['fast_tier'] = fast
+                result.append(entry)
     except (OSError, ValueError):
         pass
     return result

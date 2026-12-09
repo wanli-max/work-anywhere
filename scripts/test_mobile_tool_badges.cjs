@@ -41,8 +41,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 
  // On Codex the count matches the 未读消息 section; opening one of them counts it as seen.
  await tool('codex').click();
- await page.waitForFunction(()=>document.querySelector('#completedTasks'));
- assert.equal(await page.locator('#completedTasks .activity-heading').innerText(),'未读消息 · 2');
+ await page.waitForFunction(()=>document.querySelector('#runningTasks'));
+ assert.equal(await page.locator('#runningTasks .activity-heading').innerText(),'运行与未读 · 2');
  await page.evaluate(n=>{const f=findThread(n);return openThread(f.project,f.thread)},id(1));
  await page.waitForFunction(()=>document.querySelector('#providerSwitch [data-provider="codex"] .tool-unread')?.textContent==='1');
  assert.equal(await badge('claude'),'1','other tools keep their counts');

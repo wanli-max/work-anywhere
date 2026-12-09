@@ -1,5 +1,6 @@
 """Single-project Claude Code bridge. Private loopback API, per-device token."""
 from collections import deque
+from contextlib import contextmanager
 import hmac
 import json
 import os
@@ -14,9 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from image_attachments import prepare_attachments, MAX_REQUEST_BYTES
 from file_preview import PreviewError, preview_file, normalize_message_links
 import native_sessions
+import codex_native
+import claude_commands
 import gemini_import
 from claude_account import ClaudeAccount, CodexAccount, GeminiAccount, gemini_signed_out
 import relays
+from account_details import AccountDetails, read_codex, read_claude, read_gemini
 import subprocess
 import threading
 import time
@@ -43,6 +47,12 @@ GEMINI_ACCOUNT = GeminiAccount(CONFIG['gemini'], str(ROOT)) if GEMINI and CONFIG
 # Internal-network devices this machine passes requests on to (settings 「内网设备」).
 RELAYS = relays.Relays(STATE_FILE.with_name('relays.json'))
 CODEX_ACCOUNT = CodexAccount(native_sessions.codex_binary) if MULTI else None
+ACCOUNT_DETAILS = AccountDetails({
+    'claude': lambda: read_claude(CONFIG['claude'], str(ROOT)),
+    **({'codex': lambda: read_codex(native_sessions.codex_binary)} if MULTI else {}),
+    **({'gemini': lambda: read_gemini(signed_out=bool(GEMINI_ACCOUNT.usage.get('signedOut')))} if GEMINI_ACCOUNT is not None else {}),
+})
+CLAUDE_COMMANDS = claude_commands.Catalog()
 MAX_WORKERS = max(1, min(8, int(CONFIG.get('max_workers', 4))))
 CODEX_OPEN_ELSEWHERE = '这条 Codex 会话在电脑上的 VS Code 里开着，Codex 不允许两边同时打开同一个会话。请先在电脑上关掉它，再从网页继续。'
 GEMINI_SIGN_IN = 'Gemini 未登录，请在这台电脑上运行 agy 登录后重试'
@@ -54,6 +64,8 @@ STEER_ANSWER_WAIT = 3  # seconds a Codex task whose turn is over still waits for
 # for putting a message into its turn
 RUNNING = {}
 MAX_FINISHED_JOBS = 200
+NATIVE_MESSAGE_TAIL = 200  # a Claude or Codex session whose history is read from its file
+MAX_THREAD_MESSAGES = 2000  # one whose history is (or merges) the bridge's own copy
 # 权限 (the model menu): how freely a web turn's CLI may act. full 完全放权, auto 自动审核, edits 自动接受改文件,
 # ask 每步需批准. Gemini (agy) has no way to ask the web, so its turns always run with full access.
 PERMISSIONS = ('full', 'auto', 'edits', 'ask')
@@ -221,8 +233,25 @@ def prune_jobs():
         STATE['jobs'].pop(stale['id'], None)
 
 
+def trim_messages():
+    """The state file is rewritten on every save, so each thread's own copy of its messages is kept bounded. A Claude or
+    Codex session read from its file needs only a recent tail (its running turn, its last reply); the others keep much
+    more, cut where a prompt starts: Gemini pairs the bridge's turns with its transcript by their prompts."""
+    goals_by_thread = codex_native.read_goals_sqlite() if MULTI else {}
+    for item in STATE['threads'].values():
+        messages = item.get('messages')
+        if not messages or len(messages) <= NATIVE_MESSAGE_TAIL:
+            continue
+        if item.get('native_path') and item.get('provider', 'claude') in ('claude', 'codex'):
+            del messages[:-NATIVE_MESSAGE_TAIL]
+        elif len(messages) > MAX_THREAD_MESSAGES:
+            start = len(messages) - MAX_THREAD_MESSAGES
+            del messages[:next((i for i in range(start, -1, -1) if messages[i].get('role') == 'user'), start)]
+
+
 def save(changes=None, thread_ids=None):
     prune_jobs()
+    trim_messages()
     STATE['revision'] += 1
     temporary = STATE_FILE.with_suffix('.tmp')
     temporary.write_text(json.dumps(STATE, ensure_ascii=False), encoding='utf-8')
@@ -236,18 +265,101 @@ def project_id(provider, cwd):
     return PROJECT_ID if provider == 'claude' and cwd == str(ROOT) else str(uuid.uuid5(uuid.NAMESPACE_URL, provider + ':' + cwd))
 
 
+def project_component(name):
+    return (isinstance(name, str) and name and not name.startswith('.') and '/' not in name
+            and name.isprintable() and len(os.fsencode(name)) <= 255)
+
+
+@contextmanager
+def project_directory(path, ensure_workspace=False):
+    parts = path.split('/') if isinstance(path, str) and path else []
+    if not isinstance(path, str) or len(path) > 4096 or not all(map(project_component, parts)):
+        raise ValueError('请选择主目录下的有效文件夹')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(native_sessions.HOME, flags)
+    try:
+        if ensure_workspace:
+            try:
+                os.mkdir('workspace', mode=0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+        for name in parts:
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def project_children(path):
+    with project_directory(path) as fd, os.scandir(fd) as entries:
+        names = [entry.name for entry in entries
+                 if project_component(entry.name) and entry.is_dir(follow_symlinks=False)]
+    return sorted(names, key=lambda name: (name.casefold(), name))
+
+
+def managed_project_paths():
+    try:
+        paths = {'workspace/' + name for name in project_children('workspace')}
+    except OSError:
+        paths = set()
+    for path in STATE.get('project_paths', []):
+        try:
+            with project_directory(path):
+                paths.add(path)
+        except (OSError, ValueError):
+            continue
+    return paths
+
+
+def manage_project(payload):
+    action = payload.get('action')
+    with LOCK:
+        if action == 'create':
+            name = payload.get('name')
+            if not project_component(name) or name != name.strip():
+                raise ValueError('请输入有效的文件夹名称，首尾不能有空格')
+            with project_directory('workspace', ensure_workspace=True) as parent:
+                os.mkdir(name, mode=0o700, dir_fd=parent)
+            path = 'workspace/' + name
+            publish_changes({'projects': True})
+        elif action == 'add':
+            path = payload.get('path')
+            if not path:
+                raise ValueError('请选择要添加的文件夹')
+            with project_directory(path):
+                registered = STATE.get('project_paths', [])
+                if path not in registered and not (path.startswith('workspace/') and path.count('/') == 1):
+                    STATE['project_paths'] = [*registered, path]
+                    try:
+                        save({'projects': True})
+                    except OSError:
+                        STATE['project_paths'] = registered
+                        raise
+        else:
+            raise ValueError('未知的项目操作')
+        root = str(native_sessions.HOME / path)
+        return {'root': root, 'projects': [p for p in catalog().values() if p['root'] == root]}
+
+
 def catalog():
     roots = {('claude', str(ROOT))}
     if MULTI:
         roots.add(('codex', str(ROOT)))
     if GEMINI:
         roots.add(('gemini', str(ROOT)))
+    if MULTI:
+        providers = [provider for provider, _ in roots]
+        for path in managed_project_paths():
+            roots.update((provider, str(native_sessions.HOME / path)) for provider in providers)
     for entry in CONFIG.get('projects', []):
         root = native_sessions.allowed_root(entry.get('root'))
         if root and Path(root).is_dir():
             for provider in entry.get('providers', ['claude']):
                 if provider == 'claude' or (provider == 'codex' and MULTI) or (provider == 'gemini' and GEMINI):
                     roots.add((provider, root))
+    goals_by_thread = codex_native.read_goals_sqlite() if MULTI else {}
     for item in STATE['threads'].values():
         roots.add((item.get('provider', 'claude'), item.get('cwd', str(ROOT))))
     return {project_id(provider, cwd): {'id': project_id(provider, cwd), 'provider': provider, 'root': cwd,
@@ -289,6 +401,7 @@ def recover_gemini_continuations():
     for job in STATE['jobs'].values():
         prompts.setdefault(job['thread_id'], []).append(job.get('input_text', ''))
     changed = set()
+    goals_by_thread = codex_native.read_goals_sqlite() if MULTI else {}
     for item in STATE['threads'].values():
         if item.get('provider') != 'gemini' or item.get('desktop_only') or item.get('continued_from'):
             continue
@@ -325,6 +438,7 @@ def snapshot():
     for j in STATE['jobs'].values():
         if j['status'] in ('running', 'waiting'):
             jobs_by_thread.setdefault(j['thread_id'], []).append(j)
+    goals_by_thread = codex_native.read_goals_sqlite() if MULTI else {}
     for item in STATE['threads'].values():
         provider = item.get('provider', 'claude')
         cwd = item.get('cwd', str(ROOT))
@@ -360,11 +474,16 @@ def snapshot():
         thread.update(provider=provider, status={'type': 'active' if active else 'idle'},
                       runtime_phase='running' if running else 'waiting' if waiting else 'idle',
                       queued_count=sum(j['status'] == 'waiting' for j in jobs), cwd=cwd)
+        if provider == 'codex':
+            goal = goals_by_thread.get(item.get('native_id') or item['id']) or item.get('goal')
+            if goal:
+                thread['goal'] = goal
         if item.get('permission', 'full') != 'full':
             thread['permission'] = item['permission']
-        pending = sum(a['status'] == 'pending' for j in jobs for a in j.get('approvals', ()))
+        pending = [a for j in jobs for a in j.get('approvals', ()) if a['status'] == 'pending']
         if pending:
-            thread['approvals_pending'] = pending  # the turn waits for the user to allow or deny something
+            thread['approvals_pending'] = len(pending)  # the turn waits for the user to allow or deny something
+            thread['approval_at'] = max(a.get('created_at', 0) for a in pending)  # the newest, for phone notifications
         projects[project_id(provider, cwd)]['threads'].append(thread)
     for project in projects.values():
         project['threads'].sort(key=lambda t: t['updated_at'], reverse=True)
@@ -372,7 +491,7 @@ def snapshot():
     signed_out = bool(GEMINI and GEMINI_ACCOUNT is not None and GEMINI_ACCOUNT.usage.get('signedOut'))
     gemini = {'id': 'gemini', 'name': 'Gemini · 待登录', 'ready': False, 'status': 'signed_out'} if signed_out else \
         {'id': 'gemini', 'name': 'Gemini', 'ready': GEMINI}
-    return {'image_paste': True, 'file_attachments': True, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True,
+    return {'image_paste': True, 'file_attachments': True, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
             'providers': [{'id': 'claude', 'name': 'Claude Code', 'ready': True}, {'id': 'codex', 'name': 'Codex', 'ready': MULTI},
                           gemini], 'projects': list(projects.values()),
             **({'relays': RELAYS.listing()} if RELAYS.items else {})}
@@ -490,8 +609,15 @@ def active_thread_monitor():
 
 
 def native_monitor():
+    known_paths = None
     while True:
         try:
+            if MULTI:
+                with LOCK:
+                    paths = managed_project_paths()
+                if known_paths is not None and paths != known_paths:
+                    publish_changes({'projects': True})
+                known_paths = paths
             refresh_native()
         except Exception as exc:
             print('Native history refresh failed:', type(exc).__name__, flush=True)
@@ -594,8 +720,21 @@ def submit(thread_id, payload, project=None):
         raise ValueError('任务内容为空或过长')
     provider = STATE['threads'].get(thread_id, {}).get('provider', 'claude') if thread_id else (project or {}).get('provider', 'claude')
     mode = payload.get('mode', 'immediate')
-    if model not in {m['id'] for m in model_catalog() if m['provider'] == provider} or mode not in ('immediate', 'queue', 'steer'):
+    command = claude_commands.parse(text) if provider == 'claude' else None
+    if command and command[0] in claude_commands.BLOCKED:
+        raise ValueError(claude_commands.BLOCKED[command[0]])
+    if command and mode == 'steer':
+        mode = 'queue'  # commands execute between turns, never inside an unrelated model turn
+    available = {m['id']: m for m in model_catalog() if m['provider'] == provider}
+    if model not in available or mode not in ('immediate', 'queue', 'steer'):
         raise ValueError('无效模型或执行模式')
+    speed = payload.get('speed')
+    if speed is not None:
+        if provider != 'codex' or speed not in ('standard', 'fast'):
+            raise ValueError('无效的 Codex 速度')
+        candidates = available.values() if model == 'default' else [available[model]]
+        if speed == 'fast' and not any(m.get('fast_tier') for m in candidates):
+            raise ValueError('当前模型未提供 Fast，请选择其他模型或标准速度')
     if thread_id is not None and thread_id not in STATE['threads']:
         raise KeyError('会话不存在')
     permission = payload.get('permission') or (STATE['threads'][thread_id].get('permission', 'full') if thread_id else 'full')
@@ -614,9 +753,10 @@ def submit(thread_id, payload, project=None):
     busy = bool(thread_id) and any(j['thread_id'] == thread_id and j['status'] in ('running', 'waiting') for j in STATE['jobs'].values())
     if busy and mode == 'immediate':
         raise RuntimeError('这条会话正在执行，请选择排队执行')
+    mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
     text, image_paths = prepare_attachments(text, payload.get('images'), STATE_FILE.parent / 'images', payload.get('files'))
     if busy and mode == 'steer':
-        steered = steer_running_job(thread_id, text, model, image_paths)
+        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions)
         if steered:
             return steered
     draft = None
@@ -645,22 +785,51 @@ def submit(thread_id, payload, project=None):
                                      'updated_at': time.time(), 'model': model, 'resumable': False, 'messages': [], 'provider': provider, 'cwd': cwd,
                                      'permission': permission,
                                      **({'continued_from': source_id, 'native_import_source': source_id} if source_id is not None else {})}
+    if STATE['threads'][thread_id].pop('untitled', False):
+        STATE['threads'][thread_id]['title'] = text.strip().splitlines()[0][:80]  # a new session left unnamed: its first message names it
     job_id = uuid.uuid4().hex
     STATE['threads'][thread_id]['permission'] = permission  # the page shows the session's mode; the next turn keeps it
     sent_at = STATE['threads'][thread_id]['last_message_at'] = time.time()
     STATE['jobs'][job_id] = {'id': job_id, 'thread_id': thread_id, 'status': 'waiting',
                              'input_text': text, 'image_paths': image_paths, 'model': model, 'created_at': sent_at, 'permission': permission,
+                             **({'speed': speed} if speed else {}),
+                             **({'mentions': mentions} if mentions else {}),
+                             **({'goal_mode': True} if payload.get('goal_mode') else {}),
                              **({'draft_text': draft} if draft is not None else {})}
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     # A message meant for the running turn that could not go into it waits for the next turn instead, and says so.
     return {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting', **({'steer': 'queued'} if busy and mode == 'steer' else {})}
 
 
-def codex_input(text, image_paths):
-    return [{'type': 'text', 'text': text}] + [{'type': 'localImage', 'path': path} for path in image_paths]
+def create_thread(payload, project):
+    """新建会话 (the CLI workspace): an empty session with the name given, 新会话 until its first message names it. Nothing
+    runs: the first message sent to it starts the CLI session like any send (submit). Called under LOCK."""
+    title = payload.get('title')
+    if not isinstance(title, str) or len(title.strip()) > 80 or re.search(r'[\x00-\x1f\x7f]', title):
+        raise ValueError('会话名称最多 80 字，且只能一行')
+    if 'continue_from' in payload:
+        raise ValueError('接续会话需要第一条消息')
+    provider = project.get('provider', 'claude')
+    model = payload.get('model') or 'default'
+    if model not in {m['id'] for m in model_catalog() if m['provider'] == provider}:
+        raise ValueError('无效模型')
+    permission = payload.get('permission') or 'full'
+    if permission not in PERMISSIONS:
+        raise ValueError('无效的权限模式')
+    cwd = project.get('root', str(ROOT))
+    if not Path(cwd).is_dir():
+        raise ValueError('项目目录已不存在，只能查看历史')
+    title, thread_id = title.strip(), str(uuid.uuid4())
+    # A name given is kept like a rename (title_override): native discovery and later turns never replace it.
+    STATE['threads'][thread_id] = {'id': thread_id, 'title': title or '新会话', 'updated_at': time.time(), 'model': model,
+                                   'resumable': False, 'messages': [], 'provider': provider, 'cwd': cwd,
+                                   'permission': 'full' if provider == 'gemini' else permission,
+                                   **({'title_override': title} if title else {'untitled': True})}
+    save({'projects': True}, thread_ids={thread_id})
+    return {'thread_id': thread_id, 'title': STATE['threads'][thread_id]['title'], 'status': 'idle'}
 
 
-def steer_running_job(thread_id, text, model, image_paths=None):
+def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, mentions=None):
     """Put a message into the thread's running turn, like typing while the CLI works; None when that turn cannot take it.
     Called under LOCK, and only records the message: `_deliver` writes it to the CLI afterwards, outside LOCK (see
     post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer. agy runs every message it reads as
@@ -668,14 +837,16 @@ def steer_running_job(thread_id, text, model, image_paths=None):
     took it (Claude replays it, Codex adds its userMessage item)."""
     running = next((j for j in STATE['jobs'].values() if j['thread_id'] == thread_id and j['status'] == 'running'), None)
     handle = RUNNING.get(running['id']) if running and not running.get('cancel_requested') else None
-    if not handle or not handle.get('steer'):
+    # A steer cannot change an active turn’s service tier. Queue an explicit speed change.
+    if not handle or not handle.get('steer') or speed != running.get('speed'):
         return None
     # Claude records the message under the id it was sent with, so history finds this copy in the session file.
     message_id, steer = str(uuid.uuid4()), handle['steer']
     STATE['threads'][thread_id]['messages'].append({'id': message_id, 'role': 'user', 'text': text})
     item = STATE['threads'][thread_id]
     item['updated_at'] = item['last_message_at'] = time.time()
-    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'image_paths': image_paths or [], 'model': model, 'at': time.time(), 'writing': True})
+    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True,
+                                             **({'speed': speed} if speed else {})})
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     return {'job_id': running['id'], 'thread_id': thread_id, 'status': 'steered', 'message_id': message_id,
             '_deliver': lambda: steer(text, message_id)}
@@ -742,7 +913,10 @@ def requeue_steer(job, message_id):
     queued_id = uuid.uuid4().hex
     STATE['jobs'][queued_id] = {'id': queued_id, 'thread_id': job['thread_id'], 'status': 'waiting', 'input_text': record['text'],
                                 'image_paths': record.get('image_paths', []),
-                                'model': record.get('model') or job['model'], 'created_at': record['at']}
+                                **({'mentions': record['mentions']} if record.get('mentions') else {}),
+                                'model': record.get('model') or job['model'], 'created_at': record['at'],
+                                **({'speed': record['speed']} if record.get('speed') else {}),
+                                **({'permission': job['permission']} if job.get('permission') else {})}
     record['queued_as'] = queued_id
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={job['thread_id']})
 
@@ -806,7 +980,8 @@ def describe_codex_request(method, params, file_item=None):
 
 
 def add_approval(job, handle, approval, respond):
-    """Hold a request the CLI is waiting on until the page answers it; `respond(decision)` gives the CLI the answer."""
+    """Hold a request the CLI is waiting on until the page answers it; `respond(decision)` gives the CLI the answer
+    and says whether it could (False, OSError or ValueError: the CLI no longer reads its input)."""
     with LOCK:
         approval.update(status='pending', created_at=time.time())
         job.setdefault('approvals', []).append(approval)
@@ -816,7 +991,8 @@ def add_approval(job, handle, approval, respond):
 
 def answer_approval(thread_id, approval_id, decision):
     """The page's answer to a pending request: allow, allow_session (this tool or kind for the rest of the session's run)
-    or deny. None when there is no such pending request (answered meanwhile, or its turn is over)."""
+    or deny. None when there is no such pending request (answered meanwhile, or its turn is over), or when the answer
+    could not reach the CLI: then the request is over unanswered."""
     with LOCK:
         job = next((j for j in STATE['jobs'].values() if j['thread_id'] == thread_id and j['status'] == 'running'), None)
         approval = next((a for a in (job or {}).get('approvals', ()) if a['id'] == approval_id and a['status'] == 'pending'), None)
@@ -824,13 +1000,17 @@ def answer_approval(thread_id, approval_id, decision):
         respond = handle.get('answers', {}).pop(approval_id, None) if approval and handle else None
         if respond is None:
             return None
-        approval.update(status='denied' if decision == 'deny' else 'allowed', decision=decision, answered_at=time.time())
-        save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     try:
-        respond(decision)  # outside LOCK: it writes to the CLI
+        written = respond(decision)  # outside LOCK: it writes to the CLI
     except (OSError, ValueError):
-        pass
-    return public_approval(approval)
+        written = False
+    with LOCK:
+        if written:
+            approval.update(status='denied' if decision == 'deny' else 'allowed', decision=decision, answered_at=time.time())
+        else:
+            approval['status'] = 'expired'
+        save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
+    return public_approval(approval) if written else None
 
 
 def public_approval(approval):
@@ -863,9 +1043,15 @@ def execute(job):
                                      'text': '原 Gemini 会话记录已不存在，已开新会话继续'})
             save({'history': True}, thread_ids={thread_id})
     cwd = Path(item.get('cwd', str(ROOT)))
-    permission = job.get('permission', 'full') if provider != 'gemini' else 'full'
+    # A job without a mode of its own runs in the session's: never more freely than the user chose.
+    permission = (job.get('permission') or item.get('permission', 'full')) if provider != 'gemini' else 'full'
     result = None
     process = None
+    command_timer = None
+    native_command = claude_commands.parse(job['input_text']) if provider == 'claude' else None
+    command_validated = not native_command
+    compact_completed = False
+    compact_error = None
     last_assistant_id = None
     steer_calls = {}  # Codex turn/steer request id -> (message id, Event set once Codex has answered)
     try:
@@ -904,6 +1090,8 @@ def execute(job):
         if job.get('cancel_requested'):
             raise RuntimeError('已停止')
         if provider == 'codex':
+            if job.get('speed') and not native_sessions.codex_turn_speed_available():
+                raise RuntimeError('本机 Codex 版本不支持选择速度，请升级后重试')
             command = [native_sessions.codex_binary(), 'app-server', '--stdio']
         elif provider == 'gemini':
             # The prompt goes on stdin: command lines are readable by every user on a shared host.
@@ -951,10 +1139,12 @@ def execute(job):
                 with rpc_lock:
                     process.stdin.write(json.dumps(message, ensure_ascii=False) + '\n')
                     process.stdin.flush()
-            send_rpc({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {
-                'name': 'workanywhere', 'title': 'Work Anywhere', 'version': '0.1.0'}}})
+            send_rpc({'id': 1, 'method': 'initialize', 'params': {
+                'clientInfo': {'name': 'workanywhere', 'title': 'Work Anywhere', 'version': '0.1.0'},
+                'capabilities': {'experimentalApi': True}}})
             send_rpc({'method': 'initialized'})
             codex_thread_id, turn_id = native_id, None
+            goal_state = {'goal': item.get('goal'), 'awaiting_continuation': False, 'check_due': None}
             steer_lock = threading.Lock()  # held while a steer is written, so none goes to the stdin closed below
             calls_lock = threading.Lock()  # for steer_state and steer_calls; never held while writing
             steer_state = {'open': False, 'next': 100}  # turn/steer request ids start above the fixed ones
@@ -973,7 +1163,7 @@ def execute(job):
                     try:
                         send_rpc({'id': call, 'method': 'turn/steer', 'params': {
                             'threadId': codex_thread_id, 'expectedTurnId': turn_id, 'clientUserMessageId': message_id,
-                            'input': codex_input(text, next((record.get('image_paths', []) for record in job.get('steers', []) if record['id'] == message_id), []))}})
+                            'input': codex_native.build_codex_input(text, next((record.get('mentions', []) for record in job.get('steers', []) if record['id'] == message_id), []), image_paths=next((record.get('image_paths', []) for record in job.get('steers', []) if record['id'] == message_id), []))}})
                     except (OSError, ValueError):
                         with calls_lock:
                             steer_calls.pop(call, None)
@@ -1004,10 +1194,24 @@ def execute(job):
             threading.Thread(target=read_codex, daemon=True).start()
             def codex_lines():
                 while True:
+                    deadlines = [t for t in (answers_due, goal_state['check_due']) if t is not None]
+                    timeout = max(0.05, min(deadlines) - time.monotonic()) if deadlines else None
                     try:
-                        line = codex_out.get(timeout=None if answers_due is None else max(0, answers_due - time.monotonic()))
+                        line = codex_out.get(timeout=timeout)
                     except queue.Empty:
-                        return  # unanswered in time: the task ends, and those messages wait for the next turn
+                        now_m = time.monotonic()
+                        if answers_due is not None and now_m >= answers_due:
+                            return  # unanswered in time: the task ends, and those messages wait for the next turn
+                        if goal_state['check_due'] is not None and now_m >= goal_state['check_due']:
+                            goal_state['check_due'] = None
+                            if job.get('cancel_requested'):
+                                return
+                            # Re-check authoritative goal status on the persistent app-server connection.
+                            try:
+                                send_rpc({'id': 8, 'method': 'thread/goal/get', 'params': {'threadId': codex_thread_id}})
+                            except OSError:
+                                return
+                        continue
                     if line is None:
                         return
                     yield line
@@ -1028,6 +1232,7 @@ def execute(job):
                             else:
                                 answer = {'decision': {'allow': 'accept', 'allow_session': 'acceptForSession', 'deny': 'decline'}[decision]}
                             send_rpc({'id': rid, 'result': answer})
+                            return True
                         approval = describe_codex_request(rpc_method, rpc_params, codex_files.get(rpc_params.get('itemId')))
                         approval['id'] = f"{job['id'][:12]}-{event['id']}"
                         add_approval(job, handle, approval, respond)
@@ -1086,7 +1291,7 @@ def execute(job):
                         save({})
                     turn_params = {
                         'threadId': codex_thread_id,
-                        'input': codex_input(job['input_text'], job.get('image_paths', [])),
+                        'input': codex_native.build_codex_input(job['input_text'], job.get('mentions') or [], image_paths=job.get('image_paths') or []),
                         'cwd': str(cwd),
                         'approvalPolicy': approval_policy,
                         'sandboxPolicy': sandbox_policy,
@@ -1094,6 +1299,16 @@ def execute(job):
                     }
                     if job['model'] != 'default':
                         turn_params['model'] = job['model']
+                    if job.get('speed') == 'standard':
+                        turn_params['serviceTierForTurn'] = 'default'
+                    elif job.get('speed') == 'fast':
+                        # The native default and a resumed thread can resolve to different models.
+                        selected = event['result'].get('model') or job['model']
+                        tier = next((m.get('fast_tier') for m in native_sessions.models() if m['id'] == selected), None)
+                        if not tier:
+                            result = {'is_error': True, 'error': '当前模型未提供 Fast，请选择其他模型或标准速度'}
+                            break
+                        turn_params['serviceTierForTurn'] = tier
                     send_rpc({'id': 3, 'method': 'turn/start', 'params': turn_params})
                     continue
                 if event.get('id') == 3:
@@ -1115,8 +1330,64 @@ def execute(job):
                         if stop_now:
                             handle['interrupt']()
                     continue
+                if event.get('id') == 8:
+                    g = codex_native.normalize_goal((event.get('result') or {}).get('goal')) if 'result' in event else None
+                    goal_state['goal'] = g
+                    with LOCK:
+                        item['goal'] = g
+                        save({'projects': True, 'history': True}, thread_ids={thread_id})
+                    if g and g.get('status') == 'active' and not job.get('cancel_requested'):
+                        # Keep persistent app-server alive while native Goal stays active across turns.
+                        goal_state['awaiting_continuation'] = True
+                        goal_state['check_due'] = time.monotonic() + 12.0
+                        continue
+                    goal_state['awaiting_continuation'] = False
+                    goal_state['check_due'] = None
+                    with calls_lock:
+                        steers_left = bool(steer_calls)
+                    if not steers_left:
+                        break
+                    answers_due = time.monotonic() + STEER_ANSWER_WAIT
+                    continue
                 method = event.get('method')
                 params = event.get('params') or {}
+                if method == 'thread/goal/updated' and params.get('threadId') in (None, codex_thread_id):
+                    g = codex_native.normalize_goal(params.get('goal'))
+                    goal_state['goal'] = g
+                    with LOCK:
+                        item['goal'] = g
+                        item['updated_at'] = time.time()
+                        save({'projects': True, 'history': True}, thread_ids={thread_id})
+                    if goal_state['awaiting_continuation'] and (not g or g.get('status') != 'active'):
+                        goal_state['awaiting_continuation'] = False
+                        goal_state['check_due'] = None
+                        break
+                    continue
+                if method == 'thread/goal/cleared' and params.get('threadId') in (None, codex_thread_id):
+                    goal_state['goal'] = None
+                    with LOCK:
+                        item.pop('goal', None)
+                        item['updated_at'] = time.time()
+                        save({'projects': True, 'history': True}, thread_ids={thread_id})
+                    if goal_state['awaiting_continuation']:
+                        goal_state['awaiting_continuation'] = False
+                        goal_state['check_due'] = None
+                        break
+                    continue
+                if method == 'turn/started' and params.get('threadId') in (None, codex_thread_id):
+                    new_turn_id = (params.get('turn') or {}).get('id')
+                    if new_turn_id:
+                        turn_id = new_turn_id
+                        goal_state['awaiting_continuation'] = False
+                        goal_state['check_due'] = None
+                        interrupt = {'id': 4, 'method': 'turn/interrupt', 'params': {'threadId': codex_thread_id, 'turnId': turn_id}}
+                        with calls_lock:
+                            steer_state['open'] = True
+                        with LOCK:
+                            handle['interrupt'] = lambda intr=interrupt: send_rpc(intr)
+                    continue
+                if method == 'item/started' and (params.get('item') or {}).get('type') == 'fileChange':
+                    codex_files[params['item'].get('id') or 'file'] = params['item']  # subagents ask about theirs too
                 if params.get('threadId') not in (None, codex_thread_id):
                     continue  # a subagent's events come on the same connection under its own thread id
                 if method in ('item/started', 'item/completed') and (params.get('item') or {}).get('type') == 'userMessage':
@@ -1135,7 +1406,6 @@ def execute(job):
                             emit_stream_delta(thread_id, msg_id, '$ ' + str(cmd).strip()[:1000] + '\n', phase='command', role='command')
                     elif stype == 'fileChange':
                         item_id = sitem.get('id') or 'file'
-                        codex_files[item_id] = sitem
                         msg_id = 'cmd:' + item_id  # the id its history row has
                         emit_stream_delta(thread_id, msg_id, native_sessions.format_tool_summary('fileChange', sitem), phase='command', role='command')
                 elif method == 'item/commandExecution/outputDelta':
@@ -1190,6 +1460,16 @@ def execute(job):
                     with calls_lock:
                         steer_state['open'] = False
                         steers_left = bool(steer_calls)
+                    has_active_goal = (
+                        status == 'completed'
+                        and not job.get('cancel_requested')
+                        and (job.get('goal_mode') or (goal_state['goal'] and goal_state['goal'].get('status') == 'active')
+                             or codex_native.read_goals_sqlite().get(codex_thread_id, {}).get('status') == 'active')
+                    )
+                    if has_active_goal:
+                        # Do not mistake a single completed turn for Goal completion: verify via thread/goal/get.
+                        send_rpc({'id': 8, 'method': 'thread/goal/get', 'params': {'threadId': codex_thread_id}})
+                        continue
                     if not steers_left:
                         break
                     answers_due = time.monotonic() + STEER_ANSWER_WAIT  # read on until Codex has answered the steer requests still out
@@ -1234,12 +1514,13 @@ def execute(job):
                     # Answers to Claude's permission requests go in on stdin, like the messages sent into its turn.
                     with steer_lock:
                         if not input_open[0]:
-                            return
+                            return False
                         try:
                             process.stdin.write(json.dumps(message, ensure_ascii=False) + '\n')
                             process.stdin.flush()
                         except (OSError, ValueError):
-                            pass
+                            return False
+                        return True
                 def steer(text, message_id):
                     # Until its first result Claude takes a message in at its next step (or, when the turn has just
                     # ended, as one more turn before it exits). Then stdin is closed, and the message gets queued.
@@ -1252,10 +1533,23 @@ def execute(job):
                         except (OSError, ValueError):
                             return False
                         return True
-                process.stdin.write(claude_input(job['input_text']))
-                process.stdin.flush()
-                with LOCK:
-                    handle['steer'] = steer
+                if native_command:
+                    def command_timeout():
+                        try:
+                            if process.poll() is None and isinstance(process.pid, int) and process.pid > 1:
+                                os.killpg(process.pid, signal.SIGTERM)
+                        except (OSError, ProcessLookupError):
+                            pass
+                    command_timer = threading.Timer(20, command_timeout)
+                    command_timer.daemon = True
+                    command_timer.start()
+                    write_control({'type': 'control_request', 'request_id': 'native-command',
+                                   'request': {'subtype': 'initialize'}})
+                else:
+                    process.stdin.write(claude_input(job['input_text']))
+                    process.stdin.flush()
+                    with LOCK:
+                        handle['steer'] = steer
             claude_allowed = set()  # tools answered 本会话都允许 in this run
             gemini_steps = {}
             gemini_cmd_steps = {}
@@ -1372,18 +1666,82 @@ def execute(job):
                     def reply(decision, request_id=request_id, tool_input=tool_input):
                         body = ({'behavior': 'deny', 'message': '用户在网页上拒绝了这个操作'} if decision == 'deny' else
                                 {'behavior': 'allow', 'updatedInput': tool_input})
-                        write_control({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': request_id, 'response': body}})
+                        return write_control({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': request_id, 'response': body}})
                     if tool in CLAUDE_ALWAYS_ALLOWED or tool in claude_allowed:
                         reply('allow')
                         continue
-                    def respond(decision, tool=tool, reply=reply):
+                    asked = describe_claude_request(tool, tool_input)
+                    if not input_open[0]:
+                        # Asked after the first result (in the extra turn for a message taken meanwhile): its input is
+                        # closed, so no answer can reach Claude. A note says so instead of a card nobody can answer.
+                        what = (asked['title'] + ' ' + (asked.get('path') or asked['detail']).split('\n')[0]).strip()[:160]
+                        note = {'id': f"{job['id']}:unanswered:{request_id}", 'role': 'system', 'phase': None,
+                                'text': '这一步需要批准，但这一轮已经结束，没有执行：' + what}
+                        with LOCK:
+                            job.setdefault('notes', []).append(note)
+                            item['messages'].append(dict(note))
+                            save({'history': True, 'jobs': True}, thread_ids={thread_id})
+                        continue
+                    def respond(decision, request_id=request_id, tool=tool, reply=reply):
                         if decision == 'allow_session':
                             claude_allowed.add(tool)  # this tool runs without asking for the rest of the turn
-                        reply(decision)
-                    add_approval(job, handle, {'id': request_id, **describe_claude_request(tool, tool_input)}, respond)
+                        written = reply(decision)
+                        if written and decision == 'allow_session':
+                            # Its requests already waiting (calls made side by side, subagents) are allowed as well.
+                            with LOCK:
+                                others = [a['id'] for a in job.get('approvals', ())
+                                          if a['status'] == 'pending' and a.get('tool') == tool and a['id'] != request_id]
+                            for other in others:
+                                answer_approval(thread_id, other, 'allow')
+                        return written
+                    add_approval(job, handle, {'id': request_id, 'tool': tool, **asked}, respond)
+                    continue
+                if event.get('type') == 'control_cancel_request':
+                    # Claude no longer waits for that answer (its call was cancelled): the card goes.
+                    with LOCK:
+                        handle['answers'].pop(event.get('request_id'), None)
+                        cancelled = [a for a in job.get('approvals', ()) if a['id'] == event.get('request_id') and a['status'] == 'pending']
+                        for approval in cancelled:
+                            approval['status'] = 'expired'
+                        if cancelled:
+                            save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
                     continue
                 if event.get('parent_tool_use_id'):
                     continue  # a subagent's own messages and tool calls, not this conversation's
+                if event.get('type') == 'control_response' and native_command and not command_validated:
+                    response = event.get('response') or {}
+                    if response.get('request_id') != 'native-command':
+                        continue
+                    command_timer.cancel()
+                    if response.get('subtype') != 'success':
+                        raise RuntimeError('无法读取原生指令列表，本次没有发送给模型。')
+                    native_command = claude_commands.validate(job['input_text'], response.get('response'))
+                    CLAUDE_COMMANDS.remember(CONFIG['claude'], str(cwd), response['response'])
+                    command_validated = True
+                    with LOCK:
+                        job['native_command'] = native_command[0]
+                        save({'jobs': True}, thread_ids={thread_id})
+                    process.stdin.write(claude_input(job['input_text']))
+                    process.stdin.flush()
+                    continue
+                if event.get('type') == 'system' and event.get('subtype') in ('status', 'compact_boundary'):
+                    if event.get('subtype') == 'compact_boundary':
+                        compact_completed = True
+                        metadata = event.get('compact_metadata') or {}
+                        pre = metadata.get('pre_tokens')
+                        note = '上下文压缩完成' + ('（压缩前 %s tokens）' % format(pre, ',') if isinstance(pre, int) and pre >= 0 else '')
+                        note += '，可继续当前会话。'
+                        with LOCK:
+                            record = {'id': job['id'] + ':compact', 'role': 'system', 'text': note}
+                            job.setdefault('notes', []).append(record)
+                            job['compaction'] = {'state': 'completed', **({'pre_tokens': pre} if isinstance(pre, int) and pre >= 0 else {})}
+                            save({'history': True, 'jobs': True}, thread_ids={thread_id})
+                        emit_stream_done(thread_id, job['id'] + ':compact', final_text=note, role='system')
+                    elif event.get('status') == 'compacting':
+                        emit_stream_delta(thread_id, job['id'] + ':compact', '正在压缩上下文…', role='system')
+                    elif event.get('compact_result') == 'failed':
+                        compact_error = str(event.get('compact_error') or '压缩未完成')[:180]
+                    continue
                 if event.get('type') == 'system' and event.get('subtype') == 'init':
                     with LOCK:
                         item['resumable'] = True
@@ -1484,6 +1842,10 @@ def execute(job):
             code = process.wait()
         if stderr_thread is not None:
             stderr_thread.join(timeout=1)
+        if native_command and not command_validated:
+            raise RuntimeError('原生指令初始化未完成，本次没有发送给模型。')
+        if native_command and native_command[0] == 'compact' and not compact_completed:
+            raise RuntimeError('未完成压缩：' + (compact_error or str((result or {}).get('result') or '未收到原生压缩完成记录'))[:180])
         if code or not result or result.get('is_error'):
             detail = ''
             if isinstance(result, dict):
@@ -1513,6 +1875,17 @@ def execute(job):
             elif final:
                 item['last_message_at'] = time.time()
                 item['messages'].append({'id': job['id'] + ':final', 'role': 'assistant', 'phase': 'final_answer', 'text': final[:30000]})
+            if native_command:
+                # Native commands can return text without persisting an assistant in the transcript.
+                # Keep the result in bridge notes so a history refresh cannot hide it.
+                if final:
+                    job.setdefault('notes', []).append({'id': last['id'] if last else job['id'] + ':final',
+                                                        'role': 'assistant', 'phase': 'final_answer', 'text': final[:30000]})
+                name, args = native_command
+                if name == 'model' and args in {m['id'] for m in model_catalog() if m['provider'] == 'claude'} and not re.search(r'not found|invalid|unavailable|error', final, re.I):
+                    item['model'] = args
+                if name == 'rename' and args and not re.search(r'error|invalid', final, re.I):
+                    item['title'] = args[:80]
             job['status'] = 'completed'
             item['resumable'] = True
     except Exception as exc:
@@ -1520,6 +1893,8 @@ def execute(job):
             job['status'] = 'cancelled' if job.get('cancel_requested') else 'failed'
             job['error'] = str(exc)[:250] if isinstance(exc, RuntimeError) else 'AI 进程启动失败，请检查桥接服务'
     finally:
+        if command_timer is not None:
+            command_timer.cancel()
         with LOCK:
             RUNNING.pop(job['id'], None)
             for approval in job.get('approvals', ()):
@@ -1617,6 +1992,7 @@ def rename_thread(thread_id, title):
         if item is None:
             raise KeyError(thread_id)
         if item.get('title_override') != title or item['title'] != title:
+            item.pop('untitled', None)  # named now: its first message no longer names it
             item.update(title=title, title_override=title)
             save({'projects': True}, thread_ids={thread_id})
     return {'ok': True, 'title': title}
@@ -1680,7 +2056,11 @@ def claim_job():
         return None
     job = waiting[0]
     job['status'] = 'running'
-    save({'projects': True, 'jobs': True}, thread_ids={job['thread_id']})
+    try:
+        save({'projects': True, 'jobs': True}, thread_ids={job['thread_id']})
+    except Exception:
+        job['status'] = 'waiting'  # not started: a later claim takes it again
+        raise
     return job
 
 
@@ -1699,12 +2079,30 @@ def fail_interrupted_jobs():
 
 def worker():
     while True:
-        with LOCK:
-            job = claim_job()
-            if not job:
-                LOCK.wait(5)
+        job = None
+        try:
+            with LOCK:
+                job = claim_job()
+                if not job:
+                    LOCK.wait(5)
+                    continue
+            execute(job)
+        except Exception as exc:
+            # An error outside the task's own handling (saving the state on a full disk, say) must not end this
+            # worker for good, nor leave its task running forever.
+            print('Worker error:', type(exc).__name__, flush=True)
+            if job is None:
+                time.sleep(1)
                 continue
-        execute(job)
+            with LOCK:
+                RUNNING.pop(job['id'], None)
+                if job['status'] == 'running':
+                    job.update(status='failed', error='桥接内部出错，任务未完成，请重试')
+                try:
+                    settle_steers(job)
+                    save({'projects': True, 'jobs': True, 'history': True}, thread_ids={job['thread_id']})
+                except Exception:
+                    pass
 
 
 class BridgeHTTPServer(ThreadingHTTPServer):
@@ -1766,6 +2164,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, preview_file(parse_qs(url.query).get('path', [''])[0], item.get('cwd')))
             except PreviewError as exc:
                 return self.send_json(exc.status, {'error': str(exc)})
+        if MULTI and url.path == '/project-directories':
+            path = parse_qs(url.query).get('path', [''])[0]
+            try:
+                return self.send_json(200, {'path': path, 'directories': project_children(path)})
+            except ValueError as error:
+                return self.send_json(400, {'error': str(error)})
+            except OSError:
+                return self.send_json(404, {'error': '目录不存在或无法打开'})
         if url.path == '/relays':
             return self.send_json(200, {'relays': RELAYS.listing(detail=True)})
         if url.path == '/events':
@@ -1810,6 +2216,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Queued messages dropped by a stop never ran, so the turn that ran last is the one to report on.
                 latest_job = max((dict(j) for j in STATE['jobs'].values() if j['thread_id'] == match[1] and not j.get('dropped')),
                                  key=lambda j: j.get('created_at', 0), default=None)
+                notes = [dict(n) for n in (latest_job or {}).get('notes', ())]
             if item is None:
                 return self.send_json(404, {'error': 'Not found'})
             try:
@@ -1820,6 +2227,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError()
             except ValueError:
                 return self.send_json(400, {'error': 'Invalid cursor'})
+            if query.get('commands') == ['1']:
+                info = CLAUDE_COMMANDS.snapshot(CONFIG['claude'], item.get('cwd', str(ROOT))) if item.get('provider') == 'claude' else {'state': 'unsupported', 'commands': []}
+                return self.send_json(200, {'native_commands': info})
             messages = native_sessions.visible_messages(item['messages']) if item.get('provider') == 'gemini' else item['messages']
             # Parsing large transcripts and writing to slow clients must never
             # hold the state lock needed by jobs, events and other requests.
@@ -1845,6 +2255,11 @@ class Handler(BaseHTTPRequestHandler):
             # A session file gets a message sent into the running turn only once the turn takes it (Claude: at its
             # next step); until then it shows here, after what the turn has done so far.
             shown_ids = {m.get('id') for m in messages}
+            if latest_job and latest_job.get('native_command'):
+                notes = [n for n in notes if n.get('role') != 'assistant' or not any(
+                    m.get('role') == 'assistant' and m.get('text') == n.get('text') for m in messages)]
+            # The bridge's own notes on its latest turn (a request it could not put to the user) are in no session file.
+            messages += [n for n in notes if n['id'] not in shown_ids]
             messages += [{'id': s['id'], 'role': 'user', 'text': s['text']} for s in steering if s['id'] not in shown_ids]
             # What the running turn waits on: the page shows each as a card with 允许 / 本会话都允许 / 拒绝.
             messages += [{'id': 'approval:' + a['id'], 'role': 'approval', 'text': a['title'], 'approval': a} for a in approvals]
@@ -1866,6 +2281,55 @@ class Handler(BaseHTTPRequestHandler):
                 page['queued_instructions'] = [{'id': j['id'], 'preview': (j.get('draft_text') or j['input_text'])[:240]}
                                                for j in sorted(waiting_jobs, key=lambda j: j.get('created_at', 0))]
             return self.send_json(200, page)
+        if url.path == '/capabilities':
+            force = parse_qs(url.query).get('refresh', [''])[0] == '1'
+            cbin = native_sessions.codex_binary() if MULTI else None
+            return self.send_json(200, codex_native.probe_capabilities(cbin, force=force))
+        goal_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal', url.path)
+        if goal_match:
+            with LOCK:
+                item = STATE['threads'].get(goal_match[1])
+                native_id = item.get('native_id', goal_match[1]) if item else None
+                provider = item.get('provider') if item else None
+            if not item:
+                return self.send_json(404, {'error': '会话不存在'})
+            if provider != 'codex':
+                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
+            try:
+                res = codex_native.get_goal(native_sessions.codex_binary(), native_id)
+                with LOCK:
+                    if goal_match[1] in STATE['threads']:
+                        STATE['threads'][goal_match[1]]['goal'] = res.get('goal')
+                return self.send_json(200, res)
+            except codex_native.CodexRpcError as exc:
+                return self.send_json(502, {'error': str(exc)})
+        if url.path == '/plugins/search':
+            if not MULTI:
+                return self.send_json(400, {'error': '当前设备未启用 Codex'})
+            qs = parse_qs(url.query)
+            q = qs.get('q', [''])[0]
+            scope = qs.get('scope', [None])[0] or None
+            limit_s = qs.get('limit', ['20'])[0]
+            limit = int(limit_s) if limit_s.isdecimal() else 20
+            cwd_arg = qs.get('cwd', [''])[0].strip()
+            cwds = [cwd_arg] if cwd_arg and Path(cwd_arg).is_dir() else None
+            try:
+                return self.send_json(200, codex_native.search_plugins(native_sessions.codex_binary(), q, scope=scope, limit=limit, cwds=cwds))
+            except codex_native.CodexRpcError as exc:
+                return self.send_json(502, {'error': str(exc)})
+        if url.path == '/plugins/read':
+            if not MULTI:
+                return self.send_json(400, {'error': '当前设备未启用 Codex'})
+            qs = parse_qs(url.query)
+            name = qs.get('name', [''])[0]
+            mp_path = qs.get('marketplace_path', [''])[0] or None
+            rm_name = qs.get('remote_marketplace', [''])[0] or None
+            try:
+                return self.send_json(200, codex_native.read_plugin(native_sessions.codex_binary(), name, marketplace_path=mp_path, remote_marketplace=rm_name))
+            except ValueError as exc:
+                return self.send_json(400, {'error': str(exc)})
+            except codex_native.CodexRpcError as exc:
+                return self.send_json(502, {'error': str(exc)})
         data = None
         with LOCK:
             if url.path == '/projects':
@@ -1878,7 +2342,7 @@ class Handler(BaseHTTPRequestHandler):
                     usage['codex'] = CODEX_ACCOUNT.usage
                 if GEMINI_ACCOUNT is not None:
                     usage['gemini'] = GEMINI_ACCOUNT.usage
-                data = {'usageByProvider': usage}
+                data = {'usageByProvider': usage, 'accounts': ACCOUNT_DETAILS.snapshot()}
             match = re.fullmatch(r'/jobs/([0-9a-f]{32})', url.path)
             if match and match[1] in STATE['jobs']:
                 job = STATE['jobs'][match[1]]
@@ -1894,18 +2358,122 @@ class Handler(BaseHTTPRequestHandler):
             return RELAYS.proxy(self, 'POST')
         if self.path == '/relays' or re.fullmatch(r'/relays/[a-z0-9-]{1,24}/remove', self.path):
             return self.relay_settings()
+        goal_clear = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal/clear', self.path)
+        if goal_clear:
+            tid = goal_clear[1]
+            with LOCK:
+                item = STATE['threads'].get(tid)
+                native_id = item.get('native_id', tid) if item else None
+                provider = item.get('provider') if item else None
+            if not item:
+                return self.send_json(404, {'error': '会话不存在'})
+            if provider != 'codex':
+                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
+            stop_thread(tid)
+            try:
+                res = codex_native.clear_goal(native_sessions.codex_binary(), native_id)
+                with LOCK:
+                    if tid in STATE['threads']:
+                        STATE['threads'][tid].pop('goal', None)
+                        save({'projects': True, 'history': True}, thread_ids={tid})
+                return self.send_json(200, res)
+            except codex_native.CodexRpcError as exc:
+                return self.send_json(502, {'error': str(exc)})
+        goal_set = re.fullmatch(r'/threads/([0-9a-f-]{36})/goal', self.path)
+        if goal_set:
+            if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                return self.send_json(415, {'error': 'JSON required'})
+            tid = goal_set[1]
+            with LOCK:
+                item = STATE['threads'].get(tid)
+                native_id = item.get('native_id', tid) if item else None
+                provider = item.get('provider') if item else None
+                ext_active = bool(item.get('external_active')) if item else False
+                model = item.get('model') if item else 'default'
+                perm = item.get('permission', 'full') if item else 'full'
+                busy = any(j['thread_id'] == tid and j['status'] in ('running', 'waiting') for j in STATE['jobs'].values())
+            if not item:
+                return self.send_json(404, {'error': '会话不存在'})
+            if provider != 'codex':
+                return self.send_json(400, {'error': '原生 /goal 仅支持 Codex 会话'})
+            if ext_active or (not busy and native_sessions.codex_thread_open(native_id)):
+                return self.send_json(409, {'error': CODEX_OPEN_ELSEWHERE})
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 1 <= length <= 16384:
+                    raise ValueError('请求体无效')
+                payload = json.loads(self.rfile.read(length))
+                objective = payload.get('objective')
+                if objective is not None:
+                    if not isinstance(objective, str) or not objective.strip() or len(objective) > 4000:
+                        raise ValueError('目标描述需为 1-4000 字')
+                    objective = objective.strip()
+                token_budget = codex_native.UNSET
+                if 'token_budget' in payload:
+                    raw_b = payload['token_budget']
+                    if raw_b is None or raw_b == '':
+                        token_budget = None
+                    else:
+                        token_budget = int(raw_b)
+                        if token_budget <= 0:
+                            raise ValueError('Token 预算必须是正整数')
+                status = payload.get('status')
+                if status is not None and status not in codex_native.VALID_GOAL_STATUSES:
+                    raise ValueError('无效的目标状态')
+                start_flag = bool(payload.get('start'))
+                req_model = payload.get('model') or model
+            except (ValueError, TypeError) as exc:
+                return self.send_json(400, {'error': str(exc)})
+            if status in ('paused', 'complete', 'blocked'):
+                stop_thread(tid)
+            try:
+                res = codex_native.set_goal(native_sessions.codex_binary(), native_id, objective=objective, token_budget=token_budget, status=status)
+            except (ValueError, codex_native.CodexRpcError) as exc:
+                return self.send_json(502, {'error': str(exc)})
+            goal_obj = res.get('goal')
+            with LOCK:
+                if tid in STATE['threads']:
+                    STATE['threads'][tid]['goal'] = goal_obj
+                    save({'projects': True, 'history': True}, thread_ids={tid})
+            started = False
+            note = ''
+            if start_flag and goal_obj and goal_obj.get('status') == 'active':
+                if busy:
+                    note = '目标已更新到当前运行中的会话（未重复启动）'
+                else:
+                    try:
+                        post_turn(tid, {
+                            'confirmed': True, 'mode': 'immediate', 'model': req_model, 'permission': perm, 'goal_mode': True,
+                            'text': f"请围绕以下原生目标持续推进直到达成或被暂停：\n{goal_obj['objective']}",
+                        })
+                        started = True
+                    except (ValueError, RuntimeError) as exc:
+                        note = str(exc)
+            return self.send_json(200, {'goal': goal_obj, 'started': started, 'note': note})
         rename = re.fullmatch(r'/threads/([0-9a-f-]{36})/rename', self.path)
         cancel = re.fullmatch(r'/jobs/([0-9a-f]{32})/cancel', self.path)
-        if rename or cancel:
+        project_request = MULTI and self.path == '/projects'
+        if rename or cancel or project_request:
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.send_json(415, {'error': 'JSON required'})
             try:
                 length = int(self.headers.get('Content-Length', '0'))
-                if not 1 <= length <= 4096:
+                if not 1 <= length <= (16384 if project_request else 4096):
                     raise ValueError('请求内容过长或为空')
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError('无效的请求内容')
+                if project_request:
+                    try:
+                        return self.send_json(200, manage_project(payload))
+                    except FileExistsError:
+                        return self.send_json(409, {'error': '这个名称已被占用。已有文件夹可以通过「添加已有项目」接入。'})
+                    except (FileNotFoundError, NotADirectoryError):
+                        return self.send_json(404, {'error': '目录不存在或无法打开'})
+                    except PermissionError:
+                        return self.send_json(403, {'error': '当前账号没有这个目录的访问权限'})
+                    except OSError:
+                        return self.send_json(500, {'error': '无法保存项目，请检查目录权限和磁盘空间'})
                 result = rename_thread(rename[1], payload.get('title')) if rename else cancel_waiting_job(cancel[1])
             except KeyError:
                 return self.send_json(404, {'error': '会话或排队指令不存在'})
@@ -1958,6 +2526,10 @@ class Handler(BaseHTTPRequestHandler):
                     req_provider = 'gemini'
                 project = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'workanywhere-chat:' + req_provider)),
                            'name': '普通对话', 'root': str(chat_root.resolve()), 'provider': req_provider, 'plain_chat': True}
+            elif create and isinstance(payload, dict) and 'text' not in payload and 'title' in payload:
+                with LOCK:
+                    created = create_thread(payload, project)  # 新建会话: a name and no text creates the session empty
+                return self.send_json(201, created)
             response = post_turn(None if create else match[1], payload, project)
         except (ValueError, TypeError) as exc:
             return self.send_json(400, {'error': str(exc)})

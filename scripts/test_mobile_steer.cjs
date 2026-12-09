@@ -140,8 +140,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  // The composer row still fits on phones while a turn runs with text.
  for(const width of [390,320]){
   await page.setViewportSize({width,height:800});await page.fill('#reply','顺便把测试也跑一遍');await frames(page);await frames(page);
-  const row=await page.evaluate(()=>{const row=document.querySelector('#reply').closest('.composer').querySelector('.compose-actions'),r=row.getBoundingClientRect();
+  const row=await page.evaluate(()=>{const row=document.querySelector('#composerWrap .compose-actions'),r=row.getBoundingClientRect();
    const items=[...row.children].filter(e=>!e.classList.contains('compose-spacer')).map(e=>e.classList.contains('model-picker')?e.querySelector('#modelButton'):e).filter(e=>e.getClientRects().length&&e.getBoundingClientRect().width>0).map(e=>({id:e.id,box:e.getBoundingClientRect()}));
+   // A phone's compact row (14397b3) puts the model on a line of its own: boxes overlap only if they share both axes.
    const overlaps=[];for(const [i,a] of items.entries())for(const b of items.slice(i+1))if(a.box.right>b.box.left+0.5&&b.box.right>a.box.left+0.5&&a.box.bottom>b.box.top+0.5&&b.box.bottom>a.box.top+0.5)overlaps.push(a.id+'/'+b.id);
    return {inside:items.every(({box})=>box.left>=r.left-0.5&&box.right<=r.right+0.5),overlaps,send:document.querySelector('#send').textContent,stop:!document.querySelector('#stop').classList.contains('hidden')}});
   assert.deepEqual(row,{inside:true,overlaps:[],send:'发送',stop:true},width+'px '+JSON.stringify(row));

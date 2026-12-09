@@ -30,16 +30,20 @@ class FakeBridge:
                 pass
 
             def reply(self):
+                status = None
                 bridge.seen.append((self.command, self.path, self.headers.get('X-Voiceide-Bridge-Token')))
                 if self.command == 'POST':
                     bridge.bodies.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'null'))
-                if '/events' in self.path:
+                device = self.path.split('/')[2] if self.path.startswith('/relay/') else None
+                if device is not None and device not in [r.get('id') for r in bridge.relays or []]:
+                    body, kind, status = json.dumps({'error': '没有这台内网设备'}).encode(), 'application/json', 404
+                elif '/events' in self.path:
                     body, kind = ('event: ready\ndata: {"bridge": "%s"}\n\n' % bridge.name).encode(), 'text/event-stream'
                 else:
                     # A relay machine lists its internal-network devices with its own projects (not a device's own list).
                     relays = {'relays': bridge.relays} if bridge.relays is not None and not self.path.startswith('/relay/') else {}
                     body, kind = json.dumps({'bridge': bridge.name, 'device': bridge.name, 'projects': [], **relays}).encode(), 'application/json'
-                self.send_response(200)
+                self.send_response(status if device is not None and status else 200)
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -112,6 +116,14 @@ class MachineRoutingTests(unittest.TestCase):
         status, text = self.call(path, payload, user)
         return status, json.loads(text)
 
+    def test_a_body_that_is_not_an_object_is_400(self):
+        project = '0f6c7d9e-1a2b-4c3d-8e9f-0a1b2c3d4e5f'
+        for path in (f'/api/codex/threads/{THREAD}/turns', f'/api/codex/projects/{project}/threads', '/api/codex/quick-chat',
+                     f'/api/codex/threads/{THREAD}/approvals/a1', '/api/codex/relays', '/api/codex/archive'):
+            for body in ([1], 'text', 3):
+                self.assertEqual(self.call(path, body)[0], 400, (path, body))
+        self.assertEqual(self.b217.bodies, [], 'nothing reached the machine')
+
     def test_old_format_is_one_machine_called_default(self):
         self.use({'solo': {'bridge_port': self.b217.port, 'bridge_token_file': str(self.token217)}})
         status, data = self.call_json('/api/codex/projects', user='solo')
@@ -139,6 +151,51 @@ class MachineRoutingTests(unittest.TestCase):
                          ['/projects', '/usage', '/models', f'/threads/{THREAD}?limit=5',
                           f'/threads/{THREAD}?limit=3&cursor=8&queue=separate', f'/jobs/{JOB}?after=0'])
         self.assertTrue(all(seen[2] == 'secret-218' for seen in self.b218.seen), 'each bridge gets its own token')
+
+    def test_machine_names_persist_per_login_without_changing_routes(self):
+        self.b217.relays = [{'id': '130', 'label': '130'}]
+        self.call_json('/api/codex/projects')
+        machines = [self.machine('217'), self.machine('218')]
+        self.use({'jontyhuang': {'machines': machines}, 'other': {'machines': machines}})
+        before = list(self.b217.seen)
+        for machine, label in [('218', '训练服务器'), ('217/130', '实验室工作站')]:
+            code, listing = self.call_json('/api/codex/machine-name?machine=' + machine, {'label': label})
+            self.assertEqual(code, 200)
+            row = next(m for m in listing['machines'] if m['id'] == machine)
+            self.assertEqual(row['label'], label)
+            self.assertEqual(row['default_label'], machine.split('/')[-1])
+        self.assertEqual(self.b217.seen, before)
+        self.assertEqual(self.b218.seen, [])
+        self.assertEqual(self.call_json('/api/codex/projects?machine=217%2F130')[1]['machine'], '217/130')
+        self.assertEqual(self.b217.seen[-1][1], '/relay/130/projects')
+        self.assertEqual(self.call_json('/api/codex/projects', user='other')[1]['machines'][1]['label'], '218')
+        self.assertEqual(self.call_json('/api/codex/projects?machine=218')[1]['machines'][1]['label'], '训练服务器')
+        self.assertEqual(self.call_json('/api/codex/machine-name?machine=217%2F130', {'label': ''})[1]['machines'][-1],
+                         {'id': '217/130', 'label': '130'})
+        from machine_names import MachineNames
+        self.assertEqual(MachineNames(self.app.PREFERENCES).get('jontyhuang'), {'218': '训练服务器'})
+
+    def test_machine_names_only_accept_a_known_device_and_single_line_label(self):
+        for machine in ('missing', '217/unlisted'):
+            self.assertEqual(self.call_json('/api/codex/machine-name?machine=' + machine, {'label': 'x'})[0], 404)
+        for label in (None, 42, 'A\nB', '字' * 33):
+            self.assertEqual(self.call_json('/api/codex/machine-name?machine=218', {'label': label})[0], 400)
+        self.assertEqual(self.call_json('/api/codex/machine-name?machine=218', {'label': 'x'}, user='unbound')[0], 401)
+        self.use({'solo': {'bridge_port': self.b217.port, 'bridge_token_file': str(self.token217)}})
+        status, data = self.call_json('/api/codex/machine-name?machine=default', {'label': '工作站'}, user='solo')
+        self.assertEqual(status, 200)
+        self.assertEqual(data['machines'], [{'id': 'default', 'label': '工作站', 'default_label': 'default'}])
+
+    def test_project_browser_and_creation_follow_selected_machine(self):
+        code, _ = self.call_json('/api/codex/project-directories?machine=218&path=workspace%2Fnew+folder')
+        self.assertEqual(code, 200)
+        self.assertEqual(self.b218.seen[-1][:2], ('GET', '/project-directories?path=workspace%2Fnew+folder'))
+        for body in ({'action': 'create', 'name': 'new folder'}, {'action': 'add', 'path': 'research/folder'}):
+            status, data = self.call_json('/api/codex/projects?machine=218', body)
+            self.assertEqual((status, data['bridge']), (200, '218'))
+            self.assertEqual(self.b218.bodies[-1], body)
+        self.assertEqual(self.b217.seen, [])
+        self.assertEqual(self.call_json('/api/codex/projects?machine=218', {'action': 'other'})[0], 400)
 
     def test_machine_parameter_routes_both_submissions(self):
         task = {'confirmed': True, 'text': 'hello'}
@@ -184,6 +241,15 @@ class MachineRoutingTests(unittest.TestCase):
         self.assertEqual(self.call_json('/api/codex/projects?machine=218')[1]['machines'], listing)
         self.b217.relays = []
         self.assertEqual(self.call_json('/api/codex/projects')[1]['machines'], listing[:2])
+
+    def test_a_relayed_device_stays_listed_after_a_cloud_restart(self):
+        self.b217.relays = [{'id': '130', 'label': '130', 'online': True}]
+        # A fresh app knows no devices yet; the page asks for the device it was on before its machine listed.
+        status, data = self.call_json('/api/codex/projects?machine=217/130')
+        self.assertEqual((status, data['machine']), (200, '217/130'))
+        self.assertIn({'id': '217/130', 'label': '130'}, data['machines'])
+        status, data = self.call_json('/api/codex/projects?machine=217/999')
+        self.assertNotIn('217/999', [m['id'] for m in data.get('machines', [])], 'a device its machine does not have is not added')
 
     def test_a_relayed_device_is_reached_through_its_machine(self):
         self.b217.relays = [{'id': '130', 'label': '130', 'online': True}]
@@ -265,7 +331,8 @@ class MachineRoutingTests(unittest.TestCase):
         notices = '/api/push/notices?endpoint=' + urllib.parse.quote(sub['endpoint'], safe='')
         self.assertEqual(self.call_json(notices, user='someone-else')[0], 401)
         self.assertEqual(self.call_json(notices)[1], {'notices': [{'id': 'n1', 'title': '需要你批准'}]})
-        self.assertEqual(self.call_json(notices)[1], {'notices': []}, 'taken once')
+        self.assertEqual(self.call_json(notices)[1], {'notices': [{'id': 'n1', 'title': '需要你批准'}]},
+                         'a late push gets the last notice again (same id: the phone replaces it)')
         self.assertEqual(self.call_json('/api/push/unsubscribe', {'endpoint': sub['endpoint']}), (200, {'ok': True}))
         self.assertEqual(self.app.Handler.push_store.subscriptions('jontyhuang'), [])
 

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,9 @@ def main(stage):
     config = json.loads((Path.home() / '.config/workanywhere/config.json').read_text())
     state_path = Path(config['state_file'])
     manifest = json.loads((stage / 'manifest.json').read_text())
+    label = manifest.get('label', 'cli-controls')
+    if not re.fullmatch(r'[a-z0-9-]+', label):
+        raise ValueError('Invalid release label')
     names = manifest['files']
     if not names or any(Path(name).name != name or not name.endswith('.py') for name in names):
         raise ValueError('Only staged Python modules may be installed')
@@ -33,7 +37,9 @@ def main(stage):
         for name, expected in manifest['expected'].items():
             if Path(name).name != name:
                 raise ValueError('Invalid dependency path')
-            if hashlib.sha256((destination / name).read_bytes()).hexdigest() != expected:
+            path = destination / name
+            actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+            if actual != expected:
                 raise RuntimeError('Live code changed; refusing to overwrite: ' + name)
 
     def pending_jobs():
@@ -41,7 +47,7 @@ def main(stage):
                    for job in json.loads(state_path.read_text()).get('jobs', {}).values())
 
     def install(source, target):
-        temporary = target.with_name(target.name + '.cli-controls-staged')
+        temporary = target.with_name(target.name + '.bridge-staged')
         shutil.copyfile(source, temporary)
         temporary.chmod(0o600)
         os.replace(temporary, target)
@@ -54,7 +60,23 @@ def main(stage):
         threads = [t for project in listing['projects'] for t in project['threads']]
         if not listing.get('online') or not all(t.get('can_rename') and t.get('can_cancel_queued') for t in threads):
             raise RuntimeError('The bridge did not report the new controls')
-        return {'threads': len(threads), 'native_import_available': sum(bool(t.get('native_import_available')) for t in threads)}
+        details = {'threads': len(threads), 'native_import_available': sum(bool(t.get('native_import_available')) for t in threads)}
+        if manifest.get('require_codex_fast'):
+            request.full_url = 'http://127.0.0.1:%s/models' % config.get('port', 18998)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                models = json.load(response)['models']
+            details['codex_fast_models'] = sum(m.get('provider') == 'codex' and bool(m.get('fast_tier')) for m in models)
+            if not details['codex_fast_models']:
+                raise RuntimeError('The bridge did not report Codex Fast support')
+        if manifest.get('account_providers'):
+            request.full_url = 'http://127.0.0.1:%s/usage' % config.get('port', 18998)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                accounts = json.load(response).get('accounts', {}).get('providers', {})
+            expected = manifest['account_providers']
+            if any(accounts.get(p, {}).get('state') not in ('ready', 'unknown', 'signed_out') for p in expected):
+                raise RuntimeError('Account readers are not ready')
+            details['account_states'] = {p: accounts[p]['state'] for p in expected}
+        return details
 
     verify_base()
     idle = 0
@@ -73,10 +95,11 @@ def main(stage):
         raise RuntimeError('Still busy after three hours; no live files changed')
 
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
-    backup = destination / ('backup-' + stamp + '-cli-controls-' + manifest['release'][:8])
+    backup = destination / ('backup-' + stamp + '-' + label + '-' + manifest['release'][:8])
     backup.mkdir(mode=0o700)
     for name in names:
-        shutil.copy2(destination / name, backup / name)
+        if (destination / name).exists():
+            shutil.copy2(destination / name, backup / name)
     shutil.copy2(state_path, backup / 'state.json')
     (backup / 'state.json').chmod(0o600)
     # A last check after copying the backup avoids restarting over a newly queued request.
@@ -98,7 +121,10 @@ def main(stage):
                 time.sleep(1)
     except Exception:
         for name in names:
-            install(backup / name, destination / name)
+            if (backup / name).exists():
+                install(backup / name, destination / name)
+            else:
+                (destination / name).unlink(missing_ok=True)
         subprocess.run(['systemctl', '--user', 'restart', 'workanywhere-claude.service'], check=True, timeout=30)
         print('Restored original code; current state retained.', flush=True)
         raise

@@ -20,7 +20,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
   if(path.includes('/threads/'))return route.fulfill({json:{messages:[],next_cursor:null}});
   return route.fulfill({json:{status:'waiting'}});
  });
- await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#modelButtonLabel')?.textContent.startsWith('Gemini 默认'));
  assert.equal(await page.locator('#modelButtonLabel').textContent(),'Gemini 默认 · Gemini 4 Neon (High)','the pill names the model the default really is');
  await page.click('#modelButton');

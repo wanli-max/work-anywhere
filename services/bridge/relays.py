@@ -66,21 +66,25 @@ class Relays:
         temporary.replace(self.path)
 
     def start(self):
-        for relay_id in list(self.items):
-            threading.Thread(target=self.keep, args=(relay_id,), daemon=True).start()
+        with self.lock:
+            items = list(self.items.values())
+        for item in items:
+            threading.Thread(target=self.keep, args=(item,), daemon=True).start()
 
     def forward_command(self, item):
         return [self.ssh, *SSH_OPTIONS, '-o', 'ExitOnForwardFailure=yes', '-N', '-p', str(item['port']),
                 '-L', '127.0.0.1:%d:127.0.0.1:%d' % (item['local_port'], item['remote_port']),
                 '%s@%s' % (item['user'], item['host'])]
 
-    def keep(self, relay_id):
-        """Keep the device's forward open while it is listed; wait longer after each quick failure, up to a minute."""
+    def keep(self, item):
+        """Keep the device's forward open while it is listed; wait longer after each quick failure, up to a minute.
+        A keeper serves the entry it was started for: once that is removed it ends, even if the device was added
+        again meanwhile under the same id (that entry has a keeper of its own)."""
+        relay_id = item['id']
         delay = 5
         while True:
             with self.lock:
-                item = self.items.get(relay_id)
-                if item is None:
+                if self.items.get(relay_id) is not item:
                     return
                 proc = self.popen(self.forward_command(item), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL)
@@ -141,7 +145,7 @@ class Relays:
                     'remote_port': remote_port, 'local_port': self.port(), 'token': token, 'added_at': time.time()}
             self.items[relay_id] = item
             self.save()
-        threading.Thread(target=self.keep, args=(relay_id,), daemon=True).start()
+        threading.Thread(target=self.keep, args=(item,), daemon=True).start()
         # The forward takes a moment; the device counts as added once its bridge answers through it.
         for _ in range(int(wait * 4)):
             if self.ping(item):
@@ -195,6 +199,12 @@ class Relays:
             response = conn.getresponse()
         except (OSError, http.client.HTTPException):
             return handler.send_json(503, {'error': item['label'] + ' 未连接', 'online': False})
+        if response.status == 403:
+            # Its bridge turns down the token kept here: the device was set up again and has a new one.
+            conn.close()
+            handler.close_connection = True
+            return handler.send_json(502, {'error': item['label'] + ' 的桥接不再接受本机保存的令牌（那台设备可能重装过），'
+                                                    '请在设置「内网设备」里删除它，再重新添加'})
         try:
             handler.send_response(response.status)
             for name in PASSED_HEADERS:

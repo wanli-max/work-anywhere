@@ -6,7 +6,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 //   conversation (任务已收到，等待执行), as the CLI bridge lists it, and ■ 停止 still takes queued ones back.
 // - 待回答 (a form to answer), 未读消息 and 清空 in 新建任务 need nothing from the bridge and work here too. 近期会话 opens from
 //   the notifications button, which the CLI page has hidden since before (as 刷新).
-// - Our own features stay: 最近 at the top right instead of a section of recent sessions, the quota rings with the model button's warning dot, 整理, 运行中发送.
+// - Our own features stay: 最近 at the top right, the model button's warning dot, 整理, 运行中发送. Since the admin's c02a7db
+//   (2026-12-08) the quota next to the model is his 周/5H rings and 清空 is in the CLI composer too; 4e23f77 brought his
+//   近期会话 section back above the projects.
 (async()=>{
  const browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),headless:true});
  try{
@@ -55,10 +57,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.deepEqual(await page.evaluate(()=>[cliMode(),cliBridge(),document.documentElement.className]),[true,true,'cli-mode'],'the CLI bridges\' page');
 
  // 待回答: once the prefetch has read the question, the session sits under 未读消息 and is counted.
- await page.waitForSelector(`#completedTasks .thread[data-thread-id="${id(2)}"] .task-label`);
- assert.deepEqual(await sections(),['runningTasks:运行中 · 1','completedTasks:未读消息 · 1'],'未读消息, and no section of recent sessions');
- assert.equal(await page.locator(`#completedTasks .thread[data-thread-id="${id(2)}"]`).getAttribute('aria-label'),'问一个问题，有新消息');
- assert.equal(await page.locator(`#completedTasks .thread[data-thread-id="${id(2)}"] .task-label`).innerText(),'待回答');
+ await page.waitForSelector(`#runningTasks .thread[data-thread-id="${id(2)}"] .task-label`);
+ assert.deepEqual(await sections(),['runningTasks:运行与未读 · 2','recentTasks:近期会话 · 2'],'running and unread share a section above recent sessions');
+ assert.equal(await page.locator(`#runningTasks .thread[data-thread-id="${id(2)}"]`).getAttribute('aria-label'),'问一个问题，有新消息');
+ assert.equal(await page.locator(`#runningTasks .thread[data-thread-id="${id(2)}"] .task-label`).innerText(),'待回答');
  assert.equal(await page.locator('#notificationCount').innerText(),'1');
  assert.equal(await page.locator('#back').evaluate(()=>renderBackLabel()||document.querySelector('#back').getAttribute('aria-label')),'返回会话列表，1 个会话有新消息');
  await open(1,'a1');
@@ -92,20 +94,21 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(posts.filter(p=>/\/(rename|fork|cancel|run)$/.test(p.path)).length,0,'never asks the bridge for what it lacks');
  await page.fill('#reply','');
 
- // Our composer stays: the two rings, the warning dot on the model button, 整理 with text, no 清空; its own spacing.
- await page.evaluate(()=>loadUsage(true));await page.waitForSelector('#quota .quota-item');await frames();
- assert.deepEqual(await page.evaluate(()=>{const button=document.querySelector('#modelButton'),row=document.querySelector('.compose-actions');
-  return [document.querySelectorAll('#quota .quota-item').length,button.classList.contains('quota-warning'),getComputedStyle(button,'::after').content,getComputedStyle(row).columnGap,getComputedStyle(row).justifyContent]}),
-  [2,true,'""','4px','flex-end'],'two rings, the dot, the CLI row\'s spacing');
- assert.equal(await shown('#clear'),false,'no 清空 in the CLI composer');
+ // Our composer: the admin's two rings (c02a7db), the warning dot on the model button, 整理 with text, 清空; the CLI row's
+ // own spacing (8px since c02a7db).
+ await page.evaluate(()=>loadUsage(true));await page.waitForSelector('#usage .usage-week');await frames();
+ assert.deepEqual(await page.evaluate(()=>{const button=document.querySelector('#modelButton'),row=document.querySelector('#composerWrap .compose-actions');
+  return [[...document.querySelectorAll('#usage .weekly-ring')].map(r=>r.innerText.trim()),document.querySelector('#quota').childElementCount,button.classList.contains('quota-warning'),getComputedStyle(button,'::after').content,getComputedStyle(row).columnGap,getComputedStyle(row).justifyContent]}),
+  [['周','5H'],0,true,'""','8px','flex-end'],'his two rings, the dot, the CLI row\'s spacing');
+ assert.equal(await shown('#clear'),true,'清空 in the CLI composer');
  await page.fill('#reply','整理一下');await frames();
  assert.equal(await shown('#rewriteDraft'),true,'整理 with text');
  await page.fill('#reply','');
 
- // 新建任务: his 清空 empties the task text.
+ // 新建会话: his 清空 empties the name.
  await page.click('#newButton');
- await page.fill('#newTask','新的任务');await page.click('#newClear');
- assert.equal(await page.inputValue('#newTask'),'');
+ await page.fill('#newTitle','新的会话');await page.click('#newClear');
+ assert.equal(await page.inputValue('#newTitle'),'');
  await page.click('#newCancel');
 
  // Settings keep 运行中发送, with its roomy choices.
@@ -122,6 +125,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.waitForFunction(()=>!document.querySelector('#threadActivity').textContent.includes('待回答'));
  assert.deepEqual(posts.at(-1).path,`/api/codex/threads/${id(2)}/turns`);
  assert.deepEqual(errors,[]);
- console.log('PASS: CLI page: no 重命名/分叉 or desktop queue actions; Claude queued replies stay in the conversation, 待回答 / 未读消息 / 新建 清空 work, our composer and 运行中发送 stay');
+ console.log('PASS: CLI page: no 重命名/分叉 or desktop queue actions; Claude queued replies stay in the conversation, 待回答 / 运行与未读 / 新建 清空 work, the composer (his rings, 清空, our 整理 and dot) and 运行中发送 stay');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

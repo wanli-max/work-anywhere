@@ -17,7 +17,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  return route.fulfill({json:{}});
  });
  await page.goto('http://workanywhere.test/');
- await page.locator('.project summary').click();await page.getByRole('button',{name:'Markdown test',exact:true}).click();
+ await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'Markdown test',exact:true}).click();
  await page.waitForSelector('.markdown table');
  assert.equal(await page.locator('.markdown th').count(),5);assert.equal(await page.locator('.markdown strong').innerText(),'Bold');
  assert.equal(await page.locator('.markdown li').count(),2);assert.equal(await page.locator('.markdown h1').innerText(),'Summary');

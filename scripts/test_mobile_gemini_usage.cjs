@@ -27,12 +27,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  });
  const setUsage=async payload=>{usage={usageByProvider:payload};await page.waitForFunction(()=>!usageBusy);await page.evaluate(()=>loadUsage(true));await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))};
  const view=()=>page.evaluate(()=>{
-  const box=document.querySelector('.usage-box'),note=box.querySelector('.usage-note');
+  const box=document.querySelector('#usageDetail'),note=box.querySelector('.usage-note');
   return {hidden:getComputedStyle(box).display==='none',title:box.title,rows:[...box.querySelectorAll('.usage-row')].map(row=>row.textContent.replace(/\s+/g,' ').trim()),
    note:note&&getComputedStyle(note).display!=="none"?note.textContent:null};
  });
  await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>activeProvider==='gemini');
- await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
 
  await setUsage({gemini:{rateLimitsByLimitId:{},...signedOut}});
  assert.deepEqual(await view(),{hidden:false,title:'Error: Please sign in to view account usage.',rows:[],note:'Gemini 未登录，请在设备上运行 agy 登录'},'signed out before any read: one visible line says so');
@@ -50,7 +50,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  // A window whose reset time has passed was refilled: its old percent would mislead until the next read.
  await setUsage({gemini:{rateLimitsByLimitId:{'gemini-models':{limitName:'Gemini',primary:win(300,85,'2026-12-05T07:59:00+08:00'),secondary:win(10080,50,later)}}}});
  assert.deepEqual((await view()).rows,['5 小时额度 待更新','周额度 已用 50% 12月9日 12:00 重置'],'a window past its reset time waits for the next read');
- assert.deepEqual(await page.evaluate(()=>[document.querySelector('.usage-row [role="progressbar"]').getAttribute('aria-valuenow'),document.querySelector('.usage-row').classList.contains('warning'),document.querySelector('#modelButton').classList.contains('quota-warning')]),['0',false,false],'its bar is empty and it does not warn');
+ assert.deepEqual(await page.evaluate(()=>[document.querySelector('#usageDetail .usage-row [role="progressbar"]').getAttribute('aria-valuenow'),document.querySelector('#usageDetail .usage-row').classList.contains('warning'),document.querySelector('#modelButton').classList.contains('quota-warning')]),['0',false,false],'its bar is empty and it does not warn');
  await page.evaluate(()=>renderUsage({usageByProvider:{claude:{rateLimitsByLimitId:{0:{limitName:'Claude',primary:{windowDurationMins:300,usedPercent:40,resetsAt:Date.parse('2026-12-05T07:00:00+08:00')/1000}}}}}},'claude'));
  assert.deepEqual((await view()).rows,['5 小时额度 待更新','周额度 无此限制'],'the same for every tool');
 
@@ -58,7 +58,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const third={limitName:'Claude/GPT',group:'Claude and GPT models',extra:true,primary:win(300,40,today),secondary:win(10080,90,later)};
  await setUsage({gemini:{rateLimitsByLimitId:{'claude-and-gpt-models':third,'gemini-models':gemini().rateLimitsByLimitId['gemini-models']}}});
  assert.deepEqual((await view()).rows,['5 小时额度 已用 15% 09:05 重置','周额度 已用 50% 12月9日 12:00 重置','Claude/GPT 5 小时额度 已用 40% 09:05 重置','Claude/GPT 周额度 已用 90% 12月9日 12:00 重置'],'Gemini first, then the labelled Claude/GPT rows');
- assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('.usage-row [role="progressbar"]')].map(bar=>bar.getAttribute('aria-label'))),['5 小时额度','周额度','Claude/GPT 5 小时额度','Claude/GPT 周额度']);
+ assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('#usageDetail .usage-row [role="progressbar"]')].map(bar=>bar.getAttribute('aria-label'))),['5 小时额度','周额度','Claude/GPT 5 小时额度','Claude/GPT 周额度']);
  await setUsage({gemini:{rateLimitsByLimitId:{'claude-and-gpt-models':third}}});
  assert.deepEqual((await view()).rows,['Claude/GPT 5 小时额度 已用 40% 09:05 重置','Claude/GPT 周额度 已用 90% 12月9日 12:00 重置'],'without a Gemini group, nothing else takes its place');
 
@@ -71,7 +71,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
   await page.setViewportSize({width,height:844});
   await page.click('#modelButton');await page.locator('#modelMenu').evaluate(e=>Promise.all(e.getAnimations().map(a=>a.finished)));
   await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-  const layout=await page.evaluate(()=>{const box=document.querySelector('.usage-box'),note=box.querySelector('.usage-note').getBoundingClientRect(),inner=box.getBoundingClientRect();
+  const layout=await page.evaluate(()=>{const box=document.querySelector('#usageDetail'),note=box.querySelector('.usage-note').getBoundingClientRect(),inner=box.getBoundingClientRect();
    const lines=[...box.querySelectorAll('.usage-row')].map(row=>{const spans=[...row.children].filter(e=>e.tagName==='SPAN').map(e=>e.getBoundingClientRect());return spans.length===3&&spans.every(r=>Math.abs(r.top-spans[0].top)<1&&r.height<24&&r.right<=inner.right)});
    return {lines,inside:note.left>=inner.left&&note.right<=inner.right,box:box.scrollWidth<=box.clientWidth,page:document.documentElement.scrollWidth}});
   assert.deepEqual(layout,{lines:[true,true,true,true],inside:true,box:true,page:width},`four rows on one line each and a long note wrapping inside the box at ${width}px`);

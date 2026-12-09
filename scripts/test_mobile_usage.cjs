@@ -35,7 +35,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const setUsage=async(payload,status=200)=>{usage=payload;usageStatus=status;await page.waitForFunction(()=>!usageBusy);await page.evaluate(()=>loadUsage(true))};
  const view=()=>page.evaluate(()=>{
   const probe=document.body.appendChild(document.createElement('i'));probe.style.color='var(--warn)';const warn=getComputedStyle(probe).color;probe.remove();
-  const box=document.querySelector('.usage-box');
+  const box=document.querySelector('#usageDetail');
   return {hidden:getComputedStyle(box).display==='none',title:box.title,pill:document.querySelector('#modelButton').classList.contains('quota-warning'),
    rows:[...box.querySelectorAll('.usage-row')].filter(row=>getComputedStyle(row).display!=='none').map(row=>{
     const bar=row.querySelector('[role="progressbar"]');if(!bar)return {text:row.textContent.replace(/\s+/g,' ').trim(),bar:null,warn:null};
@@ -49,8 +49,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const none=label=>({text:label+' 无此限制',bar:null,warn:null});
 
  usage=both(win(300,15,today),win(10080,50,later));
- await open();await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
- await page.waitForFunction(()=>document.querySelector('.usage-box .usage-row'));
+ await open();await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('#usageDetail .usage-row'));
  assert.deepEqual(await view(),{hidden:false,title:'',pill:false,rows:[row('5 小时额度 已用 15% 09:05 重置','5 小时额度',15),row('周额度 已用 50% 12月9日 12:00 重置','周额度',50)]},'both windows: 5-hour first, then weekly, each with its bar');
 
  await setUsage(both(undefined,win(10080,50,later)));
@@ -78,7 +78,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  assert.deepEqual((await view()).rows.map(r=>r.text),['5 小时额度 已用 15% 09:05 重置','周额度 已用 50% 12月9日 12:00 重置'],'the first weekly window with a number wins; scoped ones are left out');
 
  // The reason a reading is old or missing is a visible line under the rows (a tooltip never shows on a phone), as Gemini's is.
- const note=()=>page.evaluate(()=>{const line=document.querySelector('.usage-box .usage-note');return line&&getComputedStyle(line).display!=='none'?line.textContent:null});
+ const note=()=>page.evaluate(()=>{const line=document.querySelector('#usageDetail .usage-note');return line&&getComputedStyle(line).display!=='none'?line.textContent:null});
  await setUsage({...both(win(300,15,today),win(10080,50,later)),stale:true});
  assert.equal((await view()).title,'额度为上次读取结果，刷新暂未成功','a stale read is explained on the whole box');
  assert.equal(await note(),'（未能刷新）额度为上次读取结果','and in a short visible line');
@@ -98,7 +98,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
   await page.setViewportSize({width,height:844});
   await page.click('#modelButton');await page.locator('#modelMenu').evaluate(e=>Promise.all(e.getAnimations().map(a=>a.finished)));
   const layout=await page.evaluate(()=>{
-   const box=document.querySelector('.usage-box'),menu=document.querySelector('#modelMenu');
+   const box=document.querySelector('#usageDetail'),menu=document.querySelector('#modelMenu');
    const lines=[...box.querySelectorAll('.usage-row')].map(row=>{const spans=[...row.children].filter(e=>e.tagName==='SPAN').map(e=>e.getBoundingClientRect());return {count:spans.length,oneLine:spans.every(r=>Math.abs(r.top-spans[0].top)<1&&r.height<24),inside:spans.every(r=>r.right<=box.getBoundingClientRect().right)}});
    return {lines,box:box.scrollWidth<=box.clientWidth,menu:menu.scrollWidth<=menu.clientWidth,page:document.documentElement.scrollWidth};
   });
@@ -109,7 +109,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  workspace={provider:'multi',providers:[{id:'claude',name:'Claude Code',ready:true},{id:'codex',name:'Codex',ready:true}]};usageStatus=200;
  usage={usageByProvider:{claude:{rateLimitsByLimitId:{0:{limitName:'Claude',primary:win(300,15,today)},1:{limitName:'Claude',primary:win(10080,50,later)},2:{limitName:'Claude · Fable',primary:win(10080,13,later)}}},codex:both(win(300,30,today),win(10080,85,later))}};
  await page.context().close();await open();
- await page.waitForFunction(()=>document.querySelector('.usage-box .usage-row'));
+ await page.waitForFunction(()=>document.querySelector('#usageDetail .usage-row'));
  assert.deepEqual((await view()).rows.map(r=>r.text),['5 小时额度 已用 15% 09:05 重置','周额度 已用 50% 12月9日 12:00 重置'],'the CLI workspace shows the picked tool');
  await page.locator('#providerSwitch [data-provider="codex"]').click();
  assert.deepEqual(await view(),{hidden:false,title:'',pill:true,rows:[row('5 小时额度 已用 30% 09:05 重置','5 小时额度',30),row('周额度 已用 85% 12月9日 12:00 重置','周额度',85,'85%',true)]},'switching tool switches the quota');

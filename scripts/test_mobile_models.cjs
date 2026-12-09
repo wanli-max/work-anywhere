@@ -15,7 +15,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  if(path.includes('/threads/'))return route.fulfill({json:{messages:[],next_cursor:null}});
  return route.fulfill({json:{status:'waiting'}});
  });
- await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#modelSelect').options.length===2);
  assert.equal(await page.locator('#modelSelect').inputValue(),'model-a');
  await page.click('#modelButton');await page.click('#modelOptions [data-value="model-b"]');await page.fill('#reply','test queue');await page.click('#send');
@@ -24,9 +24,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  await page.waitForFunction(()=>!document.querySelector('#confirmDialog').open);
  assert.deepEqual(posts[0],{text:'test queue',confirmed:true,model:'model-b',mode:'queue'});
  assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
- await page.click('#back');await page.getByRole('button',{name:'Second',exact:true}).click();assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
+ await page.click('#back');await page.locator('.project').getByRole('button',{name:'Second',exact:true}).click();assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
  await page.fill('#reply','default');await page.click('#send');await page.click('#confirmSend');await page.waitForFunction(()=>!document.querySelector('#confirmDialog').open);assert.equal(posts[1].model,'model-b');
- await page.click('#back');await page.getByRole('button',{name:'First',exact:true}).click();assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
+ await page.click('#back');await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
  await page.reload();await page.waitForFunction(()=>document.querySelector('#modelSelect').value==='model-b');
  firstModel='model-b';await page.evaluate(()=>loadProjects(true));assert.equal(await page.locator('#modelSelect').inputValue(),'model-b');
  firstModel='model-a';await page.evaluate(()=>loadProjects(true));assert.equal(await page.locator('#modelSelect').inputValue(),'model-a');

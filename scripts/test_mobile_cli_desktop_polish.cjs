@@ -1,7 +1,8 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-// The CLI workspace in a computer's browser follows the phone page: the session list is about as wide as a phone, so a
-// running session's title reads as on a phone. The desktop workspace (the admin's page) keeps its 300px list
+// The CLI workspace in a computer's browser follows the phone page. From 1024px up the list follows the admin's widescreen
+// layout (96e08d9, 2026-12-08: clamp(340px,24vw,430px), from 1680px clamp(380px,22vw,460px)); below that it is as wide
+// as Jonty's rule makes it. The desktop workspace (the admin's page) has its own clamp(330px,24vw,420px)
 // (test_desktop_matches_admin.cjs).
 const now=Math.floor(Date.now()/1000);
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -41,26 +42,28 @@ const phone={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
  const box=(page,selector)=>page.locator(selector).first().evaluate(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width}});
  const titleRoom=page=>page.locator('#runningTasks .thread-title').first().evaluate(e=>e.clientWidth);
  try{
-  // 1. The list is as wide as a phone from 1280px up, never above 400px, and leaves a narrow window's conversation as it was.
+  // 1. The list is as wide as the admin's widescreen layout makes it, and a running title gets all of that width but what a
+  // phone's row also takes; a narrow window's conversation is left as it was.
   let page=await open(phone);
   const phoneRoom=await titleRoom(page);await page.context().close();
-  for(const width of [1280,1440,1920]){
+  const clamp=(min,value,max)=>Math.min(max,Math.max(min,value));
+  for(const [width,expected] of [[1280,clamp(340,0.24*1280,430)],[1440,clamp(340,0.24*1440,430)],[1920,clamp(380,0.22*1920,460)]]){
    page=await open({viewport:{width,height:900}});
    const sidebar=(await box(page,'.sidebar')).width,room=await titleRoom(page);
-   assert.ok(sidebar>=380&&sidebar<=400,`at ${width}px the list is 380–400px wide (got ${sidebar})`);
-   assert.ok(room>=phoneRoom-4,`at ${width}px a running title gets the phone's room (${room}px vs ${phoneRoom}px)`);
+   assert.ok(Math.abs(sidebar-expected)<=1,`at ${width}px the list is ${expected}px wide (got ${sidebar})`);
+   assert.ok(room>=phoneRoom-(390-sidebar)-4,`at ${width}px a running title gets the room a phone's row would at that width (${room}px vs ${phoneRoom}px at 390px)`);
    await page.context().close();
   }
   for(const width of [701,800,1024]){
    page=await open({viewport:{width,height:768}});await openRunning(page);
    const sidebar=(await box(page,'.sidebar')).width,chat=(await box(page,'.chat')).width;
    assert.ok(sidebar>=300&&chat>=400,`at ${width}px the conversation keeps at least 400px (list ${sidebar}, chat ${chat})`);
-   const row=await page.evaluate(()=>{const actions=document.querySelector('.compose-actions'),send=document.getElementById('send').getBoundingClientRect(),c=actions.getBoundingClientRect();return {fits:actions.scrollWidth<=actions.clientWidth,send:send.right<=c.right+0.5&&send.width>0}});
+   const row=await page.evaluate(()=>{const actions=document.querySelector('#composerWrap .compose-actions'),send=document.getElementById('send').getBoundingClientRect(),c=actions.getBoundingClientRect();return {fits:actions.scrollWidth<=actions.clientWidth,send:send.right<=c.right+0.5&&send.width>0}});
    assert.deepEqual(row,{fits:true,send:true},`at ${width}px the composer row fits`);
    await page.context().close();
   }
   page=await open({viewport:{width:1280,height:900}},{...cliListing(),desktop_ui:true});
-  assert.equal((await box(page,'.sidebar')).width,300,'the desktop workspace keeps its 300px list');
+  assert.equal((await box(page,'.sidebar')).width,330,'the desktop workspace keeps its own list width (330px at 1280px)');
   await page.context().close();
 
   // 3. Why a tool cannot be picked is written on its button (a tooltip never shows on a phone): 待登录 or 未接入.
@@ -102,19 +105,22 @@ const phone={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
   // 5. A touch screen keeps :hover after a tap, so the CLI workspace's hover looks need a pointer that can hover; a mouse
   // still gets them. The desktop workspace keeps them everywhere.
   const hoverLook=async(page,selectors)=>{
-   const look=selector=>page.locator(selector).first().evaluate(e=>{const style=getComputedStyle(e);return style.backgroundColor+' '+style.color});
+   // The themes' send buttons are gradients (cd4aaea): their hover changes the background image, not the colour.
+   const look=selector=>page.locator(selector).first().evaluate(e=>{const style=getComputedStyle(e);return style.backgroundColor+' '+style.backgroundImage+' '+style.color});
    const changed={};
    for(const selector of selectors){const before=await look(selector);await page.locator(selector).first().hover();await page.waitForTimeout(250);changed[selector]=await look(selector)!==before;await page.mouse.move(1,1);await page.waitForTimeout(250)}
    return changed;
   };
   const listParts=['details.project > summary','#runningTasks .thread','#newButton','#settingsButton'],chatParts=['#modelButton','#quota','#messages .copy-message','#send'];
   const every=(parts,value)=>Object.fromEntries(parts.map(part=>[part,value]));
+  // #quota is the CLI's button only while there is no number to show (with numbers the admin's 周/5H rings take its place,
+  // c02a7db): a failed read keeps it on screen here.
   for(const [options,hover] of [[phone,false],[{viewport:{width:1280,height:900}},true]]){
-   page=await open(options);
+   usageFails=true;page=await open(options);
    assert.deepEqual(await hoverLook(page,listParts),every(listParts,hover),`at ${options.viewport.width}px the list ${hover?'shows':'keeps no'} hover looks`);
    await page.evaluate(i=>{const f=findThread(i);return openThread(f.project,f.thread)},id(IDLE));await page.waitForSelector('[data-message-id="a1"]');await page.fill('#reply','草稿');await frames(page);
    assert.deepEqual(await hoverLook(page,chatParts),every(chatParts,hover),`at ${options.viewport.width}px the composer ${hover?'shows':'keeps no'} hover looks`);
-   await page.context().close();
+   await page.context().close();usageFails=false;
   }
   page=await open(phone,{...cliListing(),desktop_ui:true});
   assert.deepEqual(await hoverLook(page,['details.project > summary']),{'details.project > summary':true},'the desktop workspace is unchanged on a touch screen');
@@ -125,10 +131,13 @@ const phone={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
   for(const options of [phone,{viewport:{width:1280,height:900}}]){
    usageFails=true;usageHits=0;
    page=await open(options);await page.waitForFunction(()=>usageCheckedAt&&!usageBusy);await openRunning(page);
-   const quota=()=>page.evaluate(()=>{const q=document.getElementById('quota'),r=q.getBoundingClientRect();return {text:q.innerText.replace(/\s+/g,' ').trim(),shown:r.width>0&&r.height>0,rings:q.querySelectorAll('.quota-item').length,title:q.title}});
-   assert.deepEqual(await quota(),{text:'额度读取失败',shown:true,rings:0,title:'额度暂时无法读取：boom'},`at ${options.viewport.width}px a failed first read says so in place of the rings`);
+   // The rings with numbers are the admin's 周/5H in #usage (c02a7db); a phone's compact row (14397b3) keeps the hollow ring
+   // without its words, the reason in its name.
+   const quota=()=>page.evaluate(()=>{const q=document.getElementById('quota'),r=q.getBoundingClientRect();return {text:q.innerText.replace(/\s+/g,' ').trim(),name:q.getAttribute('aria-label'),shown:r.width>0&&r.height>0,rings:document.querySelectorAll('#quota .quota-item,#usage .usage-week').length,title:q.title}});
+   const phoneRow=options.viewport.width<=480;
+   assert.deepEqual(await quota(),{text:phoneRow?'':'额度读取失败',name:'额度读取失败，打开模型菜单重新读取',shown:true,rings:0,title:'额度暂时无法读取：boom'},`at ${options.viewport.width}px a failed first read says so in place of the rings`);
    const hits=usageHits;usageFails=false;
-   await page.click('#quota');await page.waitForFunction(()=>document.querySelectorAll('#quota .quota-item').length===2);
+   await page.click('#quota');await page.waitForFunction(()=>document.querySelectorAll('#usage .usage-week').length===2);
    assert.equal(usageHits,hits+1,'opening the menu reads the quota again at once');
    assert.equal(await page.locator('#usageDetail .usage-row').count(),2,'and the menu shows the reading');
    assert.equal((await quota()).title.includes('额度暂时无法读取'),false,'the failure note goes once a read works');
@@ -189,12 +198,21 @@ const phone={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
   // lines it ends in "…". The header grows to hold it, above the history.
   const header=page=>page.evaluate(()=>{const title=document.getElementById('threadTitle'),line=parseFloat(getComputedStyle(title).lineHeight)||parseFloat(getComputedStyle(title).fontSize)*1.3,head=document.querySelector('.chat-head').getBoundingClientRect(),history=document.getElementById('history').getBoundingClientRect(),subtitle=document.getElementById('threadProject').getBoundingClientRect();
    return {lines:Math.round(title.clientHeight/line),cut:title.scrollHeight>title.clientHeight+1||title.scrollWidth>title.clientWidth+1,fits:subtitle.bottom<=head.bottom&&head.bottom<=history.top+0.5}});
+  // The title is changed in the listing too: the page's list refreshes (every few seconds since f767534) put the listing's back.
   for(const [options,lines] of [[phone,2],[{viewport:{width:1280,height:900}},1]]){
-   page=await open(options);await openRunning(page);
+   const listing=cliListing();page=await open(options,listing);await openRunning(page);
+   // A refresh answered before the change may still land after it: set the title again until no load is pending and it stayed.
+   const retitle=async title=>{listing.projects[0].threads[0].title=title;
+    for(let tries=0;tries<20;tries++){
+     await page.evaluate(title=>{findThread(selectedThread.id).thread.title=title;document.getElementById('threadTitle').textContent=title},title);
+     await page.waitForFunction(()=>!projectBusy);await frames(page);
+     if(await page.evaluate(title=>document.getElementById('threadTitle').textContent===title,title))return;
+    }
+    assert.fail('the title kept being put back');};
    // A title that needs two lines on a phone beside 返回 and 最近, and one line on a computer.
-   await page.evaluate(()=>{document.getElementById('threadTitle').textContent='修复 iPhone 上加载更早消息时画面跳动'});await frames(page);
+   await retitle('修复 iPhone 上加载更早消息时画面跳动');
    assert.deepEqual(await header(page),{lines,cut:false,fits:true},`at ${options.viewport.width}px the title shows in full on ${lines} line(s)`);
-   await page.evaluate(()=>{document.getElementById('threadTitle').textContent='一个非常长的会话标题'.repeat(12)});await frames(page);
+   await retitle('一个非常长的会话标题'.repeat(12));
    assert.deepEqual(await header(page),{lines:2,cut:true,fits:true},`at ${options.viewport.width}px a longer title stops at two lines`);
    await page.context().close();
   }
@@ -203,6 +221,6 @@ const phone={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
   await page.context().close();
 
   assert.deepEqual(errors,[]);
-  console.log('PASS: CLI workspace on a computer: phone-wide list; a tool that is out says 待登录/未接入 on its button; 回到最新 sits above the composer; no sticky hover after a tap; a failed quota read shows and is retried on open; a sideways phone gets the phone layout; a touch tablet\'s hint says Ctrl/⌘+Enter; a long title takes two lines');
+  console.log('PASS: CLI workspace on a computer: the admin\'s widescreen list width; a tool that is out says 待登录/未接入 on its button; 回到最新 sits above the composer; no sticky hover after a tap; a failed quota read shows and is retried on open; a sideways phone gets the phone layout; a touch tablet\'s hint says Ctrl/⌘+Enter; a long title takes two lines');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exit(1)});

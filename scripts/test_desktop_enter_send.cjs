@@ -17,7 +17,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
    if(path.includes('/threads/'))return route.fulfill({json:{messages:[],next_cursor:null}});
    return route.fulfill({json:{status:'waiting'}});
   });
-  await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+  await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.locator('details.project').getByRole('button',{name:'First',exact:true}).click();
   return page;
  };
  const dialogOpen=page=>page.locator('#confirmDialog').evaluate(e=>e.open);

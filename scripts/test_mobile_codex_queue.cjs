@@ -32,6 +32,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     return route.fulfill({json:{stopped:null,cancelled:pending.map(j=>j.text)}});
    }
    if(path.includes('/jobs/'))return route.fulfill({json:jobs.get(path.split('/').pop())||{}});
+   if(path.endsWith('/goal'))return route.fulfill({json:{goal:null}});// the Codex /goal card reads this beside the history
    if(path.includes('/threads/')){
     const id=path.split('/').pop(),pending=tasks(id);
     const pairs=pending.flatMap(j=>[{id:j.id+':user',role:'user',text:j.text},{id:j.id+':waiting',role:'system',text:'任务已收到，等待执行'}]);

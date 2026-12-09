@@ -5,6 +5,7 @@ import json
 import html
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from machine_names import MachineNames
 from project_archive import ArchiveFull, ArchiveStore
 from user_preferences import PreferenceMixin, PreferenceStore
 from push import Notifier, PushMixin, PushStore
@@ -22,6 +24,17 @@ from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin
+from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
+from team_share import (
+    SHARED_MACHINE_PREFIX,
+    TeamShareMixin,
+    TeamShareStore,
+    display_guest_project_name,
+    effective_project_name,
+    guest_subproject_name,
+    is_guest_sandbox_project,
+    virtual_team_project_id,
+)
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +60,8 @@ RELAY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
 # Internal-network devices each machine last listed, {(login, machine id): [{"id", "label"}]}. A device is reached
 # through its machine as "<machine>/<device>"; it joins the machine list once that machine has answered a list.
 RELAYED: dict[tuple[str, str], list[dict]] = {}
+# Host machines whose older bridge returned 404 on POST /projects, {(host_user, host_machine): monotonic_ts}.
+NO_CREATE_PROJECTS: dict[tuple[str, str], float] = {}
 LAUNCH_LOCK = threading.Lock()
 MACHINE_ID = re.compile(r"[A-Za-z0-9_-]{1,16}")
 
@@ -83,22 +98,33 @@ def machine_listing(machines: list[dict]) -> list[dict]:
 
 
 def bridge_request(path: str, payload: dict | None = None, *, base: str, token_file: Path) -> tuple[int, dict]:
-    try:
-        token = token_file.read_text(encoding="ascii").strip()
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-        headers = {"X-Voiceide-Bridge-Token": token}
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(base + path, data=body, headers=headers)
-        with urllib.request.urlopen(request, timeout=25) as response:
-            return response.status, json.loads(response.read())
-    except urllib.error.HTTPError as exc:
+    attempts = 2 if payload is None else 1
+    for attempt in range(attempts):
         try:
-            return exc.code, json.loads(exc.read())
-        except (OSError, ValueError):
-            return exc.code, {"error": f"桥接服务异常（HTTP {exc.code}）"}
-    except (OSError, ValueError, urllib.error.URLError):
-        return 503, {"error": "本机 Codex 未连接", "online": False}
+            token = token_file.read_text(encoding="ascii").strip()
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+            headers = {"X-Voiceide-Bridge-Token": token, "Accept-Encoding": "gzip"}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            request = urllib.request.Request(base + path, data=body, headers=headers)
+            with urllib.request.urlopen(request, timeout=25) as response:
+                raw = response.read()
+                if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                return response.status, json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read()
+                if exc.headers.get("Content-Encoding", "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                return exc.code, json.loads(raw)
+            except (OSError, ValueError):
+                return exc.code, {"error": f"桥接服务异常（HTTP {exc.code}）"}
+        except (OSError, ValueError, urllib.error.URLError):
+            if attempt + 1 < attempts:
+                time.sleep(0.15)
+                continue
+            return 503, {"error": "本机 Codex 未连接", "online": False}
 
 
 def known_task(task_id: str) -> bool:
@@ -108,11 +134,16 @@ def known_task(task_id: str) -> bool:
     )
 
 
-class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
     archive_store = ArchiveStore(PREFERENCES)
     preference_store = PreferenceStore(PREFERENCES / "settings")
+    machine_names = MachineNames(PREFERENCES)
+    team_store = TeamShareStore(os.environ.get("VOICEIDE_TEAM_SHARES", str(PREFERENCES / "team-shares.sqlite3")))
+    super_agent_store = SuperAgentStore(os.environ.get("VOICEIDE_SUPER_AGENT", str(PREFERENCES / "super-agent.sqlite3")))
+    super_agent_bridge_request = staticmethod(bridge_request)
+    super_agent_workspace_machines = staticmethod(workspace_machines)
     # Phone notifications: each login's devices, and the key the push services check (made on first use).
     push_store = PushStore(PREFERENCES / "push")
     push_key_path = PREFERENCES / "push" / "vapid.json"
@@ -138,15 +169,40 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
         except (OSError, ValueError, UnicodeError):
             return None
 
-    def machines(self):
+    def own_machines(self):
         workspace = self.workspace()
         return workspace_machines(workspace[1]) if workspace else []
+
+    def shared_machines(self):
+        workspace = self.workspace()
+        if not workspace:
+            return []
+        login = workspace[0]
+        out = []
+        for share in self.team_store.list_incoming(login):
+            host_entry = self.lookup_workspace(share["host_user"])
+            if not host_entry:
+                continue
+            host_m = next((m for m in workspace_machines(host_entry) if m["id"] == share["host_machine"]), None)
+            if not host_m:
+                continue
+            out.append({
+                **host_m,
+                "id": share["machine_id"],
+                "label": share["label"],
+                "shared_share": share,
+            })
+        return out
+
+    def machines(self):
+        return self.own_machines() + self.shared_machines()
 
     def machine_target(self):
         """Pick the bridge for this request's ?machine= (the first machine when it is absent).
 
         "<machine>/<device>" is an internal-network device that machine relays: its requests go to that machine's
         bridge under /relay/<device>/, with that machine's token.
+        "team-<share_id>" is a team-shared machine delegated by another user.
         Returns (machine, machines, None), or (None, machines, (status, body)) when it cannot.
         """
         machines = self.machines()
@@ -156,19 +212,224 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
         host_id, relayed, device = (wanted or "").partition("/")
         machine = machines[0] if wanted is None else next((m for m in machines if m["id"] == (host_id if relayed else wanted)), None)
         if machine is not None and relayed:
-            known = {r["id"]: r for r in RELAYED.get((self.workspace()[0], host_id), [])}
-            machine = None if not RELAY_ID.fullmatch(device) else {
-                **machine, "id": wanted, "label": known.get(device, {}).get("label", device),
-                "base": machine["base"] + "/relay/" + device, "relayed": True}
+            if machine.get("shared_share"):
+                machine = None
+            else:
+                known = {r["id"]: r for r in RELAYED.get((self.workspace()[0], host_id), [])}
+                machine = None if not RELAY_ID.fullmatch(device) else {
+                    **machine, "id": wanted, "label": known.get(device, {}).get("label", device),
+                    "base": machine["base"] + "/relay/" + device, "relayed": True}
         if machine is None:
             return None, machines, (404, {"error": "没有这台机器", "machines": self.machine_list(machines)})
         return machine, machines, None
 
     def machine_list(self, machines):
-        """The configured machines, then the devices they relay."""
+        """The configured machines, the devices they relay, and incoming team-shared devices."""
         login = self.workspace()[0]
-        return machine_listing(machines) + [{"id": m["id"] + "/" + r["id"], "label": r["label"]}
-                                            for m in machines for r in RELAYED.get((login, m["id"]), [])]
+        own = [m for m in machines if not m.get("shared_share")]
+        shared = [m for m in machines if m.get("shared_share")]
+        listed = (
+            machine_listing(own)
+            + [{"id": m["id"] + "/" + r["id"], "label": r["label"]}
+               for m in own for r in RELAYED.get((login, m["id"]), [])]
+            + [{"id": m["id"], "label": m["label"], "shared": True,
+                "host": m["shared_share"]["host_user"],
+                "providers": list(m["shared_share"]["providers"])}
+               for m in shared]
+        )
+
+        names = self.machine_names.get(login)
+        for machine in listed:
+            if machine["id"] in names:
+                machine["default_label"] = machine["label"]
+                machine["label"] = names[machine["id"]]
+        return listed
+
+    def _check_shared_thread(self, machine, thread_id):
+        share = machine.get("shared_share") if isinstance(machine, dict) else None
+        if not share:
+            return None
+        login = self.workspace()[0]
+        if not self.team_store.owns_thread(login, share["id"], thread_id):
+            return (403, {"error": "无权访问此会话"})
+        return None
+
+    def _check_shared_job(self, machine, job_id):
+        share = machine.get("shared_share") if isinstance(machine, dict) else None
+        if not share:
+            return None
+        login = self.workspace()[0]
+        if not self.team_store.owns_job(login, share["id"], job_id):
+            return (403, {"error": "无权访问此任务"})
+        return None
+
+    def _filter_host_projects(self, login, machine_id, data):
+        if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
+            return data
+        hidden_threads = self.team_store.host_hidden_thread_ids(login, machine_id)
+        hidden_projects = self.team_store.host_hidden_project_names(login, machine_id)
+        if not hidden_threads and not hidden_projects:
+            return data
+        kept_projects = []
+        for proj in data["projects"]:
+            if not isinstance(proj, dict):
+                continue
+            if self.team_store.is_hidden_host_project(proj.get("name", ""), hidden_projects):
+                continue
+            threads = proj.get("threads")
+            if isinstance(threads, list) and hidden_threads:
+                orig_len = len(threads)
+                threads = [t for t in threads if not (isinstance(t, dict) and t.get("id") in hidden_threads)]
+                if orig_len > 0 and not threads and (proj.get("plain_chat") or proj.get("name") == "普通对话"):
+                    continue
+                proj = {**proj, "threads": threads}
+            kept_projects.append(proj)
+        return {**data, "projects": kept_projects}
+
+    def _prepare_guest_projects(self, login, machine, code, data):
+        share = machine["shared_share"]
+        allowed_provs = set(share["providers"])
+        sandbox = effective_project_name(share, login)
+        host_key = (share["host_user"], share["host_machine"])
+        if code == 200 and isinstance(data, dict):
+            raw_provs0 = data.get("providers") if isinstance(data.get("providers"), list) else []
+            orig_prov0 = data.get("provider") or "codex"
+            ready_allowed0 = {
+                pid for pid in allowed_provs
+                if any(isinstance(p, dict) and p.get("id") == pid and p.get("ready") for p in raw_provs0)
+                or (not raw_provs0 and orig_prov0 == pid)
+            }
+            existing = data.get("projects") if isinstance(data.get("projects"), list) else []
+            sandbox_provs = {
+                (p.get("provider") or (orig_prov0 if orig_prov0 != "multi" else "codex"))
+                for p in existing
+                if isinstance(p, dict) and is_guest_sandbox_project(p.get("name", ""), sandbox)
+            }
+            can_create = data.get("can_manage_projects") is True
+            cached_no_create = (not can_create) and (time.monotonic() - NO_CREATE_PROJECTS.get(host_key, 0.0) < 300)
+            if (ready_allowed0 - sandbox_provs) and not cached_no_create:
+                c_code, _ = bridge_request(
+                    "/projects", {"action": "create", "name": sandbox},
+                    base=machine["base"], token_file=machine["token_file"],
+                )
+                if c_code == 404:
+                    NO_CREATE_PROJECTS[host_key] = time.monotonic()
+                else:
+                    NO_CREATE_PROJECTS.pop(host_key, None)
+                    if c_code == 409:
+                        c_code, _ = bridge_request(
+                            "/projects", {"action": "add", "path": sandbox},
+                            base=machine["base"], token_file=machine["token_file"],
+                        )
+                    if c_code in (200, 201):
+                        code2, data2 = bridge_request("/projects", base=machine["base"], token_file=machine["token_file"])
+                        if code2 == 200 and isinstance(data2, dict):
+                            data = data2
+        if not isinstance(data, dict):
+            return code, data
+        owned = self.team_store.guest_thread_ids(login, share["id"])
+        raw_provs = data.get("providers") if isinstance(data.get("providers"), list) else []
+        orig_provider = data.get("provider") or "codex"
+        filtered_provs = []
+        ready_allowed = set()
+        for pid, pname in (("codex", "Codex"), ("gemini", "Gemini"), ("claude", "Claude Code")):
+            src = next((p for p in raw_provs if isinstance(p, dict) and p.get("id") == pid), None)
+            base_ready = bool(src.get("ready")) if src else (code == 200 and orig_provider == pid)
+            is_ready = bool(base_ready and pid in allowed_provs)
+            if is_ready:
+                ready_allowed.add(pid)
+            filtered_provs.append({
+                "id": pid,
+                "name": pname,
+                "ready": is_ready,
+                **({"status": src["status"]} if src and src.get("status") and pid in allowed_provs else {}),
+            })
+        kept_projects = []
+        sandbox_by_prov: dict[str, dict] = {}
+        fallback_threads_by_prov: dict[str, list[dict]] = {}
+        for proj in data.get("projects") or []:
+            if not isinstance(proj, dict):
+                continue
+            p_prov = proj.get("provider") or (orig_provider if orig_provider != "multi" else "codex")
+            if p_prov not in allowed_provs:
+                continue
+            raw_threads = proj.get("threads") if isinstance(proj.get("threads"), list) else []
+            my_threads = [t for t in raw_threads if isinstance(t, dict) and t.get("id") in owned]
+            if is_guest_sandbox_project(proj.get("name", ""), sandbox):
+                entry = {
+                    **proj,
+                    "name": display_guest_project_name(proj.get("name", ""), sandbox),
+                    "provider": p_prov,
+                    "threads": my_threads,
+                    "root": "",
+                }
+                kept_projects.append(entry)
+                if p_prov not in sandbox_by_prov or proj.get("name") == sandbox:
+                    sandbox_by_prov[p_prov] = entry
+            elif my_threads:
+                fallback_threads_by_prov.setdefault(p_prov, []).extend(my_threads)
+        for p_prov in share["providers"]:
+            extra = fallback_threads_by_prov.get(p_prov) or []
+            if p_prov in sandbox_by_prov:
+                if extra:
+                    target = sandbox_by_prov[p_prov]
+                    seen_ids = {t.get("id") for t in target["threads"] if isinstance(t, dict)}
+                    for t in extra:
+                        if t.get("id") not in seen_ids:
+                            target["threads"].append(t)
+                            seen_ids.add(t.get("id"))
+            elif p_prov in ready_allowed or extra:
+                kept_projects.append({
+                    "id": virtual_team_project_id(share["id"], p_prov),
+                    "name": "团队工作区",
+                    "provider": p_prov,
+                    "threads": extra,
+                    "root": "",
+                    "virtual_team": True,
+                })
+        out = {
+            **data,
+            "provider": "multi",
+            "providers": filtered_provs,
+            "projects": kept_projects,
+            "can_manage_projects": False,
+            "can_create_team_project": bool(data.get("can_manage_projects") is True),
+            "shared": True,
+            "device": share["label"],
+        }
+        out.pop("relays", None)
+        return code, out
+
+    def rename_machine(self):
+        if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
+            return self.send_json(403, {"error": "Invalid origin"})
+        if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            return self.send_json(415, {"error": "JSON required"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= length <= 2048:
+                raise ValueError()
+            label = json.loads(self.rfile.read(length))["label"]
+            if not isinstance(label, str):
+                raise ValueError()
+            label = label.strip()
+            if len(label) > 32 or (label and not label.isprintable()):
+                raise ValueError()
+        except (KeyError, ValueError, TypeError):
+            return self.send_json(400, {"error": "名称最多 32 个字符，请使用单行文字"})
+
+        machine, machines, error = self.machine_target()
+        if error:
+            return self.send_json(*error)
+        login = self.workspace()[0]
+        item = next((m for m in self.machine_list(machines) if m["id"] == machine["id"]), None)
+        if item is None:
+            return self.send_json(404, {"error": "设备列表已更新，请刷新后重新选择"})
+        try:
+            self.machine_names.set(login, item["id"], "" if label == item.get("default_label", item["label"]) else label)
+        except (OSError, sqlite3.Error):
+            return self.send_json(503, {"error": "名称暂时无法保存，请重试"})
+        return self.send_json(200, {"machines": self.machine_list(machines)})
 
     def bridge_request(self, path, payload=None, *, with_machines=False):
         machine, machines, error = self.machine_target()
@@ -176,7 +437,14 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             return error
         code, data = bridge_request(path, payload, base=machine["base"], token_file=machine["token_file"])
         if with_machines and isinstance(data, dict):
-            if code == 200 and not machine.get("relayed"):
+            if code == 200 and machine.get("relayed"):
+                # It answered through its machine, so it exists there; after a restart RELAYED is empty until that
+                # machine lists again, and without this the page would not find the device it is on.
+                host_id, _, device = machine["id"].partition("/")
+                known = RELAYED.setdefault((self.workspace()[0], host_id), [])
+                if not any(r["id"] == device for r in known):
+                    known.append({"id": device, "label": device})
+            if code == 200 and not machine.get("relayed") and not machine.get("shared_share"):
                 listed = data.get("relays") if isinstance(data.get("relays"), list) else []
                 RELAYED[(self.workspace()[0], machine["id"])] = [
                     {"id": r["id"], "label": r["label"]} for r in listed
@@ -190,6 +458,8 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
         machine, _, error = self.machine_target()
         if error:
             return self.send_json(*error)
+        if machine.get("shared_share"):
+            return self.send_json(403, {"error": "团队共享设备不支持内网中转设置"})
         if machine.get("relayed"):
             return self.send_json(400, {"error": "内网设备不能再做中转"})
         if self.command == "GET":
@@ -269,6 +539,10 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             return
         if self.inbox_get(path):
             return
+        if self.team_get(path):
+            return
+        if self.super_agent_get(path):
+            return
         if path == '/api/codex/events':
             machine, _, error = self.machine_target()
             if error:
@@ -276,6 +550,11 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             thread_id = parse_qs(url.query).get('thread', [''])[0]
             if thread_id and not re.fullmatch(r'[0-9a-f-]{36}', thread_id):
                 return self.send_json(400, {'error': 'Invalid thread'})
+            denied = self._check_shared_thread(machine, thread_id) if thread_id else None
+            if denied:
+                return self.send_json(*denied)
+            share = machine.get("shared_share")
+            login = self.workspace()[0]
             try:
                 token = machine["token_file"].read_text(encoding='ascii').strip()
                 request = urllib.request.Request(machine["base"] + '/events?' + urlencode({'thread': thread_id}),
@@ -294,15 +573,45 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                 self.wfile.write(b': connected\n\n')
                 self.wfile.flush()
                 with upstream:
-                    while True:
-                        line = upstream.readline()
-                        if not line:
-                            break
-                        if line.startswith(b': keepalive'):
-                            self.wfile.write(b'event: ping\ndata: {}\n\n')
-                        else:
-                            self.wfile.write(line)
-                        self.wfile.flush()
+                    if not share:
+                        while True:
+                            line = upstream.readline()
+                            if not line:
+                                break
+                            if line.startswith(b': keepalive'):
+                                self.wfile.write(b'event: ping\ndata: {}\n\n')
+                            else:
+                                self.wfile.write(line)
+                            self.wfile.flush()
+                    else:
+                        buf = []
+                        while True:
+                            line = upstream.readline()
+                            if not line:
+                                break
+                            if line.startswith(b': keepalive'):
+                                self.wfile.write(b'event: ping\ndata: {}\n\n')
+                                self.wfile.flush()
+                                continue
+                            buf.append(line)
+                            if line in (b'\n', b'\r\n'):
+                                raw_ev = b''.join(buf)
+                                buf.clear()
+                                if b'event: stream' in raw_ev:
+                                    allow_ev = False
+                                    for ln in raw_ev.splitlines():
+                                        if ln.startswith(b'data:'):
+                                            try:
+                                                ev_obj = json.loads(ln[5:].decode('utf-8'))
+                                                ev_tid = ev_obj.get('thread_id') or ev_obj.get('threadId') or ''
+                                                if ev_tid and self.team_store.owns_thread(login, share['id'], ev_tid):
+                                                    allow_ev = True
+                                            except ValueError:
+                                                pass
+                                    if not allow_ev:
+                                        continue
+                                self.wfile.write(raw_ev)
+                                self.wfile.flush()
             except (OSError, ConnectionError):
                 pass
             finally:
@@ -313,15 +622,82 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
         if path == "/api/codex/usage":
             code, data = self.bridge_request("/usage")
             return self.send_json(code, data)
-        if path == "/api/codex/models":
-            code, data = self.bridge_request("/models")
+        if path == "/api/codex/capabilities":
+            qs = parse_qs(url.query)
+            suffix = "?refresh=1" if qs.get("refresh") == ["1"] else ""
+            code, data = self.bridge_request("/capabilities" + suffix)
             return self.send_json(code, data)
+        if path == "/api/codex/plugins/search":
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if m_chk.get("shared_share"):
+                return self.send_json(403, {"error": "团队共享设备不支持插件搜索"})
+            qs = parse_qs(url.query)
+            q = qs.get("q", [""])[0][:200]
+            scope = qs.get("scope", [""])[0]
+            limit = qs.get("limit", ["20"])[0]
+            cwd_arg = qs.get("cwd", [""])[0][:4096]
+            fwd = {"q": q, "limit": limit if limit.isdecimal() else "20"}
+            if scope in ("global", "workspace", "personal", "installed"):
+                fwd["scope"] = scope
+            if cwd_arg:
+                fwd["cwd"] = cwd_arg
+            code, data = self.bridge_request("/plugins/search?" + urlencode(fwd))
+            return self.send_json(code, data)
+        if path == "/api/codex/plugins/read":
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if m_chk.get("shared_share"):
+                return self.send_json(403, {"error": "团队共享设备不支持插件详情"})
+            qs = parse_qs(url.query)
+            name = qs.get("name", [""])[0][:200]
+            if not name:
+                return self.send_json(400, {"error": "缺少插件名称"})
+            fwd = {"name": name}
+            mp_path = qs.get("marketplace_path", [""])[0][:4096]
+            rm_name = qs.get("remote_marketplace", [""])[0][:200]
+            if mp_path:
+                fwd["marketplace_path"] = mp_path
+            if rm_name:
+                fwd["remote_marketplace"] = rm_name
+            code, data = self.bridge_request("/plugins/read?" + urlencode(fwd))
+            return self.send_json(code, data)
+        if path == "/api/codex/models":
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            code, data = self.bridge_request("/models")
+            share = m_chk.get("shared_share")
+            if share and code == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
+                allowed = set(share["providers"])
+                data = {**data, "models": [m for m in data["models"] if isinstance(m, dict) and (m.get("provider") or "codex") in allowed]}
+            return self.send_json(code, data)
+        if path == "/api/codex/project-directories":
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if m_chk.get("shared_share"):
+                return self.send_json(403, {"error": "团队共享设备不支持浏览宿主机目录"})
+            directory = parse_qs(url.query).get("path", [""])[0]
+            if len(directory) > 4096:
+                return self.send_json(400, {"error": "目录路径过长"})
+            return self.send_json(*self.bridge_request("/project-directories?" + urlencode({"path": directory})))
         if path == "/api/codex/projects":
-            code, data = self.bridge_request("/projects", with_machines=True)
-            # The archive lives in the cloud, so the page has it even while the computer is offline.
-            # An unknown machine (404) keeps machine-switch's error body; the page retries on the first machine.
+            machine, machines, m_err = self.machine_target()
+            if m_err:
+                code, data = m_err
+            else:
+                code, data = self.bridge_request("/projects", with_machines=True)
             if isinstance(data, dict) and code != 404:
                 user = self.workspace()[0]
+                if machine and machine.get("shared_share"):
+                    code, data = self._prepare_guest_projects(user, machine, code, data)
+                    data["machines"] = self.machine_list(machines)
+                    data["machine"] = machine["id"]
+                elif machine:
+                    data = self._filter_host_projects(user, machine["id"], data)
                 data["archived_projects"] = self.archive_store.get(user)
                 if user != "jontyhuang":
                     data["desktop_ui"] = True
@@ -341,8 +717,23 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                                     if isinstance(thread, dict):
                                         thread.setdefault("provider", project["provider"])
             return self.send_json(code, data)
+        goal_get = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
+        if goal_get:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, goal_get.group(1))
+            if denied:
+                return self.send_json(*denied)
+            code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal")
+            return self.send_json(code, data)
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if m_chk.get("shared_share"):
+                return self.send_json(403, {"error": "团队共享设备不支持直接预览宿主机文件"})
             target = parse_qs(url.query).get('path', [''])[0]
             if not target or len(target) > 4096:
                 return self.send_json(400, {'error': '无效文件路径'})
@@ -350,6 +741,12 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             return self.send_json(code, data)
         match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})", path)
         if match:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, match.group(1))
+            if denied:
+                return self.send_json(*denied)
             params = parse_qs(url.query)
             cursor = params.get("cursor", [None])[0]
             limit = params.get("limit", ["20"])[0]
@@ -358,19 +755,66 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             query = "?" + urlencode({"limit": limit, **({"cursor": cursor} if cursor else {})})
             if params.get("queue") == ["separate"]:
                 query += "&queue=separate"
+            if params.get("commands") == ["1"]:
+                query += "&commands=1"
             code, data = self.bridge_request("/threads/" + match.group(1) + query)
             return self.send_json(code, data)
         match = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})", path)
         if match:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_job(m_chk, match.group(1))
+            if denied:
+                return self.send_json(*denied)
             after = parse_qs(url.query).get("after", ["0"])[0]
             if not after.isdecimal() or len(after) > 8:
                 return self.send_json(400, {"error": "Invalid cursor"})
             code, data = self.bridge_request("/jobs/" + match.group(1) + "?after=" + after)
+            share = m_chk.get("shared_share")
+            if share and code == 200 and isinstance(data, dict) and data.get("thread_id"):
+                self.team_store.record_thread(data["thread_id"], share, share["providers"][0], guest_user=self.workspace()[0])
             return self.send_json(code, data)
         if path == "/assets/markdown-it.min.js":
             return self.send_file(ROOT / "apps" / "mobile" / "vendor" / "markdown-it.min.js",
                                   "application/javascript; charset=utf-8",
                                   cache_control="public, max-age=86400")
+        if path == "/assets/redpanda.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "redpanda.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/redpanda-lie.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "redpanda-lie.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/redpanda-dusk.jpg":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "redpanda-dusk.jpg",
+                                  "image/jpeg",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/capybara-corner.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "capybara-corner.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/capybara-lie.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "capybara-lie.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/owl-corner.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "owl-corner.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/owl-perch.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "owl-perch.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/owl-hang.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "owl-hang.png",
+                                  "image/png",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/owl-night.jpg":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "owl-night.jpg",
+                                  "image/jpeg",
+                                  cache_control="public, max-age=604800")
         if path == "/" and not self.machines():
             name = html.escape(self.workspace()[0])
             body = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -486,16 +930,124 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             return self.rewrite_draft()
         if self.inbox_post(path):
             return
+        if self.team_post(path):
+            return
+        if self.super_agent_post(path):
+            return
         if self.meeting_post(path, self.dispatch_meeting):
             return
+        if path == "/api/codex/machine-name":
+            return self.rename_machine()
         if path == "/api/codex/archive":
             return self.archive_project()
+        if path == "/api/codex/projects":
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
+                return self.send_json(403, {"error": "Invalid origin"})
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self.send_json(415, {"error": "JSON required"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 16384:
+                    raise ValueError()
+                payload = json.loads(self.rfile.read(length))
+                action = payload["action"]
+                key = {"create": "name", "add": "path"}[action]
+                if not isinstance(payload[key], str):
+                    raise ValueError()
+            except (KeyError, ValueError, TypeError):
+                return self.send_json(400, {"error": "请输入项目名称或选择目录"})
+            share = m_chk.get("shared_share")
+            if share:
+                if action != "create":
+                    return self.send_json(403, {"error": "团队共享设备不支持添加宿主机目录"})
+                sandbox = effective_project_name(share, self.workspace()[0])
+                try:
+                    prefixed = guest_subproject_name(sandbox, payload[key])
+                except ValueError as exc:
+                    return self.send_json(400, {"error": str(exc)})
+                c_code, c_data = self.bridge_request("/projects", {"action": "create", "name": prefixed})
+                if c_code == 404:
+                    return self.send_json(400, {"error": "对方电脑的桥接版本较旧，暂不支持新建独立项目；请直接在「团队工作区」中新建会话"})
+                if c_code in (200, 201) and isinstance(c_data, dict):
+                    allowed_provs = set(share["providers"])
+                    rows = [
+                        {
+                            **p,
+                            "name": display_guest_project_name(p.get("name", ""), sandbox),
+                            "root": "",
+                        }
+                        for p in (c_data.get("projects") or [])
+                        if isinstance(p, dict) and (p.get("provider") or "codex") in allowed_provs
+                    ]
+                    return self.send_json(c_code, {"root": "", "projects": rows})
+                return self.send_json(c_code, c_data)
+            return self.send_json(*self.bridge_request("/projects", {"action": action, key: payload[key]}))
+        goal_clear = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal/clear", path)
+        if goal_clear:
+            if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
+                return self.send_json(403, {"error": "Invalid origin"})
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, goal_clear.group(1))
+            if denied:
+                return self.send_json(*denied)
+            return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", {}))
+        goal_set = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
+        if goal_set:
+            if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
+                return self.send_json(403, {"error": "Invalid origin"})
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, goal_set.group(1))
+            if denied:
+                return self.send_json(*denied)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 16384:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+            except (ValueError, TypeError):
+                return self.send_json(400, {"error": "无效的目标参数"})
+            return self.send_json(*self.bridge_request("/threads/" + goal_set.group(1) + "/goal", payload))
+        delete_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/delete", path)
+        if delete_match:
+            if self.headers.get('Origin') not in (None, ALLOWED_ORIGIN):
+                return self.send_json(403, {'error': 'Invalid origin'})
+            if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                return self.send_json(415, {'error': 'JSON required'})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, delete_match.group(1))
+            if denied:
+                return self.send_json(*denied)
+            code, data = self.bridge_request('/threads/' + delete_match.group(1) + '/delete', {})
+            if m_chk.get("shared_share") and code == 200:
+                self.team_store.forget_thread(delete_match.group(1), self.workspace()[0])
+            return self.send_json(code, data)
         fork_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/(fork|rename)", path)
         if fork_match:
             if self.headers.get('Origin') not in (None, ALLOWED_ORIGIN):
                 return self.send_json(403, {'error': 'Invalid origin'})
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.send_json(415, {'error': 'JSON required'})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, fork_match.group(1))
+            if denied:
+                return self.send_json(*denied)
             try:
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 1 <= length <= 4096:
@@ -507,6 +1059,9 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
             except (ValueError, TypeError, AttributeError):
                 return self.send_json(400, {'error': '请输入 1 至 200 字的会话名称'})
             code, data = self.bridge_request('/threads/' + fork_match.group(1) + '/' + fork_match.group(2), {'title': title.strip()})
+            share = m_chk.get("shared_share")
+            if share and fork_match.group(2) == 'fork' and code == 200 and isinstance(data, dict) and data.get('thread_id'):
+                self.team_store.record_thread(data['thread_id'], share, share['providers'][0], guest_user=self.workspace()[0])
             return self.send_json(code, data)
         queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run)", path)
         if queue_action:
@@ -514,6 +1069,12 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                 return self.send_json(403, {"error": "Invalid origin"})
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_job(m_chk, queue_action.group(1))
+            if denied:
+                return self.send_json(*denied)
             code, data = self.bridge_request("/jobs/" + queue_action.group(1) + "/" + queue_action.group(2), {})
             return self.send_json(code, data)
         if path == "/api/codex/relays" or re.fullmatch(r"/api/codex/relays/[a-z0-9][a-z0-9-]{0,23}/remove", path):
@@ -536,6 +1097,12 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                     raise ValueError("Invalid decision")
             except (ValueError, TypeError, AttributeError):
                 return self.send_json(400, {"error": "无效的批准结果"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, approval.group(1))
+            if denied:
+                return self.send_json(*denied)
             code, data = self.bridge_request("/threads/" + approval.group(1) + "/approvals/" + approval.group(2), {"decision": decision})
             return self.send_json(code, data)
         stop = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/stop", path)
@@ -545,6 +1112,12 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                 return self.send_json(403, {"error": "Invalid origin"})
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, stop.group(1))
+            if denied:
+                return self.send_json(*denied)
             code, data = self.bridge_request("/threads/" + stop.group(1) + "/stop", {})
             return self.send_json(code, data)
         quick_chat = path == "/api/codex/quick-chat"
@@ -555,6 +1128,9 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                 return self.send_json(403, {"error": "Invalid origin"})
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length > 32 * 1024 * 1024:
@@ -562,14 +1138,77 @@ class Handler(PreferenceMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin
                 if length < 1:
                     raise ValueError("Invalid length")
                 payload = json.loads(self.rfile.read(length))
-                if payload.get("confirmed") is not True or not isinstance(payload.get("text"), str):
+                # 新建会话 (CLI workspace): a name and no text creates an empty session; its first message starts the CLI.
+                if new_match and isinstance(payload, dict) and "text" not in payload and "title" in payload:
+                    title = payload["title"]
+                    if not isinstance(title, str) or len(title.strip()) > 80 or re.search(r"[\x00-\x1f\x7f]", title):
+                        return self.send_json(400, {"error": "会话名称最多 80 字，且只能一行"})
+                    payload = {"title": title.strip(), **{key: payload[key] for key in ("model", "permission") if key in payload}}
+                elif not isinstance(payload, dict) or payload.get("confirmed") is not True or not isinstance(payload.get("text"), str):
                     raise ValueError("Confirmation required")
             except (ValueError, TypeError):
                 return self.send_json(400, {"error": "Invalid task"})
+            share = m_chk.get("shared_share")
+            chosen_provider = share["providers"][0] if share else "codex"
             bridge_path = ("/quick-chat" if quick_chat else
                            "/threads/" + match.group(1) + "/turns" if match else
                            "/projects/" + new_match.group(1) + "/threads")
+            if share:
+                if match:
+                    denied = self._check_shared_thread(m_chk, match.group(1))
+                    if denied:
+                        return self.send_json(*denied)
+                elif new_match:
+                    req_pid = new_match.group(1)
+                    sandbox = effective_project_name(share, self.workspace()[0])
+                    virtual_prov = next(
+                        (p for p in share["providers"] if virtual_team_project_id(share["id"], p) == req_pid),
+                        None,
+                    )
+                    p_code, p_data = bridge_request("/projects", base=m_chk["base"], token_file=m_chk["token_file"])
+                    proj_list = p_data.get("projects") if p_code == 200 and isinstance(p_data, dict) else []
+                    orig_prov = (p_data.get("provider") if isinstance(p_data, dict) else None) or "codex"
+                    if virtual_prov:
+                        real_sandbox = next(
+                            (
+                                p for p in proj_list
+                                if isinstance(p, dict)
+                                and p.get("name") == sandbox
+                                and (p.get("provider") or (orig_prov if orig_prov != "multi" else "codex")) == virtual_prov
+                            ),
+                            None,
+                        )
+                        chosen_provider = virtual_prov
+                        if real_sandbox and real_sandbox.get("id"):
+                            bridge_path = "/projects/" + real_sandbox["id"] + "/threads"
+                        else:
+                            bridge_path = "/quick-chat"
+                            payload = {**payload, "provider": virtual_prov}
+                    else:
+                        target_proj = next((p for p in proj_list if isinstance(p, dict) and p.get("id") == req_pid), None)
+                        p_prov = (
+                            (target_proj.get("provider") if target_proj else None)
+                            or (orig_prov if orig_prov != "multi" else "codex")
+                        )
+                        if not target_proj or not is_guest_sandbox_project(target_proj.get("name", ""), sandbox) or p_prov not in share["providers"]:
+                            return self.send_json(403, {"error": "只能在团队共享工作区内新建会话"})
+                        chosen_provider = p_prov
+                elif quick_chat:
+                    req_prov = payload.get("provider") or share["providers"][0]
+                    if req_prov not in share["providers"]:
+                        return self.send_json(403, {"error": "该工具未在共享授权范围内"})
+                    payload = {**payload, "provider": req_prov}
+                    chosen_provider = req_prov
             code, data = self.bridge_request(bridge_path, payload)
+            if share and code == 404 and bridge_path == "/quick-chat":
+                return self.send_json(400, {"error": "对方电脑的桥接版本较旧，请提醒对方更新并重启桥接后再新建团队会话"})
+            if share and code in (200, 202) and isinstance(data, dict):
+                caller = self.workspace()[0]
+                tid = data.get("thread_id") or (match.group(1) if match else "")
+                if tid:
+                    self.team_store.record_thread(tid, share, chosen_provider, guest_user=caller)
+                if data.get("job_id"):
+                    self.team_store.record_job(data["job_id"], share, tid, guest_user=caller)
             return self.send_json(code, data)
         if path != "/api/tasks":
             return self.send_json(404, {"error": "Not found"})
@@ -662,17 +1301,53 @@ class ApiHTTPServer(ThreadingHTTPServer):
 
 def push_machines(login):
     entry = Handler.lookup_workspace(login)
-    return workspace_machines(entry) if entry else []
+    return [{**m, "_owner": login} for m in workspace_machines(entry)] if entry else []
 
 
 def push_fetch(machine, path):
-    return bridge_request(path, base=machine["base"], token_file=machine["token_file"])
+    code, data = bridge_request(path, base=machine["base"], token_file=machine["token_file"])
+    owner = machine.get("_owner")
+    if owner and code == 200 and path == "/projects" and isinstance(data, dict) and isinstance(data.get("projects"), list):
+        hidden_t = Handler.team_store.host_hidden_thread_ids(owner, machine["id"])
+        hidden_p = Handler.team_store.host_hidden_project_names(owner, machine["id"])
+        if hidden_t or hidden_p:
+            kept = []
+            for proj in data["projects"]:
+                if not isinstance(proj, dict) or Handler.team_store.is_hidden_host_project(proj.get("name", ""), hidden_p):
+                    continue
+                if isinstance(proj.get("threads"), list) and hidden_t:
+                    orig_len = len(proj["threads"])
+                    kept_threads = [t for t in proj["threads"] if not (isinstance(t, dict) and t.get("id") in hidden_t)]
+                    if orig_len > 0 and not kept_threads and (proj.get("plain_chat") or proj.get("name") == "普通对话"):
+                        continue
+                    proj = {**proj, "threads": kept_threads}
+                kept.append(proj)
+            data = {**data, "projects": kept}
+    return code, data
 
 
 if __name__ == "__main__":
     try:
-        notifier = Notifier(Handler.push_store, Handler.push_vapid(), push_machines, push_fetch)
+        notifier = Notifier(Handler.push_store, Handler.push_vapid(), push_machines, push_fetch, names_for=Handler.machine_names.get)
         threading.Thread(target=notifier.run, daemon=True).start()
     except OSError as error:  # the API works on without phone notifications
         print("push notifications off:", error, file=sys.stderr)
+    start_watch_loop(
+        store=Handler.super_agent_store,
+        lookup_workspace=Handler.lookup_workspace,
+        workspace_machines_fn=workspace_machines,
+        bridge_request_fn=bridge_request,
+        team_store=Handler.team_store,
+        machine_names=Handler.machine_names,
+        archive_store=Handler.archive_store,
+    )
+    prewarm_all_user_summaries(
+        store=Handler.super_agent_store,
+        lookup_workspace=Handler.lookup_workspace,
+        workspace_machines_fn=workspace_machines,
+        bridge_request_fn=bridge_request,
+        team_store=Handler.team_store,
+        machine_names=Handler.machine_names,
+        archive_store=Handler.archive_store,
+    )
     ApiHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -32,7 +32,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   // 1. Stopped while open: the bridge sends op 'clear'.
   await open(busy);
   await stream('J:step:2','assistant','我先看一下');await stream('J:cmd:3','command','$ sleep 100');
-  await page.waitForFunction(()=>document.querySelectorAll('#messages [data-streaming="1"]').length===2);
+  // Only the newest bubble of a running session shows as being written (7aed174): the reply before the command does not.
+  await page.waitForFunction(()=>[...document.querySelectorAll('#messages [data-streaming="1"]')].map(n=>n.dataset.messageId).join()==='J:cmd:3');
   await page.evaluate(T=>handleStreamEvent({op:'clear',thread_id:T}),busy);
   assert.deepEqual(await page.evaluate(T=>threadCache.get(T).messages.filter(m=>m.streaming).map(m=>m.id),busy),[],'the saved copy is no longer marked as streaming');
   running=false;await page.evaluate(()=>queueSync({projects:true}));await page.waitForFunction(T=>!isRunning(findThread(T).thread),busy);

@@ -50,7 +50,7 @@ class ChangeMonitor:
         previous_turns, previous_meta, previous_jobs = None, None, None
         previous_messages = None
         message_stamps = {}
-        while not self.stopped.wait(1):
+        while not self.stopped.wait(0.4):
             with self.lock:
                 clients = list(self.clients.items())
             if not clients:

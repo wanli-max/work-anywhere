@@ -86,7 +86,9 @@ class ApiTests(unittest.TestCase):
         token.write_text("secret", encoding="ascii")
         cls.bridge = app.ApiHTTPServer(("127.0.0.1", 0), FakeBridge)
         threading.Thread(target=cls.bridge.serve_forever, daemon=True).start()
-        cls.previous = app.WORKSPACES, app.Handler.archive_store
+        cls.previous = app.WORKSPACES, app.Handler.archive_store, app.Handler.team_store
+        # Team sharing keeps its grants under /var/lib/voiceide on the cloud; here they live in the test's directory.
+        app.Handler.team_store = app.TeamShareStore(root / "team-shares.sqlite3")
         app.WORKSPACES = root / "workspaces.json"
         app.WORKSPACES.write_text(json.dumps({
             "alice": {"bridge_port": cls.bridge.server_address[1], "bridge_token_file": str(token)},
@@ -104,7 +106,7 @@ class ApiTests(unittest.TestCase):
         for server in (cls.server, cls.bridge):
             server.shutdown()
             server.server_close()
-        app.WORKSPACES, app.Handler.archive_store = cls.previous
+        app.WORKSPACES, app.Handler.archive_store, app.Handler.team_store = cls.previous
         cls.tmp.cleanup()
 
     def request(self, path, method="GET", body=None, user="alice", **headers):

@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0/app/resources/cua_node/bin/node_modules/playwright');
-// A task listed under "正在运行" or "未读消息" is not listed again inside its project group,
+// A task listed under "运行与未读" is not listed again inside its project group,
 // and opening or finishing such a task never expands a project group the user left collapsed.
 const freshListing=()=>({projects:[
  {id:'p',name:'Project',threads:[
@@ -35,8 +35,17 @@ const freshListing=()=>({projects:[
  await page.goto('http://workanywhere.test/');await page.waitForSelector('.project summary');
  await page.evaluate(()=>{completionUnread['22222222-2222-2222-2222-222222222222']='1';renderSidebar()});
  for(const summary of await page.locator('.project summary').all())await summary.click();
- assert.deepEqual((await titles('#runningTasks')).sort(),['Only task','Running task']);
- assert.deepEqual(await titles('#completedTasks'),['Unread task']);
+ assert.deepEqual(await titles('#runningTasks'),['Running task','Only task','Unread task'],'running sessions lead, followed by unread results');
+ assert.equal(await page.locator('#runningTasks .activity-heading').innerText(),'运行与未读 · 3');
+ assert.equal(await page.locator('#completedTasks').count(),0,'one combined section replaces the two old sections');
+ assert.equal(await page.locator('#runningTasks .thread:not(.running) .done-dot').count(),1,'unread badge is retained');
+ // A running session with an unanswered form is still one row, with both status and unread indication.
+ await page.evaluate(()=>{formNotices[machineKey('form:11111111-1111-1111-1111-111111111111')]='q1';renderSidebar()});
+ assert.equal(await page.locator('#runningTasks .thread[data-thread-id="11111111-1111-1111-1111-111111111111"]').count(),1);
+ assert.equal(await page.locator('#runningTasks .thread.running .done-dot').count(),1);
+ assert.equal(await page.locator('#runningTasks .thread.running .task-label').first().innerText(),'待回答');
+ assert.equal(await page.locator('#runningTasks .activity-heading').innerText(),'运行与未读 · 3','count sessions once when both running and unread');
+ await page.evaluate(()=>{delete formNotices[machineKey('form:11111111-1111-1111-1111-111111111111')];renderSidebar()});
  assert.deepEqual(await titles('.project'),['Idle task'],'project groups should hold only tasks not listed above');
  assert.deepEqual(await groups(),['Project\n1','Empty project\n0'],'a project whose every task is listed above should not show an empty group');
  assert.equal(await page.locator('#projects .thread-title').filter({hasText:/^Running task$/}).count(),1,'a running task is listed once');
@@ -54,9 +63,9 @@ const freshListing=()=>({projects:[
   for(const project of listing.projects)for(const thread of project.threads)if(thread.id===id){thread.status={type:'idle'};thread.runtime_phase='idle';thread.updated_at=Math.floor(Date.now()/1000)}
   // The list learns the task finished first; reading the open conversation then marks it seen.
   await page.evaluate(()=>queueSync({projects:true}));
-  await page.waitForFunction(id=>projects.some(p=>p.threads.some(t=>t.id===id&&t.status?.type==='idle'))&&!document.querySelector('#runningTasks [data-thread-id="'+id+'"]'),id);
+  await page.waitForFunction(id=>projects.some(p=>p.threads.some(t=>t.id===id&&t.status?.type==='idle'))&&!document.querySelector('#runningTasks .thread.running[data-thread-id="'+id+'"]'),id);
   await page.evaluate(()=>queueSync({history:true}));
-  await page.waitForFunction(id=>!completionUnread[id]&&!document.querySelector('#completedTasks [data-thread-id="'+id+'"]'),id);
+  await page.waitForFunction(id=>!completionUnread[id]&&!document.querySelector('#runningTasks [data-thread-id="'+id+'"]'),id);
   await page.waitForTimeout(200);
  };
  await page.goto('http://workanywhere.test/');await page.waitForSelector('.project summary');

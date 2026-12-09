@@ -1,5 +1,6 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const fixtureFiles={'GOAL.md':'# Synthetic goal\n目标版本：fixture-preview\n','GOAL-PROMPT.md':'# Synthetic prompt\n你是测试夹具\n'};
 const tid='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222';
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
@@ -17,7 +18,7 @@ const tid='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-
     const name=target.split(/[\\/]/).pop();
     const failure={'missing.md':[404,'文件不存在或已移动'],'denied.md':[403,'此文件不允许通过预览读取'],'offline.md':[503,'目标电脑未连接'],'cwd.md':[409,'会话缺少有效的项目工作目录']}[name];
     if(failure)return route.fulfill({status:failure[0],json:{error:failure[1]}});
-    const text=fs.readFileSync('ignore_docs/'+name,'utf8');return route.fulfill({json:{name,text,markdown:true}});
+    const text=fixtureFiles[name];return route.fulfill({json:{name,text,markdown:true}});
    }
    if(path==='/api/codex/threads/'+tid){
     const text='[GOAL](E:/projects/upstream-work-anywhere/ignore_docs/GOAL.md) [PROMPT](E:/projects/upstream-work-anywhere/ignore_docs/GOAL-PROMPT.md) '+['missing','denied','offline','cwd'].map(x=>`[${x}](${x}.md)`).join(' ');
@@ -29,7 +30,7 @@ const tid='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-
   await page.evaluate(tid=>{const f=findThread(tid);return openThread(f.project,f.thread)},tid);
   for(const [label,name] of [['GOAL','GOAL.md'],['PROMPT','GOAL-PROMPT.md']]){
    await page.locator('#messages').getByRole('link',{name:label,exact:true}).click();
-   const text=fs.readFileSync('ignore_docs/'+name,'utf8');
+   const text=fixtureFiles[name];
    await page.waitForFunction(()=>document.querySelector('#filePreviewBody').textContent!=='正在读取文件…');
    assert.equal(await page.locator('#filePreviewTitle').innerText(),name);
    assert((await page.locator('#filePreviewBody').innerText()).includes(text.split(/\r?\n/).find(x=>x.startsWith('目标版本：')||x.startsWith('你是'))||text.split(/\r?\n/)[1]));

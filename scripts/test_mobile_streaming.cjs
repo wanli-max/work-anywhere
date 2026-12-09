@@ -9,6 +9,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const md = fs.readFileSync('apps/mobile/vendor/markdown-it.min.js', 'utf8');
   const sseClients = new Map();
   let historyMessages = [{ id: 'u1', role: 'user', text: 'hello' }];
+  let created = false;
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -37,6 +38,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             { id: threadId, provider: 'gemini', title: 'Stream test', updated_at: 200, model: 'default', status: { type: 'active' } },
             { id: snapThreadId, provider: 'gemini', title: 'Snapshot test', updated_at: 100, model: 'default', status: { type: 'active' } },
             { id: '44444444-4444-4444-4444-444444444444', provider: 'gemini', title: 'Idle test', updated_at: 50, model: 'default', status: { type: 'idle' } },
+            ...(created ? [{ id: createdThreadId, provider: 'gemini', title: '新建实时流测试', updated_at: 300, model: 'default', status: { type: 'idle' } }] : []),
           ],
         }],
       }));
@@ -66,8 +68,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       return res.end(JSON.stringify({ id: 'cccccccccccccccccccccccccccccccc', thread_id: snapThreadId, status: 'delivered', events: [], next: 0 }));
     }
     if (url.pathname === '/api/codex/projects/p1/threads' && req.method === 'POST') {
-      res.writeHead(202, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ job_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', thread_id: createdThreadId, status: 'waiting' }));
+      // 新建会话: the session is created empty under its name.
+      created = true;
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ thread_id: createdThreadId, title: '新建实时流测试', status: 'idle' }));
+    }
+    if (url.pathname === '/api/codex/threads/' + createdThreadId) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ messages: [], next_cursor: null }));
     }
     if (url.pathname === '/api/codex/jobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -241,11 +249,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     // Verify newly created thread immediately subscribes SSE to returned thread_id and displays live deltas.
     await page.locator('#back').click();
     await page.locator('#newButton').click();
-    await page.fill('#newTask', '新建实时流测试');
+    await page.fill('#newTitle', '新建实时流测试');
     await page.click('#newReview');
     const newStart = Date.now();
     while (!sseClients.has(createdThreadId) && Date.now() - newStart < 3000) await new Promise(r => setTimeout(r, 20));
     assert(sseClients.has(createdThreadId), 'new thread must immediately subscribe SSE to returned thread_id');
+    // The new session is idle (nothing runs until its first message), and since 7aed174 an idle session's stream is drawn as
+    // finished, so a delta must not race the session's first history read, which redraws the conversation.
+    await page.waitForFunction(id => selectedThread?.id === id && !historyBusy, createdThreadId);
     pushSSE(createdThreadId, 'stream', { op: 'delta', thread_id: createdThreadId, id: 'new-msg-1', role: 'assistant', phase: '', delta: '首屏即时流式输出' });
     await page.waitForFunction(() => document.querySelector('[data-message-id="new-msg-1"]')?.textContent.includes('首屏即时流式输出'));
 

@@ -21,7 +21,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const groupOpen=()=>page.locator('details.project').evaluate(e=>e.open);
 
  await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();
- await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
  assert.equal(await chatOpen(),true);
  // A page reload while a conversation is open still restores it.
  await page.reload();await page.waitForSelector('[data-message-id="m"]');
@@ -33,7 +33,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  await page.reload();await page.waitForSelector('.project summary');await page.waitForTimeout(400);
  assert.equal(await chatOpen(),false,'reloading the list must not reopen the last conversation');
 
- await page.locator('.project summary').click();await page.getByRole('button',{name:'Second',exact:true}).click();
+ await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'Second',exact:true}).click();
  await page.click('#back');
  assert.equal(await groupOpen(),true);
  await page.locator('.project summary').click();assert.equal(await groupOpen(),false);

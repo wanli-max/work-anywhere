@@ -69,7 +69,7 @@ const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 
   const {page,ctx}=await start({provider,desktop});
   for(const width of [320,390]){
    await page.setViewportSize({width,height:844});await page.fill('#reply','这是我还没有发送的草稿');
-   try{await page.waitForFunction(()=>document.querySelector('#reply').nextElementSibling.hasAttribute('data-compact'))}catch(error){throw new Error(JSON.stringify({provider,desktop,width,layout:await layout(page)})+' '+error.message)}
+   await page.waitForFunction(()=>document.querySelector('#reply').nextElementSibling.hasAttribute('data-compact'));
    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
    const r=await layout(page);assert.equal(r.compact,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.cut,false,provider+' model at '+width);assert(r.titleWidth>=60,JSON.stringify({provider,desktop,width,r}));assert.deepEqual(r.overlaps,[],JSON.stringify({provider,desktop,width,r}));assert.equal(r.inside,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.overflow,false);
    assert(r.hits.every(h=>h.w>=43.5&&h.h>=43.5),JSON.stringify(r.hits));

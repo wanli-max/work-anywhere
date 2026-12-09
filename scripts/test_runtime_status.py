@@ -3,7 +3,13 @@ from pathlib import Path
 from contextlib import closing
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'services/bridge'))
-import desktop_bridge as bridge
+try:
+    import desktop_bridge as bridge
+except ModuleNotFoundError as error:
+    # desktop_bridge imports text_preview.py, the admin's Windows desktop module, which is not in git.
+    if error.name != 'text_preview':
+        raise
+    raise unittest.SkipTest('services/bridge/text_preview.py is missing, so desktop_bridge cannot load')
 
 class RuntimeTests(unittest.TestCase):
     def test_desktop_message_time_excludes_later_tools_and_metadata(self):

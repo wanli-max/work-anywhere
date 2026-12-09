@@ -1,8 +1,9 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0/app/resources/cua_node/bin/node_modules/playwright');
 // Session cards show when each session was last active, projects are ordered by recent use,
-// long projects show their newest sessions first, and the search box filters sessions. There is no section of recent
-// sessions above the projects (最近 at the top right of a conversation lists them).
+// long projects show their newest sessions first, and the search box filters sessions. Above the projects, the admin's
+// 近期会话 section (4e23f77, 2026-12-08) lists the five latest sessions that are neither running nor unread; they stay in
+// their projects too.
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
  try{
@@ -32,12 +33,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  assert.deepEqual(await page.locator('.project-name').allTextContents(),['Beta','Gamma','Delta','Alpha'],'projects are ordered by their latest activity');
  assert.deepEqual(await texts(group('Beta'),'.project-time'),['刚刚']);assert.deepEqual(await texts(group('Beta'),'.project-count'),['6']);
  for(const name of ['Beta','Gamma','Alpha'])await group(name).locator('summary').click();
- assert.equal(await page.locator('#recentTasks').count(),0,'no section of recent sessions');
+ assert.equal(await page.locator('#recentTasks .activity-heading').innerText(),'近期会话 · 5');
+ assert.deepEqual(await texts(page.locator('#recentTasks'),'.thread-title'),['Beta fresh','Beta five','Beta hours','Beta yesterday','Beta three days'],'the five latest idle sessions, newest first');
+ assert.deepEqual(await texts(page.locator('#recentTasks'),'.thread-time'),['刚刚','5 分钟前','2 小时前','昨天','3 天前']);
  assert.deepEqual(await texts(group('Beta'),'.thread-title'),['Beta fresh','Beta five','Beta hours','Beta yesterday','Beta three days','Beta archived'],'newest sessions first');
  assert.deepEqual(await texts(group('Beta'),'.thread-time'),['刚刚','5 分钟前','2 小时前','昨天','3 天前','4 天前']);
  assert.deepEqual(await texts(group('Alpha'),'.thread-time'),['8月26日','2025年11月1日']);
  assert.deepEqual(await texts(group('Beta'),'.thread.archived .thread-archived'),['已归档']);
- assert.equal(await page.getByRole('button',{name:'Beta five',exact:true}).count(),1,'an idle card is named by its title');
+ assert.equal(await group('Beta').getByRole('button',{name:'Beta five',exact:true}).count(),1,'an idle card is named by its title');
  assert.equal(await page.getByRole('button',{name:'Beta running，运行中',exact:true}).count(),1,'a running card states it is running');
  assert.deepEqual(await texts(page.locator('#runningTasks'),'.thread-time'),['1 分钟前']);
 
@@ -52,7 +55,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  await search.fill('gamma 1');
  assert.deepEqual(await texts(page.locator('#searchResults'),'.thread-title'),['Gamma 1','Gamma 10','Gamma 11','Gamma 12']);
  assert.equal(await page.locator('#searchResults .activity-heading').innerText(),'搜索结果 · 4');
- assert.equal(await page.locator('details.project').count(),0);assert.equal(await page.locator('#runningTasks').count(),0);
+ assert.equal(await page.locator('details.project').count(),0);assert.equal(await page.locator('#runningTasks').count(),0);assert.equal(await page.locator('#recentTasks').count(),0);
  await search.fill('ALPHA');
  assert.deepEqual(await texts(page.locator('#searchResults'),'.thread-title'),['Alpha old','Alpha last year'],'a project name match lists its sessions');
  await search.fill('zzz');

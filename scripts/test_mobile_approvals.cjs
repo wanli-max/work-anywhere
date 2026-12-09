@@ -75,10 +75,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   {title:'Claude Code 想运行命令',detail:'rm -rf build && npm run build',note:'清理后重新构建',buttons:['允许','本会话都允许','拒绝']});
  assert.equal(await page.locator('#threadActivity').innerText(),'等你批准');
  await page.screenshot({path:'/tmp/wa-approval-1280.png'});
- // An answer that comes too late says so.
+ // An answer that comes too late says so: the card gives way to a short note.
  approvalReply={status:409,json:{error:'这个请求已经处理过，或者这一轮已经结束'}};
  await page.click('.approval-card button[data-decision="deny"]');
- await page.waitForFunction(()=>document.querySelector('.approval-feedback').textContent.includes('已经处理过'));
+ await page.waitForFunction(()=>!document.querySelector('.approval-card')&&document.querySelector('[data-message-id="approval:req-1"]').textContent.includes('已经处理过'));
  approvalReply=null;
  assert.deepEqual(posts.at(-1),{path:`/api/codex/threads/${waiting}/approvals/req-1`,body:{decision:'deny'}});
  await page.close();

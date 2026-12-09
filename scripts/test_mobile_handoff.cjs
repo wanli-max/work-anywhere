@@ -26,7 +26,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const visible=selector=>page.locator(selector).isVisible();
 
  await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();
- await page.getByRole('button',{name:'Creating MATARIA-GYM Environment Ideas，桌面版',exact:true}).click();
+ await page.locator('.project').getByRole('button',{name:'Creating MATARIA-GYM Environment Ideas，桌面版',exact:true}).click();
  await page.waitForSelector('[data-message-id="m"]');
  assert.equal(await visible('#handoffNote'),true,'a desktop-app conversation says it cannot be continued in place');
  assert.equal(await page.locator('#send').innerText(),'在网页继续');
@@ -42,7 +42,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  assert.equal(posts[0].body.mode,'immediate');
  assert.equal(await page.inputValue('#reply'),'');
 
- await page.getByRole('button',{name:'目标为 AGI',exact:true}).click();
+ await page.locator('.project').getByRole('button',{name:'目标为 AGI',exact:true}).click();
  await page.waitForSelector('[data-message-id="m"]');
  assert.equal(await visible('#handoffNote'),false,'a CLI conversation is replied to in place');
  assert.equal(await page.locator('#send').innerText(),'发送');

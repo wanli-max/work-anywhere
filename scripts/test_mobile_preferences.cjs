@@ -70,7 +70,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await pick(phone,'theme','classic');await saved(phone);assert.equal(state('alice').settings.theme,'orange');
   phone.user='alice';await phone.page.reload();await saved(phone);assert.deepEqual(await values(phone),state('alice').settings);
   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});for(const [name,d] of [['desktop',desktop],['mobile',phone]]){if(!await d.page.locator('#settingsDialog').evaluate(e=>e.open))await d.page.click('#settingsButton');await d.page.screenshot({path:process.env.TEST_SCREENSHOTS+'/settings-'+name+'.png',fullPage:true,animations:'disabled'})}}
-  await phone.page.click('#signOut');await phone.page.waitForURL('**/login');
+  assert.deepEqual(errors,[]);if(!await phone.page.locator('#settingsDialog').evaluate(e=>e.open))await phone.page.click('#settingsButton');await phone.page.click('#signOut');await phone.page.waitForURL('**/login');
   assert.equal(await phone.page.evaluate(()=>localStorage.getItem('workanywhere-theme')),null,'account local mirror cleared on logout');
   assert.equal(state('alice').settings.theme,'orange','logout preserves server settings');
   assert.deepEqual(errors,[]);console.log('PASS: independent desktop/mobile account migration, automatic poll/focus, all four fields, reload, delayed GET/POST, offline merge/retry, user isolation and logout (mock API)');

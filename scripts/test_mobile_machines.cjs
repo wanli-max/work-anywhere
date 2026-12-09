@@ -29,6 +29,11 @@ const lists={
    requests.push({path,machine,method:route.request().method()});
    const name=machine||machines[0].id;
    if(!machines.some(m=>m.id===name))return route.fulfill({status:404,json:{error:'没有这台机器',machines}});
+   if(path==='/api/codex/machine-name'){
+    const {label}=route.request().postDataJSON();
+    machines=machines.map(m=>m.id!==name?m:label?{id:m.id,label,default_label:m.default_label||m.label}:{id:m.id,label:m.default_label||m.label});
+    return route.fulfill({json:{machines}});
+   }
    if(path==='/api/codex/projects'){
     if(held.has(name))await held.get(name);
     if(offline.has(name))return route.fulfill({status:503,json:{error:'本机 Codex 未连接',online:false,machines,machine:name}}).catch(()=>{});
@@ -54,11 +59,13 @@ const lists={
  // Requests for the machine on screen, leaving out the background poll of the other machine's list.
  const screenRequests=other=>codexRequests().filter(r=>!(r.path==='/api/codex/projects'&&r.machine===other));
 
- // A single machine (the admin, or this account before the second machine is added) looks exactly as before.
+ // A single machine (the admin, or this account before the second machine is added): the device bar (the admin's e042f1d
+ // shows it for one machine too, beside his Team share button) holds that machine alone, in place of the status line.
  machines=[{id:'default',label:'default'}];
  let page=await openPage();await page.goto('http://workanywhere.test/');await page.waitForSelector('.project summary');
- assert.equal(await page.locator('#machineSwitch').isVisible(),false,'no switch for one machine');
- assert.equal(await page.locator('#connection').isVisible(),true,'one machine keeps the status line');
+ assert.deepEqual(await page.locator('#machineSwitch button').evaluateAll(list=>list.map(b=>[b.dataset.machine,b.getAttribute('aria-pressed'),b.getAttribute('aria-label')])),
+  [['default','true','217 · 已连接']],'one machine, one button');
+ assert.equal(await page.locator('#connection').isVisible(),false,'the device bar replaces the status line');
  assert.ok(codexRequests().length&&codexRequests().every(r=>r.machine===null),'one machine: requests carry no machine');
  assert.ok((await page.evaluate(()=>window.eventUrls)).every(u=>!u.includes('machine=')));
  await page.close();
@@ -90,12 +97,27 @@ const lists={
  assert.ok(screenRequests('217').length&&screenRequests('217').every(r=>r.machine==='218'),JSON.stringify(codexRequests()));
  assert.ok((await page.evaluate(()=>window.eventUrls.at(-1))).includes('machine=218'));
  await page.locator('#newButton').click();
- assert.equal(await page.locator('#newDialog h2').innerText(),'新建任务 · 218');
+ assert.equal(await page.locator('#newDialog h2').innerText(),'新建会话 · 218');
  await page.locator('#newCancel').click();
  // Each machine keeps its own snapshot; the first machine keeps the old key names.
  const keys=await page.evaluate(()=>Object.keys(localStorage));
  assert.ok(keys.includes('workanywhere-swr-projects')&&keys.includes('workanywhere-swr-projects:218'),keys.join());
 
+ // Change a display name, then open the same machine's task dialog and reload with the stable ID.
+ await page.locator('#settingsButton').click();
+ assert.equal(await page.inputValue('#machineNameTarget'),'218');
+ await page.fill('#machineNameInput','训练服务器');
+ await page.click('#machineNameSave');
+ await page.waitForFunction(()=>document.getElementById('machineNameStatus').textContent==='名称已保存。');
+ await page.click('#settingsClose');
+ assert.equal(await switchText(page,'218'),'训练服务器');
+ assert.equal(await pressed(page),'218');
+ await page.click('#newButton');assert.equal(await page.innerText('#newDialog h2'),'新建会话 · 训练服务器');await page.click('#newCancel');
+ await page.reload();await page.waitForSelector('.project summary');
+ assert.equal(await switchText(page,'218'),'训练服务器');
+ await page.click('#settingsButton');await page.click('#machineNameReset');
+ await page.waitForFunction(()=>document.getElementById('machineNameStatus').textContent==='已恢复默认名称。');
+ await page.click('#settingsClose');assert.equal(await switchText(page,'218'),'218');
  // The choice survives a reload.
  requests=[];await page.reload();await page.waitForSelector('.project summary');
  assert.equal(await pressed(page),'218');
@@ -142,7 +164,7 @@ const lists={
  // Switching to 218 puts that finished session in 未读消息.
  await page.locator('#machineSwitch button[data-machine="218"]').click();
  await page.waitForFunction(()=>document.querySelector('#connection').textContent==='218 已连接');
- assert.deepEqual(await page.locator('#completedTasks .thread-title').allTextContents(),['Train on 218']);
+ assert.deepEqual(await page.locator('#runningTasks .thread-title').allTextContents(),['Train on 218']);
  await page.close();
 
  // A remembered machine that no longer exists falls back to the first one without an error.
@@ -189,7 +211,7 @@ const lists={
  withForm=true;
  page=await openPage();await page.goto('http://workanywhere.test/');
  await page.evaluate(()=>{for(const key of Object.keys(localStorage))if(key.startsWith('workanywhere-answered'))localStorage.removeItem(key)});
- const waiting=page.locator('#completedTasks .thread[data-thread-id="'+id(1)+'"]');
+ const waiting=page.locator('#runningTasks .thread[data-thread-id="'+id(1)+'"]');
  assert.match(await waiting.innerText(),/待回答/);
  await waiting.click();
  await page.waitForSelector('.question-form');

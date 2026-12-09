@@ -22,6 +22,15 @@ class FakeBridge(BaseHTTPRequestHandler):
 
     seen = []
 
+    def do_GET(self):
+        FakeBridge.seen.append((self.path, self.headers.get("X-Voiceide-Bridge-Token"), None))
+        data = json.dumps({'native_commands': {'state': 'ready', 'commands': [{'name': 'compact'}]}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
         FakeBridge.seen.append((self.path, self.headers.get("X-Voiceide-Bridge-Token"), body))
@@ -57,7 +66,9 @@ class ThreadAndQueueActionTests(unittest.TestCase):
         token.write_text("secret", encoding="ascii")
         cls.bridge = app.ApiHTTPServer(("127.0.0.1", 0), FakeBridge)
         threading.Thread(target=cls.bridge.serve_forever, daemon=True).start()
-        cls.previous = app.WORKSPACES
+        cls.previous = app.WORKSPACES, app.Handler.team_store
+        # Team sharing keeps its grants under /var/lib/voiceide on the cloud; here they live in the test's directory.
+        app.Handler.team_store = app.TeamShareStore(root / "team-shares.sqlite3")
         app.WORKSPACES = root / "workspaces.json"
         app.WORKSPACES.write_text(json.dumps({
             "admin": {"bridge_port": cls.bridge.server_address[1], "bridge_token_file": str(token)},
@@ -73,7 +84,7 @@ class ThreadAndQueueActionTests(unittest.TestCase):
         for server in (cls.server, cls.bridge):
             server.shutdown()
             server.server_close()
-        app.WORKSPACES = cls.previous
+        app.WORKSPACES, app.Handler.team_store = cls.previous
         cls.tmp.cleanup()
 
     def setUp(self):
@@ -90,6 +101,18 @@ class ThreadAndQueueActionTests(unittest.TestCase):
         result = response.status, json.loads(response.read() or b"null")
         conn.close()
         return result
+
+    def test_native_commands_follow_selected_machine_and_require_login(self):
+        for user, expected in [('gina', 200), (None, 401)]:
+            conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+            headers = {'X-WorkAnywhere-User': user} if user else {}
+            conn.request('GET', f'/api/codex/threads/{THREAD}?commands=1&limit=1&machine=218', headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, expected)
+            data = json.loads(response.read())
+            if user: self.assertEqual(data['native_commands']['commands'][0]['name'], 'compact')
+            conn.close()
+        self.assertEqual(FakeBridge.seen, [(f'/threads/{THREAD}?limit=1&commands=1', 'secret', None)])
 
     def test_rename_and_fork_go_to_the_bridge_with_the_trimmed_title(self):
         self.assertEqual(self.post(f"/api/codex/threads/{THREAD}/rename", {"title": "  首页布局  "}),
@@ -117,6 +140,7 @@ class ThreadAndQueueActionTests(unittest.TestCase):
     def test_guards_like_the_other_actions(self):
         for path, payload in ((f"/api/codex/threads/{THREAD}/rename", {"title": "t"}),
                               (f"/api/codex/threads/{THREAD}/fork", {"title": "t"}),
+                              (f"/api/codex/threads/{THREAD}/delete", {}),
                               (f"/api/codex/jobs/{JOB}/cancel", {}), (f"/api/codex/jobs/{JOB}/run", {})):
             self.assertEqual(self.post(path, payload, Origin="https://evil.example")[0], 403, path)
             self.assertEqual(self.post(path, payload, **{"Content-Type": "text/plain"})[0], 415, path)
@@ -124,8 +148,8 @@ class ThreadAndQueueActionTests(unittest.TestCase):
             self.assertEqual(self.post(path, payload, user="mallory")[0], 401, path)
         self.assertEqual(FakeBridge.seen, [])
         # Malformed ids match no route.
-        for path in ("/api/codex/threads/not-a-thread/rename", f"/api/codex/threads/{THREAD}/delete",
-                     "/api/codex/jobs/" + "B" * 32 + "/cancel", "/api/codex/jobs/" + "b" * 31 + "/run",
+        for path in ("/api/codex/threads/not-a-thread/rename", "/api/codex/threads/not-a-thread/delete",
+                     f"/api/codex/threads/{THREAD}/archive", "/api/codex/jobs/" + "B" * 32 + "/cancel", "/api/codex/jobs/" + "b" * 31 + "/run",
                      f"/api/codex/jobs/{JOB}/delete"):
             self.assertEqual(self.post(path, {"title": "t"})[0], 404, path)
         self.assertEqual(FakeBridge.seen, [])

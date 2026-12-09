@@ -23,7 +23,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  const focused=()=>page.evaluate(()=>document.activeElement?.id||document.activeElement?.dataset?.value||'');
  const item=value=>page.locator(`#modelOptions [role="menuitemradio"][data-value="${value}"]`);
 
- await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.getByRole('button',{name:'First',exact:true}).click();
+ await page.goto('http://workanywhere.test/');await page.locator('.project summary').click();await page.locator('.project').getByRole('button',{name:'First',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#modelButtonLabel')?.textContent==='Model A');
  assert((await page.locator('#modelSelect').boundingBox()).width<=1,'the native select is only the state holder');
  assert.equal(await page.locator('#modelMenu').isVisible(),false);
