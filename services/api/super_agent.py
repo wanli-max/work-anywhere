@@ -1332,7 +1332,7 @@ def poll_watch_once(
         from forward_store import ForwardError
         try: m = resolver(watch)
         except ForwardError as error:
-            pending = bool(getattr(error, 'retryable', False)) or error.status >= 500
+            pending = bool(getattr(error, 'retryable', False)) or error.status in (500, 502, 503, 504)
             state = 'watching' if pending else 'failed'
             reason = '回复源机器暂不可用，保留原操作等待恢复' if pending else '回复源机器/会话授权已变化，未读取或转发其他内容'
             store.update_watch(watch_id, status=state, error=reason)
@@ -1366,7 +1366,7 @@ def poll_watch_once(
             if jtid and callable(resolver):
                 try: m = resolver({**watch, 'thread_id': jtid}, job=jdata)
                 except ForwardError as error:
-                    pending = bool(getattr(error, 'retryable', False)) or error.status >= 500
+                    pending = bool(getattr(error, 'retryable', False)) or error.status in (500, 502, 503, 504)
                     state = 'watching' if pending else 'failed'
                     reason = '任务返回的回复会话授权尚未确认，未读取其他会话'
                     store.update_watch(watch_id, status=state, error=reason)
@@ -1452,6 +1452,7 @@ def start_watch_loop(
     archive_store=None,
     reply_package_fn=None,
     package_dispatch_fn=None,
+    spawn_route_fn=None,
 ) -> None:
     """Start the singleton background watcher daemon for pending Super Agent auto-forwards."""
     global _WATCHER_STARTED
@@ -1477,6 +1478,7 @@ def start_watch_loop(
                             archive_store=archive_store,
                             reply_package_fn=reply_package_fn,
                             package_dispatch_fn=package_dispatch_fn,
+                            spawn_route_fn=spawn_route_fn,
                         )
                     except Exception:
                         pass
@@ -1563,6 +1565,7 @@ def route_inbox_message(
             "thread_id": final_tid,
             "thread_title": final_title,
             "provider": t.get("provider", ""),
+            "job_id": job_id,
             "reason": reason,
             "updated_at": int(time.time()),
         }
@@ -1895,39 +1898,13 @@ class SuperAgentMixin:
             self.send_json(400, {"error": "请求格式无效"})
             return None
 
-    def _spawn_super_agent_route(self, target_user: str, msg: dict) -> None:
-        bridge_fn = self.super_agent_bridge_request
-        wm_fn = self.super_agent_workspace_machines
+    def _spawn_super_agent_route(self, target_user: str, msg: dict):
+        from forward_hosting import spawn
+        return spawn(type(self), target_user, msg)
 
-        def _worker():
-            try:
-                route_inbox_message(
-                    target_user,
-                    msg,
-                    store=self.super_agent_store,
-                    lookup_workspace=self.lookup_workspace,
-                    workspace_machines_fn=wm_fn,
-                    bridge_request_fn=bridge_fn,
-                    team_store=self.team_store,
-                    machine_names=self.machine_names,
-                    archive_store=self.archive_store,
-                    package_dispatch_fn=self.super_agent_package_dispatch,
-                )
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def on_inbox_received(self, target_user: str, msg: dict) -> None:
-        # Pure human-escalation notices land cleanly unread without triggering an agent turn
-        if msg.get("human_notice"):
-            return
-        cid = msg.get("collab_id") or ""
-        if cid and self.super_agent_store.is_collab_stopped(cid):
-            return
-        cfg = self.super_agent_store.get_config(target_user)
-        if cfg.get("enabled", True):
-            self._spawn_super_agent_route(target_user, msg)
+    def on_inbox_received(self, target_user: str, msg: dict):
+        from forward_hosting import receive
+        return receive(type(self), target_user, msg)
 
     def super_agent_get(self, path: str) -> bool:
         reply_match = re.fullmatch(r'/api/super-agent/reply/([0-9a-f-]{36})', path)

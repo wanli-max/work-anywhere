@@ -73,6 +73,8 @@ class ForwardStore:
                     message_id TEXT NOT NULL,watch TEXT NOT NULL,repeat_of TEXT,operation_id TEXT NOT NULL,
                     created REAL NOT NULL,PRIMARY KEY(sender,request_id));
                     CREATE INDEX IF NOT EXISTS reply_action_message ON reply_actions(sender,message_id);
+                    CREATE TABLE IF NOT EXISTS inbox_routes(recipient TEXT NOT NULL,message_id TEXT NOT NULL,
+                    lease_until REAL NOT NULL DEFAULT 0,lease_id TEXT,PRIMARY KEY(recipient,message_id));
                     CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
                     CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
@@ -224,12 +226,15 @@ class ForwardStore:
         db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?)', (message['id'], recipient, sender,
                    json.dumps(message, ensure_ascii=False), now, now + self.retention))
         db.execute('INSERT INTO receipts VALUES(?,?,?,?,?,?)', (sender, request_id, intent, message['id'], recipient, now))
+        if message.get('forward_package', {}).get('version') == 1:
+            db.execute('INSERT INTO inbox_routes(recipient,message_id) VALUES(?,?)', (recipient, message['id']))
         self._update_stats(db, sender, recipient, now)
         old = db.execute('SELECT id FROM messages WHERE recipient=? AND id<>? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 49', (recipient, message['id'])).fetchall()
         for row in old:
             db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (row['id'],))
             db.execute('DELETE FROM messages WHERE id=?', (row['id'],))
             db.execute('UPDATE dispatches SET packet=NULL WHERE message_id=?', (row['id'],))
+            db.execute('DELETE FROM inbox_routes WHERE message_id=?', (row['id'],))
         return message
 
     def send_text(self, sender, recipient, request_id, message, now=None, eligible=None):
@@ -440,7 +445,40 @@ class ForwardStore:
                 original = json.loads(row['payload'])
                 for key in ('read', 'agent', 'collab_id', 'collab_round', 'return_thread_id', 'return_machine_id'):
                     if key in update: original[key] = update[key]
+                if isinstance(update.get('agent'), dict) and update['agent'].get('status') not in (None, 'routing'):
+                    db.execute('DELETE FROM inbox_routes WHERE recipient=? AND message_id=?', (recipient, update['id']))
                 db.execute('UPDATE messages SET payload=? WHERE recipient=? AND id=?', (json.dumps(original, ensure_ascii=False), recipient, update['id']))
+
+    def pending_inbox_routes(self, *, limit=3, now=None):
+        if not self.database.is_file(): return []
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_routes'").fetchone(): return []
+            rows = db.execute('SELECT r.recipient,m.payload FROM inbox_routes r JOIN messages m '
+                'ON m.id=r.message_id AND m.recipient=r.recipient WHERE r.lease_until<=? ORDER BY m.created,r.rowid LIMIT ?',
+                (time.time() if now is None else now, max(1, min(50, limit)))).fetchall()
+        return [(row['recipient'], json.loads(row['payload'])) for row in rows]
+
+    def claim_inbox_route(self, recipient, message_id, *, lease_seconds=600, now=None):
+        now = time.time() if now is None else now
+        with self._db(write=True) as db:
+            row = db.execute('SELECT m.payload FROM inbox_routes r JOIN messages m ON m.id=r.message_id '
+                'AND m.recipient=r.recipient WHERE r.recipient=? AND r.message_id=? AND r.lease_until<=?',
+                (recipient, message_id, now)).fetchone()
+            if row is None: return None
+            lease = uuid.uuid4().hex
+            db.execute('UPDATE inbox_routes SET lease_until=?,lease_id=? WHERE recipient=? AND message_id=?',
+                       (now + max(1, lease_seconds), lease, recipient, message_id))
+        return json.loads(row['payload']), lease
+
+    def release_inbox_route(self, recipient, message_id, lease):
+        with self._db(write=True) as db:
+            db.execute('UPDATE inbox_routes SET lease_until=0,lease_id=NULL WHERE recipient=? AND message_id=? AND lease_id=?',
+                       (recipient, message_id, lease))
+
+    def finish_inbox_route(self, recipient, message_id):
+        if self.database.is_file():
+            with self._db(write=True) as db:
+                db.execute('DELETE FROM inbox_routes WHERE recipient=? AND message_id=?', (recipient, message_id))
 
     def delete(self, recipient, message_id):
         if not self.database.is_file(): return False
@@ -449,6 +487,7 @@ class ForwardStore:
             if row is None: return False
             db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (message_id,))
             db.execute('DELETE FROM messages WHERE recipient=? AND id=?', (recipient, message_id))
+            db.execute('DELETE FROM inbox_routes WHERE recipient=? AND message_id=?', (recipient, message_id))
             db.execute('UPDATE dispatches SET packet=NULL WHERE recipient=? AND message_id=?', (recipient, message_id))
             return True
 

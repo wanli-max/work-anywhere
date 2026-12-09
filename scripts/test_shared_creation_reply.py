@@ -94,6 +94,29 @@ class SharedCreationReplyTests(unittest.TestCase):
         self.assertEqual(self.agent.get_latest_watch('bob', self.mid)['status'], 'watching')
         self.assertEqual(super_agent.poll_watch_once(self.watch, **self.kwargs), 'replied')
 
+    def test_already_bound_source_instance_change_is_rejected_before_any_native_job_read(self):
+        self.complete()
+        data = json.loads(self.desktop.fx.call('/jobs/' + self.job)[1])
+        current = {**self.watch, 'thread_id': self.tid}
+        reply_sender(self.api).machine(current, job=data)
+        self.kwargs['bridge_request_fn'] = lambda *args, **kwargs: self.fail('changed source must not receive native job/history reads')
+        with patch.object(type(self.bridge.forward_delivery_store()), 'instance_id', return_value='e' * 32):
+            self.assertEqual(super_agent.poll_watch_once(current, **self.kwargs), 'failed')
+        self.assertEqual(self.fx.store.list_messages('alice'), [])
+
+    def test_bound_source_provider_revocation_or_token_change_cannot_read_native_jobs(self):
+        self.complete()
+        data = json.loads(self.desktop.fx.call('/jobs/' + self.job)[1])
+        current = {**self.watch, 'thread_id': self.tid}
+        reply_sender(self.api).machine(current, job=data)
+        self.kwargs['bridge_request_fn'] = lambda *args, **kwargs: self.fail('changed source authorization must fail before native reads')
+        token = self.desktop.fx.root / 'token'; token.write_text('synthetic different token')
+        self.assertEqual(super_agent.poll_watch_once(current, **self.kwargs), 'failed')
+        token.write_text('test-token')
+        self.api.team_store.upsert_share('carol', 'third', '*', ['claude'])
+        self.assertEqual(super_agent.poll_watch_once(current, **self.kwargs), 'failed')
+        self.assertEqual(self.fx.store.list_messages('alice'), [])
+
     def test_plain_job_response_cannot_grant_a_different_thread_without_matching_receipt(self):
         self.complete(); wrong = str(uuid.uuid4())
         def forged(path, **kwargs):

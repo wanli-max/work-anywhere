@@ -203,7 +203,7 @@ class InboxMixin:
             except (OSError, sqlite3.Error):
                 warning = '暂时无法读取常用接收人，请手动选择'
             self.send_json(200, {'users': users, 'preferred_recipient': preferred, 'recipient_history': ranked,
-                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': False, 'prepare': True, 'dispatch': True}})
+                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': bool(getattr(self, 'package_dispatch_supported', False)), 'prepare': True, 'dispatch': True}})
             return True
         sent = re.fullmatch(r'/api/inbox/sent/([0-9a-f]{32})', path)
         if sent:
@@ -270,7 +270,7 @@ class InboxMixin:
                     'text': body.get('text'), 'note': note.strip(), 'source_title': title[:120],
                     'source_thread_id': thread, 'source_machine_id': machine}, eligible=set(known) - {me})
             if created:
-                if message.get('forward_package', {}).get('assets') and not getattr(self, 'package_dispatch_supported', False):
+                if message.get('forward_package', {}).get('version') == 1 and not getattr(self, 'package_dispatch_supported', False):
                     # Until the matching dispatch adapter is available, never
                     # feed only the text half into the legacy automatic agent.
                     message['agent'] = {'status': 'need_human', 'reason': '自动分派尚未支持完整附件；请在收件箱手动选择目标交付'}

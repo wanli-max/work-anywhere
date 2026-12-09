@@ -163,6 +163,7 @@ def known_task(task_id: str) -> bool:
 
 
 class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+    package_dispatch_supported = True
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
     archive_store = ArchiveStore(PREFERENCES)
@@ -1421,6 +1422,8 @@ if __name__ == "__main__":
         print("push notifications off:", error, file=sys.stderr)
     from forward_reply import reply_sender
     from forward_dispatch import package_dispatcher
+    from forward_hosting import receive, start_recovery
+    start_recovery(Handler)
     start_watch_loop(
         store=Handler.super_agent_store,
         lookup_workspace=Handler.lookup_workspace,
@@ -1431,6 +1434,7 @@ if __name__ == "__main__":
         archive_store=Handler.archive_store,
         reply_package_fn=reply_sender(Handler),
         package_dispatch_fn=package_dispatcher(Handler),
+        spawn_route_fn=lambda user, message: receive(Handler, user, message),
     )
     prewarm_all_user_summaries(
         store=Handler.super_agent_store,

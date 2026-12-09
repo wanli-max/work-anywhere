@@ -50,8 +50,11 @@ class ForwardPrepareHTTPTests(unittest.TestCase):
         status, sent, _ = self.call('/api/inbox/send', {'to': 'bob', 'request_id': uuid.uuid4().hex, 'draft_id': draft['id']})
         self.assertEqual(status, 200, sent)
         received = self.call('/api/inbox', user='bob')[1]['messages'][0]
-        self.assertEqual(received['agent']['status'], 'need_human', 'never invoke text-only agent for a package')
-        self.fx.hook.assert_not_called()
+        self.assertNotIn('agent', received, 'the fixture hook does not pretend that routing has completed')
+        self.fx.hook.assert_called_once()
+        recipient, packet = self.fx.hook.call_args.args
+        self.assertEqual(recipient, 'bob')
+        self.assertEqual(packet['forward_package'], received['forward_package'], 'default hook receives the complete package')
         import super_agent
         with patch.object(super_agent, 'call_router_llm', side_effect=AssertionError('must not route text without its attachments')), \
                 patch.object(super_agent, '_update_inbox_agent_state') as update:
@@ -64,6 +67,20 @@ class ForwardPrepareHTTPTests(unittest.TestCase):
             self.assertEqual(self.call(path, user='bob')[1], raw)
             for stranger in ('alice', 'carol'):
                 self.assertEqual(self.call(path, user=stranger)[0], 404)
+
+    def test_explicitly_unsupported_hosting_keeps_the_full_package_for_manual_delivery(self):
+        user, assistant, _ = self.seed()
+        code, draft, _ = self.prepare([user, assistant]); self.assertEqual(code, 200)
+        with patch.object(self.case.api_module.Handler, 'package_dispatch_supported', False):
+            capabilities = self.call('/api/inbox/users')[1]['forward_capabilities']
+            self.assertFalse(capabilities['packages'])
+            code, sent, _ = self.call('/api/inbox/send', {'to': 'bob', 'request_id': uuid.uuid4().hex, 'draft_id': draft['id']})
+        self.assertEqual(code, 200, sent)
+        received = self.call('/api/inbox', user='bob')[1]['messages'][0]
+        self.assertEqual(received['agent']['status'], 'need_human')
+        self.assertEqual(len(received['forward_package']['assets']), 2)
+        self.fx.hook.assert_not_called()
+        self.assertEqual(self.fx.store.pending_inbox_routes(), [])
 
     def test_missing_link_requires_explicit_omission_and_failed_source_has_no_delivery(self):
         self.b.STATE['threads'][self.tid]['messages'].append(

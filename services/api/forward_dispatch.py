@@ -200,6 +200,28 @@ def accepted(handler, store, attempt, machine, result):
     return public(saved, replayed=result.get('replayed', False))
 
 
+def reply_route(handler, watch, store, machine):
+    """Validate a known package source before any native job/history read."""
+    ident = watch.get('job_id')
+    if not isinstance(ident, str) or not re.fullmatch(r'[0-9a-f]{32}', ident): return None
+    attempt = store.delivery_attempt(handler.workspace()[0], watch['job_id'])
+    if attempt is None: return None  # Ordinary legacy jobs retain their existing ACL.
+    if attempt['state'] != 'accepted' or attempt['target']['machine_id'] != watch['machine_id']:
+        raise DispatchError(403, '原回复任务尚未确认属于此设备')
+    share = machine.get('shared_share')
+    if share:
+        provider = attempt['target'].get('provider')
+        tid = (attempt['result'] or {}).get('thread_id') or attempt['target']['resolved'].get('thread_id')
+        if provider is None and tid:
+            provider = handler.team_store.thread_provider(handler.workspace()[0], share['id'], tid)
+        if provider not in share['providers']:
+            raise DispatchError(403, '原回复工具已不在共享授权内')
+    route = Route(machine)
+    if route.binding != attempt['route_binding'] or route.capabilities() != attempt['target']['instance_id']:
+        raise DispatchError(409, '原回复设备身份已变化，未读取另一设备任务')
+    return route
+
+
 def confirm_shared_creation(handler, watch, job, store):
     """A /jobs ID alone never grants thread access; recheck its bound private receipt."""
     user = handler.workspace()[0]

@@ -122,11 +122,13 @@ class ReplySender:
         share = machine.get('shared_share')
         if share and watch.get('job_id') and not context.team_store.owns_job(watch['user'], share['id'], watch['job_id']):
             raise ForwardError(403, '无权读取回复源任务')
+        from inbox import _forward_store
+        from forward_dispatch import reply_route
+        reply_route(context, watch, _forward_store(), machine)
         if share and job is not None:
             bound = context.team_store.job_thread(watch['user'], share['id'], watch['job_id'])
             if bound != watch.get('thread_id'):
                 if bound: raise ForwardError(403, '原任务已绑定其他回复会话')
-                from inbox import _forward_store
                 from forward_dispatch import confirm_shared_creation
                 machine = confirm_shared_creation(context, watch, job, _forward_store())
         if watch.get('thread_id'):

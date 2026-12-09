@@ -371,6 +371,12 @@ class TeamShareStore:
             else:
                 conn.execute('INSERT INTO team_jobs VALUES(?,?,?,?,?)', (job_id, share['id'], guest_user, thread_id or '', now))
 
+    def thread_provider(self, guest_user, share_id, thread_id):
+        with self._lock, self._connect() as conn:
+            row = conn.execute('SELECT provider FROM team_threads WHERE thread_id=? AND share_id=? AND guest_user=?',
+                               (thread_id, share_id, guest_user)).fetchone()
+        return row['provider'] if row else None
+
     def job_thread(self, guest_user, share_id, job_id):
         with self._lock, self._connect() as conn:
             row = conn.execute('SELECT thread_id FROM team_jobs WHERE job_id=? AND share_id=? AND guest_user=?',
