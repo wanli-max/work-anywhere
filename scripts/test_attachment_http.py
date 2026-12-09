@@ -222,6 +222,8 @@ def browser_fixture():
     case = AttachmentHTTPTests()
     try:
         case.setUp()
+        home_patch = patch('pathlib.Path.home', return_value=case.root)
+        home_patch.start(); case.addCleanup(home_patch.stop)
         codex = os.environ.get('ASSET_BACKEND') == 'codex'
         case.b.MULTI = codex
         if codex:
@@ -271,6 +273,12 @@ def browser_fixture():
         for line in sys.stdin:
             command = json.loads(line)
             if command['op'] == 'settle': print(json.dumps({'settled': settle()}), flush=True)
+            elif command['op'] == 'fail':
+                job = case.b.STATE['jobs'][command['job']]
+                job['status'] = 'failed'; job['error'] = 'synthetic queued failure ' + job['id']
+                job.pop('started_at', None)
+                with case.b.LOCK: case.b.save({})
+                print(json.dumps({'failed': job['id']}), flush=True)
             elif command['op'] == 'stop': break
     finally:
         case.doCleanups()

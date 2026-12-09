@@ -187,6 +187,11 @@ def browser_fixture():
         for line in sys.stdin:
             command=json.loads(line)
             if command['op']=='settle':print(json.dumps({'settled':settle()}),flush=True)
+            elif command['op']=='fail':
+                job=bridge.JOBS[command['job']]
+                job['status']='failed';job['error']='synthetic queued failure '+job['id'];job.pop('started_at',None)
+                (bridge.QUEUE_DIR/(job['id']+'.json')).write_text(json.dumps(job),encoding='utf-8')
+                print(json.dumps({'failed':job['id']}),flush=True)
             elif command['op']=='stop':break
     finally:
         desktop.doCleanups();api.doCleanups()
