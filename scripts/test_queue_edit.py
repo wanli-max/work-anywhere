@@ -34,6 +34,23 @@ class CLIQueueEditTests(unittest.TestCase):
     def payload(self, text='  new original  ', version=0):
         return {'thread_id': self.case.thread, 'version': version, 'text': text}
 
+    def test_gemini_cli_queue_edit_uses_saved_plain_text(self):
+        b = self.case.b
+        b.GEMINI = True
+        b.CONFIG['gemini'] = 'synthetic-agy'
+        with b.LOCK, patch.object(b, 'model_catalog', return_value=[{'id': 'default', 'provider': 'gemini'}]):
+            accepted = b.submit(None, {'text': 'old CLI Gemini', 'confirmed': True, 'mode': 'queue'},
+                                {'provider': 'gemini', 'root': str(self.case.root)})
+        path = '/api/codex/jobs/' + accepted['job_id'] + '/edit?machine=host/device'
+        code, raw, _ = self.case.call(path, {'thread_id': accepted['thread_id'], 'version': 0, 'text': 'edited CLI Gemini'})
+        self.assertEqual(code, 200, raw)
+        process, written = self.case.fixture.command_process([{'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done'}}])
+        with patch.object(b.subprocess, 'Popen', return_value=process):
+            b.execute(b.STATE['jobs'][accepted['job_id']])
+        self.assertEqual(b.STATE['jobs'][accepted['job_id']]['status'], 'completed')
+        sent = next(row for row in written if row.get('event') == 'user')
+        self.assertEqual(sent['message'], {'role': 'user', 'content': 'edited CLI Gemini'})
+
     def test_edit_keeps_identity_order_bytes_and_real_protocol_uses_new_body(self):
         b = self.case.b
         old = dict(b.STATE['jobs'][self.job_id])

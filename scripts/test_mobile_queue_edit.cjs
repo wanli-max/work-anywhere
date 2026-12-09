@@ -3,7 +3,8 @@ const {spawn}=require('child_process'),readline=require('readline'),fs=require('
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
  const desktop=process.env.ASSET_BACKEND==='desktop';
- const child=spawn(process.env.PYTHON||'python',['-u',desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,ASSET_BACKEND:desktop?'desktop':'codex'}});
+ const gemini=process.env.ASSET_BACKEND==='gemini';
+ const child=spawn(process.env.PYTHON||'python',['-u',gemini?'scripts/test_gemini_queue_edit.py':desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,ASSET_BACKEND:gemini?'gemini':desktop?'desktop':'codex'}});
  let stderr='';child.stderr.on('data',data=>stderr+=data);let browser;
  const fixture=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr)),15000);readline.createInterface({input:child.stdout}).once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line))})});
  try{
@@ -13,11 +14,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const context=await browser.newContext({viewport:{width,height:900}});
    await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/',httpOnly:true,sameSite:'Lax'}]);
    const page=await context.newPage();page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
-   await page.addInitScript(()=>localStorage.setItem('workanywhere-provider','codex'));
+   await page.addInitScript(provider=>localStorage.setItem('workanywhere-provider',provider),gemini?'gemini':'codex');
    await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();
    const turns=base+'/api/codex/threads/'+fixture.thread+'/turns?machine=host';
    const aid=crypto.randomBytes(16).toString('hex'),original='  原始排队文字 '+width+'\n第二行  ';
-   const submitted=await context.request.post(turns,{data:{confirmed:true,mode:'queue',text:original,images:[{id:aid,name:'保留图片.png',data:'data:image/png;base64,'+fixture.png}]}});
+   const submitted=await context.request.post(turns,{data:{confirmed:true,mode:'queue',text:original,...(!gemini?{images:[{id:aid,name:'保留图片.png',data:'data:image/png;base64,'+fixture.png}]}:{})}});
    assert.equal(submitted.status(),202);const accepted=await submitted.json(),jid=accepted.job_id;
    const editURL=base+'/api/codex/jobs/'+jid+'/edit?machine=host';
    const read=async()=>{const response=await context.request.get(editURL);assert.equal(response.status(),200);return response.json()};
@@ -25,7 +26,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.locator('#reply').fill('未发送的输入草稿');
    await entry.focus();await page.keyboard.press('Enter');await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
    assert.equal(await page.locator('#queueEditText').inputValue(),original);
-   assert((await page.locator('#queueEditTarget').innerText()).includes('1 个附件'));
+   if(!gemini)assert((await page.locator('#queueEditTarget').innerText()).includes('1 个附件'));
    await page.locator('#queueEditText').fill('不应保存');await page.click('#queueEditCancel');
    assert.equal((await read()).text,original);assert.equal(await page.locator('#reply').inputValue(),'未发送的输入草稿');
    await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);await page.keyboard.press('Escape');
@@ -39,7 +40,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.keyboard.press('Escape');assert(await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));
    release();await page.waitForFunction(()=>!document.querySelector('#queueEditDialog').open);await page.unroute(delayed);
    assert.equal(posts,1);assert.equal((await read()).text,changed);assert.equal((await read()).version,1);
-   assert.equal((await read()).attachments[0].id,aid);await page.waitForFunction(({jid,text})=>document.querySelector('[data-job-id="'+jid+'"] .queued-instruction-text')?.textContent===text,{jid,text:changed});
+   if(!gemini)assert.equal((await read()).attachments[0].id,aid);await page.waitForFunction(({jid,text})=>document.querySelector('[data-job-id="'+jid+'"] .queued-instruction-text')?.textContent===text,{jid,text:changed});
    await page.reload();await entry.waitFor();assert.equal(await entry.textContent(),changed);
    await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
    const external=await context.request.post(editURL,{data:{thread_id:fixture.thread,version:1,text:'另一页面已更新'}});assert.equal(external.status(),200);
@@ -50,7 +51,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(()=>!document.querySelector('#queueEditSave').disabled);
    assert((await page.locator('#queueEditLatest').innerText()).includes('另一页面已更新'));
    assert.equal(await page.locator('#queueEditText').inputValue(),'我的未保存冲突草稿');
-   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/queue-edit-'+(desktop?'desktop-':'cli-')+width+'.png',animations:'disabled'})}
+   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/queue-edit-'+(gemini?'gemini-':desktop?'desktop-':'cli-')+width+'.png',animations:'disabled'})}
    const bounds=await page.locator('#queueEditDialog').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=width+1&&bounds.y>=0&&bounds.y+bounds.height<=901);
    await page.click('#queueEditSave');await page.waitForFunction(()=>!document.querySelector('#queueEditDialog').open);
    assert.equal((await read()).text,'我的未保存冲突草稿');await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
@@ -87,7 +88,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await row.locator('[data-action="cancel"]').click();await row.waitFor({state:'hidden'});assert(!await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));
    assert.deepEqual(errors,[]);await context.close();
   }
-  console.log('PASS queue edit real HTTP '+(desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, assets, conflict, single-save and lost-response recovery');
+  console.log('PASS queue edit real HTTP '+(gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save and lost-response recovery');
  }catch(error){console.error(stderr.slice(-2500));throw error}
  finally{if(browser)await browser.close();child.stdin.end('{"op":"stop"}\n');await new Promise(resolve=>{if(child.exitCode!==null)return resolve();const timer=setTimeout(()=>{child.kill();resolve()},8000);child.once('exit',()=>{clearTimeout(timer);resolve()})})}
 })().catch(error=>{console.error(error);process.exitCode=1});

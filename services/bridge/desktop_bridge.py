@@ -155,6 +155,8 @@ def cancel_waiting_job(job_id):
 
 
 def edit_waiting_job(job_id, payload=None):
+    if GEMINI.has_job(job_id):
+        return GEMINI.edit_waiting_job(job_id, payload)
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if payload is None:
@@ -615,7 +617,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     for project in public:
         for thread in project.get("threads", []):
             thread["can_cancel_queued"] = True
-            thread["can_edit_queued"] = project.get("provider", "codex") != "gemini"
+            thread["can_edit_queued"] = True
     return {
         "provider": "multi" if gemini_on else "codex",
         "desktop_ui": True,

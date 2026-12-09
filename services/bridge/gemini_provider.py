@@ -1,6 +1,7 @@
 """Gemini (Antigravity CLI) provider for the Windows Work Anywhere bridge."""
 
 import json
+import queue_edit
 import os
 import sqlite3
 import subprocess
@@ -73,6 +74,10 @@ def uri_to_local_path(uri: str) -> str | None:
 
 
 class GeminiProvider:
+    @staticmethod
+    def user_text(job):
+        return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
+
     def __init__(self):
         self.lock = threading.Condition(threading.RLock())
         self.state = self._load_state()
@@ -410,6 +415,7 @@ class GeminiProvider:
                     "runtime_phase": "running" if running else "waiting" if waiting else "idle",
                     "queued_count": sum(1 for j in jobs if j.get("status") == "waiting"),
                     "can_accept_input": True,
+                    "can_edit_queued": True,
                     "cwd": resolved,
                     **({"plain_chat": True} if roots[pid].get("plain_chat") else {}),
                 })
@@ -541,9 +547,12 @@ class GeminiProvider:
                 j.get("thread_id") == thread_id and j.get("status") == "running"
                 for j in self.state["jobs"].values()
             )
-            for job in self.state["jobs"].values():
+            queued = []
+            for job in sorted(self.state["jobs"].values(), key=lambda entry: entry.get('created_at', 0)):
                 if job.get("thread_id") == thread_id and job.get("status") == "waiting":
-                    messages.append({"id": job["id"] + ":user", "role": "user", "text": job["input_text"]})
+                    queued.append({'id': job['id'], 'preview': self.user_text(job), 'version': job.get('edit_version', 0),
+                                   'attachments': job.get('attachments', [])})
+                    messages.append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job)})
                     messages.append({"id": job["id"] + ":waiting", "role": "system", "text": "任务已收到，等待执行"})
         messages = self._normalize_messages(messages, running=is_running)
         end = len(messages) if not cursor else min(len(messages), int(cursor))
@@ -557,7 +566,8 @@ class GeminiProvider:
             start -= 1
             if messages[start].get("role") != "command":
                 conv_count += 1
-        return {"messages": messages[start:end], "next_cursor": str(start) if start else None}
+        return {"messages": messages[start:end], "next_cursor": str(start) if start else None,
+                "queued_instructions": queued}
 
     def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str) -> dict:
         chosen_model = model or "default"
@@ -607,6 +617,19 @@ class GeminiProvider:
             }
             self._save()
             return {"job_id": job_id, "thread_id": thread_id, "status": initial_status}
+
+    def edit_waiting_job(self, job_id, payload=None):
+        with self.lock:
+            job = self.state['jobs'].get(job_id)
+            if payload is None:
+                return queue_edit.snapshot(job, self.user_text)
+            updated = queue_edit.candidate(job, payload, self.user_text)
+            revision = self.state.get('revision', 0) + 1
+            durable = {**self.state, 'jobs': {**self.state['jobs'], job_id: updated}, 'revision': revision}
+            queue_edit.atomic_json(STATE_FILE, durable)
+            self.state['jobs'][job_id], self.state['revision'] = updated, revision
+            self.lock.notify_all()
+            return queue_edit.snapshot(updated, self.user_text)
 
     def queue_action(self, job_id: str, action: str) -> dict | None:
         with self.lock:
@@ -759,7 +782,7 @@ class GeminiProvider:
             item = self.state["threads"][thread_id]
             item["updated_at"] = time.time()
             item["model"] = job["model"]
-            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": job["input_text"]})
+            item["messages"].append({"id": job["id"] + ":user", "role": "user", "text": self.user_text(job)})
             resume = bool(item.get("resumable"))
             native_id = item.get("native_id", thread_id)
             cwd = Path(item.get("cwd", str(HOME)))
