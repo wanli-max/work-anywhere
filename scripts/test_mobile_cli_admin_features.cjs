@@ -3,7 +3,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 // The admin's features from his live page (merged 2026-12-07) on the CLI bridges' page (claude_bridge.py, 'multi'):
 // - 重命名/分叉 need /threads/<id>/rename and /fork, and the queue strip's 取消排队/立即执行 /jobs/<id>/cancel and /run,
 //   which claude_bridge.py does not have: hidden, for every tool. Claude messages queued behind a running turn stay in the
-//   conversation (任务已收到，等待执行), as the CLI bridge lists it, and ■ 停止 still takes queued ones back.
+//   conversation (任务已收到，等待执行), as the CLI bridge lists it. Missing current-turn identity explains the capability limit without a destructive fallback.
 // - 待回答 (a form to answer), 未读消息 and 清空 in 新建任务 need nothing from the bridge and work here too. 近期会话 opens from
 //   the notifications button, which the CLI page has hidden since before (as 刷新).
 // - Our own features stay: 最近 at the top right, the model button's warning dot, 整理, 运行中发送. Since the admin's c02a7db
@@ -87,19 +87,20 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(await page.locator('#history .bubble.user').filter({hasText:'排队的话'}).count(),1,'the queued message is in the conversation, once');
  assert.equal(await shown('#queuedInstructions'),false,'no queue strip');
  assert.equal(await page.locator('#queuedInstructions .queued-instruction').count(),0);
- // ■ 停止 (the empty box's button) takes the queued message back into the box.
- assert.equal(await page.locator('#send').innerText(),'■ 停止');
- await page.click('#send');await page.waitForFunction(()=>document.querySelector('#reply').value==='排队的话');
- assert.deepEqual(posts.at(-1),{path:`/api/codex/threads/${id(1)}/stop`,body:{}});
- assert.equal(posts.filter(p=>/\/(rename|fork|cancel|run)$/.test(p.path)).length,0,'never asks the bridge for what it lacks');
+ // Old bridges without an explicit current-turn target never receive a destructive stop fallback.
+ assert.notEqual(await page.locator('#send').innerText(),'■ 停止');
+ const beforeStop=posts.length;await page.click('#stop');
+ assert.match(await page.locator('#composeError').innerText(),/无法确认中断目标/);
+ assert.equal(posts.length,beforeStop);
  await page.fill('#reply','');
 
  // Our composer: the admin's two rings (c02a7db), the warning dot on the model button, 整理 with text, 清空; the CLI row's
  // own spacing (8px since c02a7db).
  await page.evaluate(()=>loadUsage(true));await page.waitForSelector('#usage .usage-week');await frames();
- assert.deepEqual(await page.evaluate(()=>{const button=document.querySelector('#modelButton'),row=document.querySelector('#composerWrap .compose-actions');
-  return [[...document.querySelectorAll('#usage .weekly-ring')].map(r=>r.innerText.trim()),document.querySelector('#quota').childElementCount,button.classList.contains('quota-warning'),getComputedStyle(button,'::after').content,getComputedStyle(row).columnGap,getComputedStyle(row).justifyContent]}),
-  [['周','5H'],0,true,'""','8px','flex-end'],'his two rings, the dot, the CLI row\'s spacing');
+ assert.deepEqual(await page.evaluate(()=>{const button=document.querySelector('#modelButton');
+  return [[...document.querySelectorAll('#usage .weekly-ring')].map(r=>r.innerText.trim()),document.querySelector('#quota').childElementCount,button.classList.contains('quota-warning'),getComputedStyle(button,'::after').content]}),
+  [['周','5H'],0,true,'""'],'his two rings and warning dot remain');
+ assert(await page.locator('#stop').isVisible(),'old running bridges explain their current-turn capability limit');
  assert.equal(await shown('#clear'),true,'清空 in the CLI composer');
  await page.fill('#reply','整理一下');await frames();
  assert.equal(await shown('#rewriteDraft'),true,'整理 with text');

@@ -2738,13 +2738,15 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('localNote').textContent=selectedThread?.provider==='codex'?'这条 Codex 会话在电脑上的 VS Code 里开着，Codex 不允许两边同时打开同一个会话。请先在电脑上关掉它，再从网页继续。':'这条会话在电脑上的终端或 VS Code 里也开着。在网页上继续聊没问题；回到电脑后请重新打开它，才能看到网页上的对话。';
     // Like the official apps: while a web task runs, an empty box's button stops it; with text it sends into the turn (or
     // queues, see runningSend), and a small stop button stays beside it.
-    // Windows Codex Desktop does not expose a remote interrupt API over its tool pipe, so only stop-capable sessions offer 停止.
+    // Only a confirmed current-turn target can send an interrupt; other running sessions explain their capability limit.
+    // 停止.
     const desktopUi=document.documentElement.classList.contains('desktop-multi');
-    const desktopCodex=desktopUi&&(selectedThread?.provider||'codex')==='codex'&&selectedThread?.can_stop!==true;
-    const busy=composerBusy(),canStop=busy&&!desktopCodex,stop=canStop&&!$('reply').value.trim()&&!composerAttachments().length;
+    const busy=composerBusy(),running=Boolean(selectedThread&&isRunning(selectedThread)&&selectedThread.runtime_phase!=='waiting'),canStop=running&&selectedThread?.can_stop_current===true&&Boolean(selectedThread.interrupt_control),stop=canStop&&!$('reply').value.trim()&&!composerAttachments().length;
     $('send').disabled=terminal||desktopBusy||directBusy||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
     $('send').title=desktopBusy?desktopBusyReason:'';
-    $('stop').classList.toggle('hidden',desktopUi||!canStop||stop);$('stop').disabled=stopBusy;
+    $('stop').classList.toggle('hidden',!running||stop);$('stop').disabled=stopBusy;
+    $('stop').title=canStop?'只停止当前轮次，保留排队消息和草稿':selectedThread?.stop_reason||'当前桥接无法确认中断目标，请同步状态或在原窗口停止';
+    $('stop').setAttribute('aria-label',canStop?'停止当前轮次':$('stop').title);
     $('send').textContent=handoff?(continuation?'继续会话':'在网页继续'):terminal?'终端运行中':stop?'■ 停止':busy&&!desktopUi&&!steersInto(selectedThread)?'排队发送':'发送';
     $('reply').placeholder=handoff?'输入要接着做的事…':'输入下一步…';
   }
@@ -3492,7 +3494,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         // The set of archived groups is part of the fingerprint: another device can archive a group, and a task can empty one.
         // The CLI workspace lists the picked tool's folders, so the fingerprint splits the same groups the sidebar shows.
         const scopedNext=cliMode()?next.filter(p=>p.provider===activeProvider):next;
-        const fingerprint=JSON.stringify([next.map(p=>[p.id,p.name,p.threads.map(t=>[t.id,t.title,t.status,t.runtime_phase,t.model,t.queued_count,lastMessageTime(t),completionUnread[t.id],t.approvals_pending,t.approval_at,t.goal?.status,t.goal?.tokens_used,t.goal?.updated_at])]),splitProjects(cliMode()?folderProjects(scopedNext):scopedNext).archived.map(p=>p.id).sort(),next.reduce((acc,p)=>acc+p.threads.filter(t=>isRunning(t)).length,0),Object.keys(completionUnread).length]);
+        const fingerprint=JSON.stringify([next.map(p=>[p.id,p.name,p.threads.map(t=>[t.id,t.title,t.status,t.runtime_phase,t.interrupt_control,t.can_stop_current,t.stop_reason,t.model,t.queued_count,lastMessageTime(t),completionUnread[t.id],t.approvals_pending,t.approval_at,t.goal?.status,t.goal?.tokens_used,t.goal?.updated_at])]),splitProjects(cliMode()?folderProjects(scopedNext):scopedNext).archived.map(p=>p.id).sort(),next.reduce((acc,p)=>acc+p.threads.filter(t=>isRunning(t)).length,0),Object.keys(completionUnread).length]);
         changed=fingerprint!==projectFingerprint;projects=next;projectFingerprint=fingerprint;const machineName=connectionLabel(data.device);setConnection(machineName?machineName+' 已连接':'电脑已连接','online');
       }else{
         let anyOk=false,primaryData=null,lastErr=null;
@@ -3553,7 +3555,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         const fingerprint=JSON.stringify([
           activeMachineIds(),
           [...selectedProviders].sort(),
-          projects.map(p=>[p._machine||'',p.id,p.name,p.provider,p.threads.map(t=>[t.id,t.title,t.status,t.runtime_phase,t.model,t.queued_count,lastMessageTime(t),isThreadUnread(t.id,t._machine),t.approvals_pending,t.approval_at,t.goal?.status,t.goal?.tokens_used,t.goal?.updated_at])]),
+          projects.map(p=>[p._machine||'',p.id,p.name,p.provider,p.threads.map(t=>[t.id,t.title,t.status,t.runtime_phase,t.interrupt_control,t.can_stop_current,t.stop_reason,t.model,t.queued_count,lastMessageTime(t),isThreadUnread(t.id,t._machine),t.approvals_pending,t.approval_at,t.goal?.status,t.goal?.tokens_used,t.goal?.updated_at])]),
           splitProjects(cliMode()?folderProjects(scopedNext):scopedNext).archived.map(p=>projectArchiveKey(p)).sort(),
           projects.reduce((acc,p)=>acc+p.threads.filter(t=>isRunning(t)).length,0)
         ]);
@@ -4521,24 +4523,43 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('newTask').addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'){event.preventDefault();$('newReview').click()}});
   $('newTitle').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();$('newReview').click()}});
   $('confirmText').addEventListener('keydown',event=>{if(isSendKey(event)&&!$('confirmSend').disabled){event.preventDefault();$('confirmSend').click()}});
-  // Stops the session's running web task; queued messages come back to the box, in front of what is being typed.
+  // Interrupt only the captured current turn. This never cancels queue items or rewrites a draft.
   let stopBusy=false;
+  async function observeCurrentStop(source,attempt=0){
+    if(!source.current())return;
+    try{
+      const job=await api('/api/codex/jobs/'+source.control.job_id+'?after=0',{machine:source.machine});
+      if(!source.current()||job.thread_id!==source.tid||job.interrupt_request?.turn_id!==source.control.turn_id)return;
+      const active=selectedThread?.interrupt_control;if(active&&active.turn_id!==source.control.turn_id)return;
+      const status=job.interrupt_request.status;
+      if(status==='failed'){composeError('原生接口未确认中断，请同步当前轮次后重试；队列和草稿保留。');return}
+      if(status==='completed'){composeError('该轮次已结束；排队消息和草稿保留。');return}
+      if(attempt<3)setTimeout(()=>void observeCurrentStop(source,attempt+1),2500);
+    }catch{}
+  }
   async function stopTask(){
     const thread=selectedThread;if(!thread||stopBusy)return;
+    const machine=currentMachine,epoch=machineEpoch,tid=thread.id,control=thread.interrupt_control?{...thread.interrupt_control}:null;
+    const current=()=>currentMachine===machine&&machineEpoch===epoch&&selectedThread?.id===tid;
+    if(!control||thread.can_stop_current!==true){composeError(thread.stop_reason||'当前桥接无法确认中断目标，请同步状态或在原窗口停止；队列未取消。');return}
     stopBusy=true;composeError('');refreshComposerMode();
+    const explain=data=>data.status==='already_finished'?'该轮次已结束；排队消息和草稿保留。':'已请求停止该轮次，正在同步执行状态；排队消息和草稿保留。';
     try{
-      const data=await api('/api/codex/threads/'+thread.id+'/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-      const texts=(data.cancelled||[]).filter(Boolean);
-      if(texts.length&&selectedThread?.id===thread.id){$('reply').value=[...texts,$('reply').value.trim()].filter(Boolean).join('\n\n');resizeReply()}
-      // Messages sent into the turn that it had not taken yet went back into the box with the queued ones: their bubbles go.
-      const withdrawn=new Set((data.withdrawn||[]).flatMap(id=>[id,'local:steer:'+id]));
-      if(withdrawn.size){
-        for(const node of [...$('messages').children])if(withdrawn.has(node.dataset.messageId))node.remove();
-        const cached=threadCache.get(thread.id);if(cached)cached.messages=cached.messages.filter(item=>!withdrawn.has(item.id));
-      }
-      queueSync({projects:true,history:true,jobs:true});
-    }catch(error){if(selectedThread?.id===thread.id)composeError('停止失败：'+error.message)}
-    finally{stopBusy=false;refreshComposerMode()}
+      const data=await api('/api/codex/threads/'+tid+'/interrupt',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(control)});
+      if(data.job_id!==control.job_id||data.turn_id!==control.turn_id||data.queue_preserved!==true)throw new Error('无法确认当前轮次的中断回执');
+      if(current())composeError(explain(data));
+      void observeCurrentStop({current,machine,tid,control});
+    }catch(error){
+      let confirmed=false;
+      try{
+        const job=await api('/api/codex/jobs/'+control.job_id+'?after=0',{machine});
+        const request=job.interrupt_request;
+        if(job.thread_id===tid&&request?.turn_id===control.turn_id&&['requested','completed'].includes(request.status)){
+          confirmed=true;if(current())composeError(request.status==='completed'?'该轮次已结束；排队消息和草稿保留。':'中断请求已记录，正在同步执行状态；请勿重复发送。');
+        }
+      }catch{}
+      if(!confirmed&&current())composeError('停止未确认：'+error.message+'；请同步状态后重试，队列和草稿未清除。');
+    }finally{stopBusy=false;refreshComposerMode();queueSync({projects:true,history:true,jobs:true})}
   }
   $('stop').onclick=()=>void stopTask();
   $('cliResumeButton').onclick=()=>{

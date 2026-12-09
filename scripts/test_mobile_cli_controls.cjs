@@ -11,7 +11,7 @@ const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 
  async function start({provider='codex',desktop=false,capable=true,width=390,height=844,touch=true,theme='gemini-light'}={}){
   const ctx=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch});const page=await ctx.newPage();page.setDefaultTimeout(6000);
   const state={posts:[],cancel:'ok',renameFailure:false,release:null,projects:[],jobs:new Map()};
-  const thread={id:id(1),provider,title:'检查手机布局、逐条取消和会话重命名',model:model[provider][0],status:{type:'active'},runtime_phase:'running',updated_at:now-10,...(capable?{can_rename:true,can_cancel_queued:true}:{})};
+  const thread={id:id(1),provider,title:'检查手机布局、逐条取消和会话重命名',model:model[provider][0],status:{type:'active'},runtime_phase:'running',can_stop_current:true,interrupt_control:{job_id:'a'.repeat(32),turn_id:'turn-1'},updated_at:now-10,...(capable?{can_rename:true,can_cancel_queued:true}:{})};
   state.projects=[{id:'p1',name:'work-anywhere',provider,root:'/home/demo/work-anywhere',threads:[thread]}];
   for(let n=1;n<=2;n++)state.jobs.set(jid(n),{id:jid(n),thread_id:thread.id,text:'第 '+n+' 条排队指令',status:'waiting'});
   page.on('pageerror',e=>errors.push(e.message));

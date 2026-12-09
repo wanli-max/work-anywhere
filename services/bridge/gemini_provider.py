@@ -2,6 +2,7 @@
 
 import json
 import queue_edit
+import current_turn
 import os
 import sqlite3
 import subprocess
@@ -416,6 +417,7 @@ class GeminiProvider:
                     "queued_count": sum(1 for j in jobs if j.get("status") == "waiting"),
                     "can_accept_input": True,
                     "can_edit_queued": True,
+                    **self.interrupt_status(item['id']),
                     "cwd": resolved,
                     **({"plain_chat": True} if roots[pid].get("plain_chat") else {}),
                 })
@@ -455,6 +457,8 @@ class GeminiProvider:
             }
             if job.get("status") == "failed":
                 data["input_text"] = job.get("input_text", "")
+            if job.get('interrupt_request'):
+                data['interrupt_request'] = dict(job['interrupt_request'])
             return data
 
     def _native_history(self, item: dict) -> list[dict]:
@@ -705,6 +709,48 @@ class GeminiProvider:
             }
             self._save()
             return {"thread_id": new_id, "title": title}
+
+    def interrupt_status(self, thread_id):
+        with self.lock:
+            job = next((entry for entry in self.state['jobs'].values() if entry.get('thread_id') == thread_id and entry.get('status') == 'running'), None)
+            process = self.processes.get(thread_id)
+            if job and process and process.poll() is None:
+                return {'can_stop_current': True, 'interrupt_control': {'job_id': job['id'], 'turn_id': job['id']}}
+            return {'can_stop_current': False, 'interrupt_control': None,
+                    'stop_reason': '当前轮次尚未就绪，或由原生窗口执行；网页无法确认中断目标，请同步状态或在原窗口停止'}
+
+    def interrupt_current_turn(self, thread_id, payload):
+        job_id, token = current_turn.target(payload)
+        with self.lock:
+            job = self.state['jobs'].get(job_id)
+            if not job or job.get('thread_id') != thread_id:
+                raise current_turn.TurnError(404, '当前任务不属于这条会话')
+            if token != job_id:
+                raise current_turn.TurnError(409, '当前轮次已变化，未停止其他任务')
+            if job.get('status') != 'running':
+                return current_turn.result(job_id, token, 'already_finished')
+            process = self.processes.get(thread_id)
+            if not process:
+                raise current_turn.TurnError(409, '当前执行器尚未就绪，或已结束，请同步状态')
+            if process.poll() is not None:
+                return current_turn.result(job_id, token, 'already_finished')
+            if job.get('interrupt_request', {}).get('status') in ('requested', 'completed'):
+                return current_turn.result(job_id, token)
+            previous = dict(job)
+            job['cancel_requested'] = True
+            job['interrupt_request'] = {'turn_id': token, 'status': 'requested'}
+            try:
+                self._save()
+            except OSError:
+                job.clear(); job.update(previous)
+                raise
+            try:
+                process.terminate()
+            except OSError:
+                job.clear(); job.update(previous)
+                self._save()
+                raise
+            return current_turn.result(job_id, token)
 
     def stop_thread(self, thread_id: str) -> bool:
         with self.lock:
@@ -1009,6 +1055,11 @@ class GeminiProvider:
             if stop_watchdog:
                 stop_watchdog.set()
             with self.lock:
+                if job.get('cancel_requested'):
+                    job['status'] = 'cancelled'
+                    job['error'] = '已停止当前轮次'
+                    if job.get('interrupt_request'):
+                        job['interrupt_request']['status'] = 'completed'
                 job_prefix = job["id"] + ":"
                 for m in item["messages"]:
                     if (m.get("id") or "").startswith(job_prefix) and m.get("streaming"):
@@ -1019,8 +1070,8 @@ class GeminiProvider:
                 item["messages"].append({
                     "id": job["id"] + ":end",
                     "role": "system",
-                    "phase": "turn_completed" if job["status"] == "completed" else "turn_failed",
-                    "text": "本轮已完成" if job["status"] == "completed" else job.get("error", "执行失败"),
+                    "phase": "turn_interrupted" if job['status'] == 'cancelled' else "turn_completed" if job["status"] == "completed" else "turn_failed",
+                    "text": "已停止当前轮次" if job['status'] == 'cancelled' else "本轮已完成" if job["status"] == "completed" else job.get("error", "执行失败"),
                     "completed_at": time.time(),
                 })
                 self._save()

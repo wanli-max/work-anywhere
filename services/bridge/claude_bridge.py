@@ -13,6 +13,7 @@ import sqlite3
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import queue_edit
+import current_turn
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -462,6 +463,7 @@ def snapshot():
         active = running or waiting
         thread = {k: item[k] for k in ('id', 'title', 'updated_at', 'model')}
         thread.update(can_rename=True, can_cancel_queued=True, can_edit_queued=True)
+        thread.update(interrupt_status(item['id'], jobs))
         last_message = max(item.get('last_message_at', 0), item.get('native_last_message_at', 0))
         if last_message:
             thread['last_message_at'] = last_message
@@ -1144,7 +1146,9 @@ def execute(job):
                 command += ['--model', job['model']]
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1, start_new_session=True)
-        handle = {'process': process, 'interrupt': None, 'steer': None, 'answers': {}}
+        handle = {'process': process, 'interrupt': None, 'steer': None, 'answers': {}, 'turn_id': None if provider == 'codex' else job['id']}
+        if provider != 'codex':
+            job['current_turn_id'] = job['id']
         with LOCK:
             RUNNING[job['id']] = handle
             stop_now = job.get('cancel_requested')
@@ -1179,6 +1183,18 @@ def execute(job):
             steer_lock = threading.Lock()  # held while a steer is written, so none goes to the stdin closed below
             calls_lock = threading.Lock()  # for steer_state and steer_calls; never held while writing
             steer_state = {'open': False, 'next': 100}  # turn/steer request ids start above the fixed ones
+            interrupt_calls = {}
+            def request_current_interrupt(target):
+                receipt = {'event': threading.Event()}
+                with calls_lock:
+                    call = steer_state['next']; steer_state['next'] += 1
+                    interrupt_calls[call] = (target, receipt)
+                try:
+                    send_rpc({'id': call, 'method': 'turn/interrupt', 'params': {'threadId': codex_thread_id, 'turnId': target}})
+                except (OSError, ValueError):
+                    with calls_lock: interrupt_calls.pop(call, None)
+                    raise
+                return receipt
             answers_due = None  # once the turn is over: until when Codex's answers to turn/steer are waited for
             def steer(text, message_id):
                 # The same turn/steer the official clients send for a message typed while Codex works. Codex answers
@@ -1275,6 +1291,19 @@ def execute(job):
                         pass
                     continue
                 with calls_lock:
+                    interrupted = interrupt_calls.pop(event.get('id'), None) if 'method' not in event else None
+                if interrupted:
+                    target, receipt = interrupted
+                    receipt['rejected'] = 'error' in event
+                    with LOCK:
+                        request = job.get('interrupt_request') or {}
+                        if request.get('turn_id') == target:
+                            request['native_ack'] = not receipt['rejected']
+                            if receipt['rejected'] and request.get('status') != 'completed': request['status'] = 'failed'
+                            save({'jobs': True}, thread_ids={thread_id})
+                    receipt['event'].set()
+                    continue
+                with calls_lock:
                     answered = steer_calls.pop(event.get('id'), None) if 'method' not in event else None
                     steers_left = bool(steer_calls)
                 if answered:
@@ -1357,7 +1386,10 @@ def execute(job):
                         with calls_lock:
                             steer_state['open'] = True
                         with LOCK:
-                            handle['interrupt'] = lambda: send_rpc(interrupt)
+                            handle['interrupt'] = lambda intr=interrupt: send_rpc(intr)
+                            handle['current_interrupt'] = lambda target=turn_id: request_current_interrupt(target)
+                            handle['turn_id'] = job['current_turn_id'] = turn_id
+                            publish_changes({'projects': True}, thread_ids={thread_id})
                             handle['steer'] = steer
                             stop_now = job.get('cancel_requested')
                         if stop_now:
@@ -1418,6 +1450,9 @@ def execute(job):
                             steer_state['open'] = True
                         with LOCK:
                             handle['interrupt'] = lambda intr=interrupt: send_rpc(intr)
+                            handle['current_interrupt'] = lambda target=new_turn_id: request_current_interrupt(target)
+                            handle['turn_id'] = job['current_turn_id'] = new_turn_id
+                            publish_changes({'projects': True}, thread_ids={thread_id})
                     continue
                 if method == 'item/started' and (params.get('item') or {}).get('type') == 'fileChange':
                     codex_files[params['item'].get('id') or 'file'] = params['item']  # subagents ask about theirs too
@@ -1487,6 +1522,15 @@ def execute(job):
                         summary = native_sessions.codex_command(citem)
                         emit_stream_done(thread_id, msg_id, final_text=summary, phase='command', role='command')
                 elif method == 'turn/completed':
+                    ended_id = (params.get('turn') or {}).get('id')
+                    with LOCK:
+                        if handle.get('turn_id') == ended_id:
+                            handle['turn_id'] = None
+                        request = job.get('interrupt_request') or {}
+                        if ended_id and request.get('turn_id') == ended_id:
+                            request['status'] = 'completed'
+                            request['outcome'] = (params.get('turn') or {}).get('status')
+                        publish_changes({'projects': True, 'jobs': True}, thread_ids={thread_id})
                     turn_info = params.get('turn') or {}
                     if turn_id and turn_info.get('id') not in (None, turn_id):
                         continue  # another turn than the one this task started
@@ -1498,9 +1542,10 @@ def execute(job):
                         steer_state['open'] = False
                         steers_left = bool(steer_calls)
                     has_active_goal = (
-                        status == 'completed'
+                        (status == 'completed' or (status == 'interrupted' and ended_id and request.get('turn_id') == ended_id))
                         and not job.get('cancel_requested')
                         and (job.get('goal_mode') or (goal_state['goal'] and goal_state['goal'].get('status') == 'active')
+                             or (ended_id and request.get('turn_id') == ended_id)
                              or codex_native.read_goals_sqlite().get(codex_thread_id, {}).get('status') == 'active')
                     )
                     if has_active_goal:
@@ -1947,7 +1992,7 @@ def execute(job):
             except OSError:
                 pass
             try:
-                if isinstance(getattr(process, 'pid', None), int) and process.pid > 1:  # killpg(0 or 1) reaches far more than the task
+                if os.name != 'nt' and isinstance(getattr(process, 'pid', None), int) and process.pid > 1:  # killpg(0 or 1) reaches far more than the task
                     os.killpg(process.pid, signal.SIGTERM)
                 elif hasattr(process, 'terminate'):
                     process.terminate()
@@ -1957,6 +2002,11 @@ def execute(job):
         if provider == 'gemini' and GEMINI_ACCOUNT is not None:
             GEMINI_ACCOUNT.refresh_soon()  # the task used quota (or found agy signed out): show it now, not in 5 minutes
         with LOCK:
+            request = job.get('interrupt_request') or {}
+            if request.get('turn_id') == job.get('current_turn_id') and request.get('outcome') == 'interrupted':
+                job['status'] = 'cancelled'
+            elif request.get('status') == 'requested' and provider != 'codex':
+                request['status'] = 'completed'
             settle_steers(job)
             item['updated_at'] = item['bridge_finished_at'] = time.time()
             phase, text = {'completed': ('turn_completed', '本轮已完成'), 'cancelled': ('turn_interrupted', '已停止')}.get(
@@ -1992,21 +2042,33 @@ def descendants(pid):
     return found
 
 
-def interrupt_job(handle):
+def interrupt_job(handle, *, strict=False, force_after=True):
     # Ask the task to stop (Codex: the same turn/interrupt its own clients send; others: SIGTERM to the
     # process group), then kill it if it is still running after STOP_GRACE seconds.
     process = handle['process']
+    if strict and process.poll() is not None:
+        return
     if not isinstance(process.pid, int) or process.pid <= 1:
+        if strict: raise OSError('Invalid process identity')
         return  # killpg(1) is kill(-1): it would signal every process of this account
+    receipt = None
     try:
         if handle.get('interrupt'):
-            handle['interrupt']()
+            receipt = handle['interrupt']()
+        elif os.name == 'nt':
+            process.terminate()
         else:
             os.killpg(process.pid, signal.SIGTERM)
     except (OSError, ValueError):
-        pass
+        if strict: raise
+    if not force_after:
+        return receipt
     def force():
         if process.poll() is None:
+            if os.name == 'nt':
+                try: process.kill()
+                except OSError: pass
+                return
             # agy runs each command in a session of its own, out of reach of the group kill: kill everything below it first.
             for pid in descendants(process.pid):
                 try:
@@ -2069,6 +2131,74 @@ def cancel_waiting_job(job_id):
         elif job['status'] != 'cancelled' or not job.get('dropped'):
             raise RuntimeError('这条指令已开始执行或已经结束，无法再取消排队')
         return {'status': 'cancelled', 'thread_id': job['thread_id']}
+
+
+
+def interrupt_status(thread_id, jobs=None):
+    with LOCK:
+        jobs = jobs if jobs is not None else [j for j in STATE['jobs'].values() if j['thread_id'] == thread_id]
+        running = next((j for j in jobs if j['status'] == 'running'), None)
+        handle = RUNNING.get(running['id']) if running else None
+        token = handle.get('turn_id') if handle else None
+        if token:
+            return {'can_stop_current': True, 'interrupt_control': {'job_id': running['id'], 'turn_id': token}}
+        return {'can_stop_current': False, 'interrupt_control': None,
+                'stop_reason': '当前轮次尚未就绪，或由其他原生窗口执行，网页无法确认中断目标；请同步状态或在原窗口停止'}
+
+
+def interrupt_current_turn(thread_id, payload):
+    job_id, token = current_turn.target(payload)
+    with LOCK:
+        if thread_id not in STATE['threads']:
+            raise current_turn.TurnError(404, '会话不存在')
+        job = STATE['jobs'].get(job_id)
+        if not job or job['thread_id'] != thread_id:
+            raise current_turn.TurnError(404, '当前任务不属于这条会话')
+        provider = STATE['threads'][thread_id].get('provider', 'claude')
+        expected = job.get('current_turn_id', job_id if provider != 'codex' else None)
+        if expected != token:
+            raise current_turn.TurnError(409, '当前轮次已变化，未中断下一轮，请同步状态')
+        if job['status'] != 'running':
+            return current_turn.result(job_id, token, 'already_finished')
+        handle = RUNNING.get(job_id)
+        previous = job.get('interrupt_request') or {}
+        if previous.get('turn_id') == token and previous.get('status') in ('requested', 'completed'):
+            return current_turn.result(job_id, token, 'already_finished' if previous['status'] == 'completed' else 'interrupt_requested')
+        if not handle or handle.get('turn_id') != token:
+            raise current_turn.TurnError(409, '本轮已经结束或尚未就绪，请同步状态')
+        if handle['process'].poll() is not None:
+            return current_turn.result(job_id, token, 'already_finished')
+        captured = dict(handle)  # immutable turn callback; a later native turn cannot replace this target.
+        if provider == 'codex' and handle.get('current_interrupt'):
+            captured['interrupt'] = handle['current_interrupt']
+        old_cancel = job.get('cancel_requested')
+        if provider != 'codex': job['cancel_requested'] = True
+        job['interrupt_request'] = {'turn_id': token, 'status': 'requested'}
+        try:
+            save({'jobs': True}, thread_ids={thread_id})
+        except OSError:
+            job['interrupt_request'] = previous
+            if old_cancel is None: job.pop('cancel_requested', None)
+            else: job['cancel_requested'] = old_cancel
+            raise
+    try:
+        # Never kill Codex's persistent app-server: its native Goal may already be in a new turn.
+        receipt = interrupt_job(captured, strict=True, force_after=provider != 'codex')
+        if isinstance(receipt, dict) and receipt.get('event'):
+            receipt['event'].wait(1.0)
+            if receipt.get('rejected'):
+                raise OSError('Native interrupt rejected')
+    except (OSError, ValueError):
+        with LOCK:
+            if job.get('interrupt_request', {}).get('turn_id') == token:
+                if job['interrupt_request'].get('status') == 'completed':
+                    return current_turn.result(job_id, token, 'already_finished')
+                job['interrupt_request']['status'] = 'failed'
+                if old_cancel is None: job.pop('cancel_requested', None)
+                else: job['cancel_requested'] = old_cancel
+                save({'jobs': True}, thread_ids={thread_id})
+        raise current_turn.TurnError(503, '中断请求未确认，请保留草稿并核对本轮状态') from None
+    return current_turn.result(job_id, token)
 
 
 def stop_thread(thread_id):
@@ -2574,6 +2704,8 @@ class Handler(BaseHTTPRequestHandler):
             if answered is None:
                 return self.send_json(409, {'error': '这个请求已经处理过，或者这一轮已经结束'})
             return self.send_json(200, {'approval': answered})
+        if current_turn.handle(self, urlsplit(self.path).path, interrupt_current_turn):
+            return
         stop = re.fullmatch(r'/threads/([0-9a-f-]{36})/stop', self.path)
         if stop:
             stopped = stop_thread(stop[1])

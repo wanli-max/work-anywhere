@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
+import current_turn
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
@@ -168,6 +169,14 @@ def edit_waiting_job(job_id, payload=None):
         queue_edit.atomic_json(target, updated)
         JOBS[job_id] = updated
         return queue_edit.snapshot(updated, user_text)
+
+
+def interrupt_current_turn(thread_id, payload):
+    if GEMINI.has_thread(thread_id):
+        return GEMINI.interrupt_current_turn(thread_id, payload)
+    if not visible_thread(thread_id):
+        raise current_turn.TurnError(404, '会话不存在')
+    raise current_turn.TurnError(501, 'Codex 桌面原生窗口尚无可确认的远程当前轮次中断接口，请在电脑窗口停止；排队消息未取消')
 
 
 def claim_waiting_job(job_id):
@@ -618,6 +627,8 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
         for thread in project.get("threads", []):
             thread["can_cancel_queued"] = True
             thread["can_edit_queued"] = True
+            thread.setdefault('can_stop_current', False)
+            thread.setdefault('stop_reason', '此原生窗口不支持网页确认的当前轮次中断，请在电脑窗口停止；队列保留')
     return {
         "provider": "multi" if gemini_on else "codex",
         "desktop_ui": True,
@@ -1234,6 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
                 PROJECTS_SNAPSHOT_AT = 0.0
                 return self.send_json(200, {"deleted": True, "thread_id": thread_id})
             return self.send_json(404, {"error": "会话不存在或已删除"})
+        if current_turn.handle(self, urlsplit(self.path).path, interrupt_current_turn):
+            return
         stop_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
         if stop_match:
             thread_id = stop_match.group(1)

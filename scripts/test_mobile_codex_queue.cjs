@@ -19,7 +19,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const request=route.request(),path=new URL(request.url()).pathname;
    if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html','utf8')});
    if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js','utf8')});
-   if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',providers:[{id:'codex',ready:true}],projects:[{id:'p',name:'MiniTrading',provider:'codex',threads:[busy,other].map(id=>({id,provider:'codex',title:id===busy?'复核回测结果':'检查行情',status:{type:id===busy?'active':'idle'},runtime_phase:id===busy?'running':'idle',queued_count:tasks(id).length,updated_at:now}))}]}});
+   if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',providers:[{id:'codex',ready:true}],projects:[{id:'p',name:'MiniTrading',provider:'codex',threads:[busy,other].map(id=>({id,provider:'codex',title:id===busy?'复核回测结果':'检查行情',status:{type:id===busy?'active':'idle'},runtime_phase:id===busy?'running':'idle',queued_count:tasks(id).length,can_stop_current:id===busy,interrupt_control:id===busy?{job_id:'a'.repeat(32),turn_id:'turn-1'}:null,updated_at:now}))}]}});
    if(path==='/api/codex/models')return route.fulfill({json:{models:[{id:'default',name:'Codex 默认',provider:'codex'}]}});
    if(path==='/api/codex/usage')return route.fulfill({json:{usageByProvider:{codex:{rateLimitsByLimitId:{codex:{primary:{windowDurationMins:300,usedPercent:15},secondary:{windowDurationMins:10080,usedPercent:30}}}}}}});
    if(path.endsWith('/turns')){
@@ -27,10 +27,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     if(steer)return route.fulfill({json:{status:'steered',thread_id:busy,message_id:'inserted'}});
     return route.fulfill({json:{status:'waiting',thread_id:busy,job_id:enqueue(body.text,Date.now()/1000)}});
    }
-   if(path.endsWith('/stop')){
-    const pending=tasks(busy);pending.forEach(j=>j.status='cancelled');
-    return route.fulfill({json:{stopped:null,cancelled:pending.map(j=>j.text)}});
-   }
+   if(path.endsWith('/interrupt'))return route.fulfill({json:{job_id:'a'.repeat(32),turn_id:'turn-1',status:'interrupt_requested',queue_preserved:true}});
    if(path.includes('/jobs/'))return route.fulfill({json:jobs.get(path.split('/').pop())||{}});
    if(path.endsWith('/goal'))return route.fulfill({json:{goal:null}});// the Codex /goal card reads this beside the history
    if(path.includes('/threads/')){
@@ -71,16 +68,15 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.locator('#history .bubble.user').filter({hasText:'汇总本周回测结果'}).waitFor();
   const old=enqueue('旧桥接也能看见',now+500);legacy=true;
   await page.evaluate(()=>queueSync({history:true}));await queue(['核对成交量过滤条件','旧桥接也能看见']);
-  await page.click('#send');await strip.waitFor({state:'hidden'});
-  assert.match(await page.inputValue('#reply'),/核对成交量过滤条件[\s\S]*旧桥接也能看见/);
-  assert.equal(jobs.get(old).status,'cancelled');
+  await page.click('#send');await page.waitForFunction(()=>!stopBusy);await queue(['核对成交量过滤条件','旧桥接也能看见']);
+  assert.equal(await page.inputValue('#reply'),'');assert.equal(jobs.get(old).status,'waiting');
   steer=true;
   await page.evaluate(()=>{localStorage.setItem('workanywhere-running-send','steer');refreshComposerMode()});
   await page.fill('#reply','现在补充一个条件');await page.click('#send');
   await page.locator('[data-message-id="local:steer:inserted"]').waitFor();
-  assert.equal(posts.at(-1).mode,'steer');assert.equal(await strip.isVisible(),false);
+  assert.equal(posts.at(-1).mode,'steer');assert.equal(await strip.isVisible(),true);
   steer=false;
-  await page.fill('#reply','这条等下一轮');await page.click('#send');await queue(['这条等下一轮']);
+  await page.fill('#reply','这条等下一轮');await page.click('#send');await queue(['核对成交量过滤条件','旧桥接也能看见','这条等下一轮']);
   assert.equal(posts.at(-1).mode,'steer','a requested insertion that the bridge queued uses the strip');
   assert.doesNotMatch(await page.locator('#history').innerText(),/这条等下一轮/);
   assert.deepEqual(errors,[]);

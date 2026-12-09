@@ -1165,7 +1165,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
                 return self.send_json(*denied)
             code, data = self.bridge_request("/threads/" + approval.group(1) + "/approvals/" + approval.group(2), {"decision": decision})
             return self.send_json(code, data)
-        stop = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/stop", path)
+        stop = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/(stop|interrupt)", path)
         if stop:
             # Stopping a task changes the machine like sending one does, so it gets the same guards.
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
@@ -1178,7 +1178,19 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             denied = self._check_shared_thread(m_chk, stop.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/threads/" + stop.group(1) + "/stop", {})
+            payload = {}
+            if stop.group(2) == 'interrupt':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 1 <= length <= 4096:
+                        raise ValueError()
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError()
+                    json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                except (ValueError, UnicodeError):
+                    return self.send_json(400, {'error': '无效的当前轮次请求'})
+            code, data = self.bridge_request("/threads/" + stop.group(1) + "/" + stop.group(2), payload)
             return self.send_json(code, data)
         quick_chat = path == "/api/codex/quick-chat"
         new_match = re.fullmatch(r"/api/codex/projects/([0-9a-f-]{36})/threads", path)
