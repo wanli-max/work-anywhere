@@ -512,7 +512,7 @@ def snapshot():
     signed_out = bool(GEMINI and GEMINI_ACCOUNT is not None and GEMINI_ACCOUNT.usage.get('signedOut'))
     gemini = {'id': 'gemini', 'name': 'Gemini · 待登录', 'ready': False, 'status': 'signed_out'} if signed_out else \
         {'id': 'gemini', 'name': 'Gemini', 'ready': GEMINI}
-    return {'image_paste': True, 'file_attachments': True, 'attachment_schema': 1, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
+    return {'image_paste': True, 'file_attachments': True, 'attachment_schema': 1, 'shared_project_exports': 1, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
             'providers': [{'id': 'claude', 'name': 'Claude Code', 'ready': True}, {'id': 'codex', 'name': 'Codex', 'ready': MULTI},
                           gemini], 'projects': list(projects.values()),
             **({'relays': RELAYS.listing()} if RELAYS.items else {})}
@@ -2385,6 +2385,7 @@ def export_forward(thread_id, payload):
         item = {**source, 'messages': [dict(message) for message in source.get('messages', [])]}
         all_jobs = [dict(job) for job in STATE['jobs'].values() if job['thread_id'] == thread_id]
         jobs = [job for job in all_jobs if job['status'] in ('waiting', 'running')]
+    scope_root = forward_export.shared_root(payload, item, list(catalog().values()) if payload.get('shared_scope') is not None else [])
     messages = item['messages']
     native_history = bool(item.get('native_path') and Path(item['native_path']).is_file())
     if native_history:
@@ -2440,7 +2441,8 @@ def export_forward(thread_id, payload):
     for row in selected:
         if row['id'] in waiting:
             row['text'] = user_text(waiting[row['id']]); row['attachments'] = waiting[row['id']].get('attachments', [])
-    return forward_export.build(thread_id, selected, payload, store, item.get('cwd'), title=item.get('title') or '',
+    return forward_export.build(thread_id, selected, payload, store, item.get('cwd'), root=scope_root, title=item.get('title') or '',
+                                allowed_roots=[] if scope_root else None, frozen_root=scope_root,
                                 allow_local_links=payload.get('allow_local_links') is not False)
 
 

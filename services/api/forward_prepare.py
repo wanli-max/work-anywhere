@@ -2,11 +2,16 @@
 import base64
 import binascii
 import json
+import hashlib
+import ntpath
+import posixpath
+from pathlib import PureWindowsPath, PurePosixPath
 import re
 import urllib.error
 import urllib.request
 import zlib
 from forward_store import ForwardError, MAX_BYTES, identifier
+from team_share import effective_project_name, is_guest_sandbox_project, sandbox_project_name
 
 PACKET_LIMIT = 32 * 1024 * 1024
 THREAD = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
@@ -47,6 +52,79 @@ def fetch_source(machine, thread_id, payload):
         raise ForwardError(502, '源转发结果格式无效，请刷新后重试') from None
 
 
+def exclusive_guest_project(project, projects, user, host):
+    # Existing namespace names may overlap after slugging or truncation. A
+    # project label alone must not turn another account's root into our subproject.
+    from inbox import _known_users
+    users = _known_users()
+    if user not in users: return False
+    others = [sandbox_project_name(name).casefold() for name in users if name not in (user, host)]
+    name = project['name'].casefold()
+    if any(is_guest_sandbox_project(name, other) for other in others): return False
+    def location(value):
+        return PureWindowsPath(ntpath.normpath(value)) if re.match(r'^(?:[a-z]:|\\\\)', value, re.I) else PurePosixPath(posixpath.normpath(value))
+    root = location(project['root'])
+    for other in projects:
+        if not isinstance(other, dict) or not isinstance(other.get('name'), str) or not isinstance(other.get('root'), str): continue
+        if any(is_guest_sandbox_project(other['name'].casefold(), namespace) for namespace in others):
+            if location(other['root']).is_relative_to(root): return False
+    return True
+
+
+def shared_project_scope(handler, machine, thread_id, provider):
+    share = machine.get('shared_share')
+    if not share: return None
+    user = handler.workspace()[0]
+    if provider not in share['providers']:
+        raise ForwardError(403, '源会话工具已不在当前共享授权范围内')
+    try:
+        token = machine['token_file'].read_text(encoding='ascii').strip()
+        request = urllib.request.Request(machine['base'] + '/projects', headers={'X-Voiceide-Bridge-Token': token})
+        with urllib.request.urlopen(request, timeout=25) as response: data = _read(response)
+    except (OSError, ValueError, urllib.error.URLError, zlib.error):
+        raise ForwardError(503, '无法核对共享来源项目，请稍后重试') from None
+    if type(data.get('shared_project_exports')) is not int or data['shared_project_exports'] != 1: return None
+    projects = data.get('projects')
+    if not isinstance(projects, list): raise ForwardError(502, '共享来源项目列表格式无效')
+    actual = set()
+    for project in projects:
+        if not isinstance(project, dict) or not isinstance(project.get('threads'), list): continue
+        for thread in project['threads']:
+            if isinstance(thread, dict) and thread.get('id') == thread_id:
+                value = thread.get('provider') or project.get('provider') or data.get('provider')
+                if isinstance(value, str): actual.add(value)
+    if actual and actual != {provider}: raise ForwardError(403, '共享来源会话的工具身份已变化')
+    sandbox = effective_project_name(share, user)
+    candidates = []
+    for project in projects:
+        if not isinstance(project, dict) or project.get('plain_chat'): continue
+        actual_provider = project.get('provider') or data.get('provider')
+        if actual_provider != provider or not isinstance(project.get('name'), str) or not is_guest_sandbox_project(project['name'], sandbox): continue
+        threads = project.get('threads')
+        if not isinstance(threads, list) or not any(isinstance(thread, dict) and thread.get('id') == thread_id
+                and (thread.get('provider') or actual_provider) == provider for thread in threads): continue
+        root, ident = project.get('root'), project.get('id')
+        if not isinstance(root, str) or not root or not isinstance(ident, str) or not ident: continue
+        if not exclusive_guest_project(project, projects, user, share['host_user']): continue
+        candidates.append({'project_id': ident, 'name': project['name'], 'provider': provider,
+                           'root_fingerprint': hashlib.sha256(root.encode('utf-8')).hexdigest()})
+    # Ambiguous or common quick-chat directories never confer filesystem access.
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def checked_packet(packet, thread_id, ids):
+    if not isinstance(packet, dict): raise ForwardError(502, '源转发结果格式无效')
+    package, incoming = packet.get('package'), packet.get('assets')
+    if type(packet.get('version')) is not int or packet['version'] != 1 or not isinstance(package, dict) or not isinstance(incoming, list):
+        raise ForwardError(502, '源桥接不支持此消息包格式，请升级后重试')
+    messages = package.get('messages')
+    if (package.get('source_thread_id') != thread_id or not isinstance(messages, list) or len(messages) != len(ids)
+            or any(not isinstance(message, dict) or not isinstance(message.get('id'), str) for message in messages)
+            or {message.get('id') for message in messages} != set(ids)):
+        raise ForwardError(502, '源消息关联已变化，请刷新后重新准备')
+    return package, incoming
+
+
 def prepare(handler, body, store):
     request_id = identifier(body.get('request_id'))
     machine_id, thread_id = body.get('source_machine_id'), body.get('source_thread_id')
@@ -68,16 +146,30 @@ def prepare(handler, body, store):
     if error: raise ForwardError(error[0], error[1].get('error', '源机器不可用'))
     denied = handler._check_shared_thread(machine, thread_id)
     if denied: raise ForwardError(denied[0], denied[1].get('error', '无权读取源会话'))
-    packet = fetch_source(machine, thread_id, {'message_ids': ids, 'omit_ids': omitted,
-                                               'allow_local_links': not bool(machine.get('shared_share'))})
-    package, incoming = packet.get('package'), packet.get('assets')
-    if type(packet.get('version')) is not int or packet['version'] != 1 or not isinstance(package, dict) or not isinstance(incoming, list):
-        raise ForwardError(502, '源桥接不支持此消息包格式，请升级后重试')
-    messages = package.get('messages')
-    if (package.get('source_thread_id') != thread_id or not isinstance(messages, list) or len(messages) != len(ids)
-            or any(not isinstance(message, dict) or not isinstance(message.get('id'), str) for message in messages)
-            or {message.get('id') for message in messages} != set(ids)):
-        raise ForwardError(502, '源消息关联已变化，请刷新后重新准备')
+    share = machine.get('shared_share')
+    provider = handler.team_store.thread_provider(sender, share['id'], thread_id) if share else None
+    if share and provider not in share['providers']:
+        raise ForwardError(403, '源会话工具已不在当前共享授权范围内')
+    source_request = {'message_ids': ids, 'omit_ids': omitted, 'allow_local_links': not bool(share),
+                      **({'shared_source_provider': provider} if share else {})}
+    packet = fetch_source(machine, thread_id, source_request)
+    # Bound uploads/replies do not depend on project discovery. Only unresolved
+    # explicit links need a second, project-scoped export; nothing is staged yet.
+    package, incoming = checked_packet(packet, thread_id, ids)
+    rows = package['messages']
+    issues = package.get('issues', []) if isinstance(package, dict) else []
+    unresolved = {issue.get('id') for issue in issues if isinstance(issue, dict)
+                  and isinstance(issue.get('id'), str) and issue['id'] not in omitted} if isinstance(issues, list) else set()
+    if share and unresolved and isinstance(rows, list) and any(
+            isinstance(row, dict) and isinstance(row.get('links'), list) and any(
+                isinstance(link, dict) and isinstance(link.get('attachment_id'), str) and link['attachment_id'] in unresolved for link in row['links']) for row in rows):
+        scope = shared_project_scope(handler, machine, thread_id, provider)
+        if scope is not None:
+            packet = fetch_source(machine, thread_id, {**source_request, 'allow_local_links': True, 'shared_scope': scope})
+            expected = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+            if packet.get('shared_scope_enforced') != expected:
+                raise ForwardError(502, '源桥接未确认共享项目隔离，请升级桥接后重试')
+            package, incoming = checked_packet(packet, thread_id, ids)
     decoded, budget = [], 0
     for asset in incoming:
         if not isinstance(asset, dict): raise ForwardError(502, '源附件记录无效')

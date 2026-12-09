@@ -1121,6 +1121,12 @@ def export_forward(thread_id, payload):
     gemini = GEMINI.has_thread(thread_id)
     thread = GEMINI.get_thread(thread_id) if gemini else visible_thread(thread_id)
     if not thread: raise KeyError(thread_id)
+    scope_root = None
+    if payload.get('shared_scope') is not None:
+        roots = project_roots()
+        scoped_projects = GEMINI.projects(roots) if gemini else [{**project, 'provider': 'codex'} for project in roots]
+    else: scoped_projects = []
+    scope_root = forward_export.shared_root(payload, {**thread, 'provider': 'gemini' if gemini else 'codex'}, scoped_projects)
     cursor, cursors, selected, found = None, set(), [], set()
     snapshots = {} if gemini else reply_identity_store().snapshots(thread_id, wanted)
     with JOBS_LOCK:
@@ -1161,8 +1167,9 @@ def export_forward(thread_id, payload):
     project = None if gemini else match_project(cwd, project_roots())
     root = cwd if gemini else (project or {}).get('root')
     if not gemini and project is None: cwd = ''
-    return forward_export.build(thread_id, selected, payload, asset_store(), cwd, root=root,
-                                title=thread.get('title') or '', allow_local_links=payload.get('allow_local_links') is not False)
+    return forward_export.build(thread_id, selected, payload, asset_store(), cwd, root=scope_root or root,
+                                title=thread.get('title') or '', allowed_roots=[] if scope_root else None, frozen_root=scope_root,
+                                allow_local_links=payload.get('allow_local_links') is not False)
 
 
 def goal_controller(tid):
@@ -1336,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self.send_json(400, {"error": str(exc)})
             if url.path == "/projects":
-                return self.send_json(200, get_projects_snapshot())
+                return self.send_json(200, {**get_projects_snapshot(), 'shared_project_exports': 1})
             match = re.fullmatch(r"/threads/([0-9a-f-]{36})", url.path)
             if match:
                 cursor = parse_qs(url.query).get("cursor", [None])[0]

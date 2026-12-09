@@ -26,6 +26,36 @@ class ExportError(ValueError):
         super().__init__(message)
 
 
+def shared_root(payload, thread, projects):
+    """Validate the cloud-selected guest project before any native history/file read."""
+    provider = thread.get('provider', 'claude')
+    expected = payload.get('shared_source_provider')
+    if expected is not None and (expected not in ('claude', 'codex', 'gemini') or provider != expected):
+        raise ExportError(403, '共享来源工具已变化')
+    scope = payload.get('shared_scope')
+    if scope is None: return None
+    if (not isinstance(scope, dict) or set(scope) != {'project_id', 'name', 'provider', 'root_fingerprint'}
+            or any(not isinstance(scope.get(key), str) or not scope[key] or len(scope[key]) > 256 for key in scope)
+            or not re.fullmatch(r'[0-9a-f]{64}', scope['root_fingerprint'])):
+        raise ExportError(400, '共享来源项目证明无效')
+    if scope['provider'] != provider: raise ExportError(403, '共享来源工具已变化')
+    matches = [project for project in projects if project.get('id') == scope['project_id']
+        and project.get('name') == scope['name'] and (project.get('provider') or provider) == provider
+        and not project.get('plain_chat')]
+    if len(matches) != 1: raise ExportError(409, '共享来源项目已变化，请重新准备')
+    value = matches[0].get('root')
+    if not isinstance(value, str) or hashlib.sha256(value.encode('utf-8')).hexdigest() != scope['root_fingerprint']:
+        raise ExportError(409, '共享来源项目目录已变化，请重新准备')
+    if not Path(value).is_absolute(): raise ExportError(403, '共享项目必须有明确的绝对目录')
+    root = Path(value).resolve(strict=True)
+    if not root.is_dir() or root != Path(os.path.abspath(value)):
+        raise ExportError(403, '共享项目目录不能通过符号链接改变边界')
+    cwd = thread.get('cwd')
+    if not isinstance(cwd, str) or not cwd or not Path(cwd).resolve(strict=True).is_relative_to(root):
+        raise ExportError(403, '共享会话已不在所选项目内')
+    return str(root)
+
+
 def selection(payload):
     if not isinstance(payload, dict): raise ExportError(400, '无效的转发选择')
     ids, omitted = payload.get('message_ids'), payload.get('omit_ids', [])
@@ -131,8 +161,10 @@ def _descriptor_path(stream):
     return (descriptors / str(stream.fileno())).resolve(strict=True)
 
 
-def read_link(href, cwd, root, remaining, allowed_roots=None):
+def read_link(href, cwd, root, remaining, allowed_roots=None, frozen_root=None):
     path, grant = resolve_scoped_path(href, cwd, root, allowed_roots=allowed_roots, with_root=True)
+    if frozen_root is not None and grant != Path(frozen_root):
+        raise PreviewError(403, '共享项目边界已变化，请重新准备')
     if path.is_dir(): return None
     name = path.name.lower()
     if name == '.env' or name.startswith('.env.') or name in {'.netrc', '.npmrc', '.pypirc', '.git-credentials', 'id_rsa', 'id_ed25519'}:
@@ -169,7 +201,7 @@ def read_link(href, cwd, root, remaining, allowed_roots=None):
     return {'name': path.name, 'kind': kind, 'mime_type': mime, 'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}, raw
 
 
-def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed_roots=None, allow_local_links=True):
+def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed_roots=None, allow_local_links=True, frozen_root=None):
     wanted, omitted = selection(payload)
     lookup, ordered = {}, []
     for original in messages:
@@ -234,14 +266,17 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
                 ref = hashlib.sha256((thread_id + '\0link\0' + decoded).encode('utf-8')).hexdigest()[:32]
                 def file_reader(remaining, path=href if href.lower().startswith('file:') else decoded):
                     if not allow_local_links: raise PreviewError(403, '团队共享设备不支持直接转发宿主机文件，请使用已关联的上传附件')
-                    return read_link(path, cwd, root, remaining, allowed_roots)
+                    return read_link(path, cwd, root, remaining, allowed_roots, frozen_root=frozen_root)
                 add(ref, Path(decoded.replace('\\', '/')).name[:255] or '文件链接',
                     file_reader)
             if ref in refs: links.append({'href': href, 'attachment_id': ref})
         exported.append({'id': mid, 'role': row['role'], 'text': row.get('text', ''), 'attachments': refs, 'links': links})
     if not omitted <= known: raise ExportError(409, '附件选择已变化，请重新核对预览')
-    return {'version': 1, 'package': {'version': 1, 'source_thread_id': thread_id, 'source_title': title[:120],
+    result = {'version': 1, 'package': {'version': 1, 'source_thread_id': thread_id, 'source_title': title[:120],
             'messages': exported, 'issues': list(failures.values())}, 'assets': list(assets.values())}
+    if frozen_root is not None and payload.get('shared_scope') is not None:
+        result['shared_scope_enforced'] = hashlib.sha256(json.dumps(payload['shared_scope'], sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    return result
 
 
 def handle(handler, path, loader):

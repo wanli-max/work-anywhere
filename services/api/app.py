@@ -892,6 +892,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
                     '<h1>Work Anywhere</h1><h2>' + name + ' 的工作区</h2>'
                     '<p>账号已开通，等待绑定你的电脑。</p>'
                     '<p>绑定后，这里会显示你自己的项目和会话。</p>'
+                    '<p><a href="/inbox">查看站内消息</a></p>'
                     + (LOGOUT_HTML if self.session_user() else '') + '</body></html>').encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -900,7 +901,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/":
+        if path in ("/", "/inbox"):
             return self.send_file(ROOT / "apps" / "mobile" / "index.html", "text/html; charset=utf-8")
         if path in ("/downloads/WorkAnywhere-iOS.zip", "/downloads/Working996-iOS.zip"):
             archive = Path("/var/lib/voiceide/downloads/WorkAnywhere-iOS.zip")
