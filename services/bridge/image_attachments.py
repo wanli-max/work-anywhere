@@ -12,7 +12,7 @@ MAX_REQUEST_BYTES = 32 * 1024 * 1024
 IMAGE_TYPES = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
 
-def prepare_attachments(text, images, directory, files=None):
+def decode_attachments(images, files=None):
     if images is None:
         images = []
     if not isinstance(images, list) or len(images) > 4:
@@ -64,6 +64,11 @@ def prepare_attachments(text, images, directory, files=None):
         if file_total > MAX_FILE_BYTES:
             raise ValueError('普通文件总大小超过 20 MiB')
         decoded_files.append((raw, suffix, name))
+    return decoded, decoded_files
+
+
+def prepare_attachments(text, images, directory, files=None):
+    decoded, decoded_files = decode_attachments(images, files)
     if not decoded and not decoded_files:
         return text, []
     folder = Path(directory) / uuid.uuid4().hex

@@ -5,8 +5,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const tid = '11111111-1111-4111-a111-111111111111';
 const job = 'a'.repeat(32);
 
-async function openCodex(browser) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+async function openCodex(browser, width=1280) {
+  const page = await browser.newPage({ viewport: { width, height: 844 } });
   page.setDefaultTimeout(3000);
   const text = '继续分析';
   const messages = [{ id: 'earlier', role: 'user', text }, { id: 'answer', role: 'assistant', text: '上一轮完成' }];
@@ -36,8 +36,10 @@ async function openCodex(browser) {
     if (path.includes('/jobs/')) return route.fulfill({ json: { id: job, thread_id: tid, status: state.status } });
     if (path.includes('/threads/')) {
       state.reads++;
+      const older=new URL(req.url()).searchParams.get('cursor');
+      if(older){state.oldReads=(state.oldReads||0)+1;if(state.olderError)return route.fulfill({status:503,json:{error:'synthetic offline'}});if(state.olderHold)await state.olderHold;return route.fulfill({json:{messages:state.olderMessages||[],next_cursor:null,queued_instructions:[]}})}
       const queue = state.status === 'waiting' ? [{ id: job, preview: text }] : [];
-      return route.fulfill({ json: { messages, next_cursor: null, queued_instructions: queue } });
+      return route.fulfill({ json: { messages, next_cursor: state.nextCursor||null, queued_instructions: queue } });
     }
     return route.fulfill({ json: {} });
   });
@@ -102,14 +104,96 @@ async function checkExternal(browser) {
   } finally { await page.close(); }
 }
 
+async function checkRepeatedHistoricalReceipt(browser) {
+  const {page,state}=await openCodex(browser);
+  try {
+    const result=await page.evaluate(({tid})=>{
+      rememberSent(tid,'same old text','b'.repeat(32));
+      rememberSent(tid,'same old text','c'.repeat(32));
+      const rows=[{id:'one-native-receipt',role:'user',text:'same old text'}];
+      const ids=()=>new Set(threadCache.get(tid).messages.filter(x=>x.pending).map(x=>x.id));
+      reconcilePending(tid,rows,ids());
+      const afterFirst=ids().size;
+      reconcilePending(tid,rows,ids());
+      const afterSecond=ids().size;
+      cacheThread(tid,threadCache.get(tid));
+      return {afterFirst,afterSecond,remaining:threadCache.get(tid).messages.find(x=>x.pending)};
+    },{tid});
+    assert.equal(result.afterFirst,1);
+    assert.equal(result.afterSecond,1,'one historical receipt confirms only one pending send across repeated scans');
+    assert(result.remaining.priorUserIds.includes('one-native-receipt'),'receipt ownership stays with unresolved cached message');
+    state.nextCursor='older-page';state.olderMessages=[{id:'one-native-receipt',role:'user',text:'same old text'}];
+    await page.reload();await page.locator('[data-message-id="answer"]').waitFor();
+    await page.waitForFunction(()=>[...olderPendingReads.values()].some(lane=>!lane.busy));
+    assert.equal(await page.evaluate(tid=>threadCache.get(tid).messages.filter(x=>x.pending).length,tid),1,'receipt ownership survives a reload and historical scan');
+    assert.equal(state.posts,0);
+
+  } finally {await page.close()}
+}
+
+async function checkOldPending(browser, width) {
+  const {page,state,text,errors}=await openCodex(browser,width);
+  try {
+    state.nextCursor='older-page';state.olderMessages=[{id:'old-native',role:'user',text:'old confirmed message'}];
+    await page.evaluate(({tid})=>{
+      rememberSent(tid,'old confirmed message','b'.repeat(32));
+      const saved=threadCache.get(tid);cacheThread(tid,saved);
+    },{tid});
+    await page.reload();
+    await page.locator('[data-message-id="answer"]').waitFor();
+    await page.waitForFunction(()=>!document.querySelector('[data-message-id="local:'+ 'b'.repeat(32)+'"]'));
+    assert(state.oldReads>=1,'older native page was read for confirmation');
+    assert.equal(await page.locator('[data-message-id="old-native"]').count(),0,'old confirmed message is not appended after recent answers');
+    assert.equal(state.posts,0,'confirmation never resends');
+    assert.equal(await page.locator('.bubble.user').count(),1);
+    fs.mkdirSync('artifacts/message-reconciliation',{recursive:true});
+    await page.screenshot({path:'artifacts/message-reconciliation/old-pending-'+width+'.png',animations:'disabled'});
+    assert.deepEqual(errors,[]);
+  } finally {await page.close()}
+}
+
+async function checkOldPendingRecovery(browser) {
+  const {page,state,errors}=await openCodex(browser);
+  try {
+    state.nextCursor='older-page';state.olderError=true;
+    state.olderMessages=[{id:'old-native',role:'user',text:'old confirmed message'}];
+    await page.evaluate(({tid})=>rememberSent(tid,'old confirmed message','b'.repeat(32)),{tid});
+    await page.reload();await page.locator('[data-message-id="answer"]').waitFor();
+    await page.waitForFunction(()=>[...olderPendingReads.values()].some(lane=>!lane.busy&&lane.retryAfter>Date.now()));
+    assert.equal(await page.locator('[data-message-id="local:'+ 'b'.repeat(32)+'"]').count(),1,'failed reconciliation keeps the original send');
+    state.olderError=false;await page.reload();
+    await page.waitForFunction(()=>!document.querySelector('[data-message-id="local:'+ 'b'.repeat(32)+'"]'));
+    assert.equal(state.posts,0);assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+}
+
+async function checkKnownRepeatedAndActive(browser) {
+  const {page,state,text,errors}=await openCodex(browser);
+  try {
+    state.nextCursor='older-page';state.status='waiting';
+    state.olderMessages=[{id:'older-repeated',role:'user',text:'same words'},{id:'active-native',role:'user',text}];
+    await page.evaluate(({tid,job,text})=>{
+      rememberSent(tid,'same words','c'.repeat(32),true,['older-repeated']);
+      rememberSent(tid,text,job);
+      trackedJobs[job]={threadId:tid,machine:currentMachine,status:'waiting',text};saveTrackedJobs();
+    },{tid,job,text});
+    await page.reload();await page.locator('[data-message-id="answer"]').waitFor();
+    await page.waitForFunction(()=>[...olderPendingReads.values()].some(lane=>!lane.busy));
+    assert.equal(await page.locator('[data-message-id="local:'+ 'c'.repeat(32)+'"]').count(),1,'a known earlier use of the same words cannot acknowledge this send');
+    assert.equal(await page.locator('#queuedInstructions .queued-instruction').count(),1,'real waiting job remains queued');
+    assert.equal(await page.evaluate(job=>trackedJobs[job]?.status,job),'waiting');
+    assert.equal(state.posts,0);assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROME_PATH || undefined});
   try {
-    const results = await Promise.allSettled([checkDispatch(browser), checkExternal(browser), checkHistoryBeforeDispatch(browser)]);
+    const results = await Promise.allSettled([checkDispatch(browser), checkExternal(browser), checkHistoryBeforeDispatch(browser),checkOldPending(browser,1280),checkOldPending(browser,390),checkOldPendingRecovery(browser),checkKnownRepeatedAndActive(browser),checkRepeatedHistoricalReceipt(browser)]);
     for (const [index, result] of results.entries()) {
-      if (result.status === 'rejected') console.error(['dispatch','external','early history'][index], result.reason);
+      if (result.status === 'rejected') console.error(['dispatch','external','early history','old desktop','old mobile','old recovery','repeated/active','receipt ownership'][index], result.reason);
     }
     assert(results.every(r => r.status === 'fulfilled'));
-    console.log('PASS Codex Enter, delayed native history, repeated text, and external messages without a change event');
+    console.log('PASS Codex dispatch/history/SSE, repeated text, old-page cleanup on desktop/mobile, offline recovery, known prior rows and active queue preservation');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

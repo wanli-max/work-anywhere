@@ -12,7 +12,9 @@ import shlex
 import sqlite3
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from image_attachments import prepare_attachments, MAX_REQUEST_BYTES
+from image_attachments import MAX_REQUEST_BYTES
+from attachment_store import AttachmentStore, AttachmentError
+from attachment_http import serve_asset
 from file_preview import PreviewError, preview_file, normalize_message_links
 import native_sessions
 import codex_native
@@ -187,8 +189,9 @@ def emit_stream_done(thread_id, message_id, final_text=None, phase='final_answer
 
 def emit_stream_message(thread_id, message):
     """Push a completed message (e.g. tailed from a live local session) directly over SSE."""
+    message = asset_store().enrich(thread_id, [message])[0]
     text = (message.get('text') or '')[:30000]
-    if not text:
+    if not text and not message.get('attachments'):
         return
     role = message.get('role') or 'assistant'
     msg_id = message.get('id') or str(uuid.uuid4())
@@ -204,6 +207,8 @@ def emit_stream_message(thread_id, message):
     else:
         payload = {'op': 'message', 'thread_id': thread_id, 'id': msg_id,
                    'role': role, 'phase': phase, 'text': text}
+    if message.get('attachments'):
+        payload['attachments'] = message['attachments']
     for subscriber in subscribers:
         subscriber.push('stream', payload)
 
@@ -259,6 +264,14 @@ def save(changes=None, thread_ids=None):
     temporary.replace(STATE_FILE)
     LOCK.notify_all()
     publish_changes(changes, thread_ids=thread_ids)
+
+
+def asset_store():
+    return AttachmentStore(STATE_FILE.parent / 'attachments')
+
+
+def user_text(job):
+    return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', job.get('text', ''))
 
 
 def project_id(provider, cwd):
@@ -491,7 +504,7 @@ def snapshot():
     signed_out = bool(GEMINI and GEMINI_ACCOUNT is not None and GEMINI_ACCOUNT.usage.get('signedOut'))
     gemini = {'id': 'gemini', 'name': 'Gemini · 待登录', 'ready': False, 'status': 'signed_out'} if signed_out else \
         {'id': 'gemini', 'name': 'Gemini', 'ready': GEMINI}
-    return {'image_paste': True, 'file_attachments': True, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
+    return {'image_paste': True, 'file_attachments': True, 'attachment_schema': 1, 'provider': 'multi' if MULTI else 'claude', 'device': CONFIG['device_name'], 'online': True, 'can_manage_projects': MULTI,
             'providers': [{'id': 'claude', 'name': 'Claude Code', 'ready': True}, {'id': 'codex', 'name': 'Codex', 'ready': MULTI},
                           gemini], 'projects': list(projects.values()),
             **({'relays': RELAYS.listing()} if RELAYS.items else {})}
@@ -754,15 +767,19 @@ def submit(thread_id, payload, project=None):
     if busy and mode == 'immediate':
         raise RuntimeError('这条会话正在执行，请选择排队执行')
     mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
-    text, image_paths = prepare_attachments(text, payload.get('images'), STATE_FILE.parent / 'images', payload.get('files'))
+    if provider == 'gemini' and payload.get('images'):
+        raise ValueError('当前 Gemini CLI 尚未启用原生图片输入，请选择支持图片的后端')
+    prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'))
+    original_text = text
+    text, image_paths, attachments = prepared['input_text'], prepared['image_paths'], prepared['attachments']
     if busy and mode == 'steer':
-        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions)
+        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions, attachments=attachments, draft_text=original_text)
         if steered:
             return steered
-    draft = None
+    draft = original_text if attachments else None
     if thread_id is None:
         cwd = (project or {}).get('root', str(ROOT))
-        title = text.strip().splitlines()[0][:80]
+        title = original_text.strip().splitlines()[0][:80] if original_text.strip() else '附件消息'
         source_id = payload.get('continue_from')
         if source_id is not None:
             # A desktop-app conversation goes on in a new CLI session that is told where its record is.
@@ -786,19 +803,21 @@ def submit(thread_id, payload, project=None):
                                      'permission': permission,
                                      **({'continued_from': source_id, 'native_import_source': source_id} if source_id is not None else {})}
     if STATE['threads'][thread_id].pop('untitled', False):
-        STATE['threads'][thread_id]['title'] = text.strip().splitlines()[0][:80]  # a new session left unnamed: its first message names it
+        STATE['threads'][thread_id]['title'] = original_text.strip().splitlines()[0][:80] if original_text.strip() else '附件消息'  # a new session left unnamed: its first message names it
     job_id = uuid.uuid4().hex
     STATE['threads'][thread_id]['permission'] = permission  # the page shows the session's mode; the next turn keeps it
     sent_at = STATE['threads'][thread_id]['last_message_at'] = time.time()
     STATE['jobs'][job_id] = {'id': job_id, 'thread_id': thread_id, 'status': 'waiting',
-                             'input_text': text, 'image_paths': image_paths, 'model': model, 'created_at': sent_at, 'permission': permission,
+                             'input_text': text, 'image_paths': image_paths, 'attachments': attachments, 'attachment_schema': 1, 'model': model, 'created_at': sent_at, 'permission': permission,
                              **({'speed': speed} if speed else {}),
                              **({'mentions': mentions} if mentions else {}),
                              **({'goal_mode': True} if payload.get('goal_mode') else {}),
                              **({'draft_text': draft} if draft is not None else {})}
+    asset_store().bind(attachments, thread_id, job_id, job_id + ':user', text=original_text)
+    if attachments:asset_store().bind_message(job_id, thread_id, str(uuid.UUID(job_id)))
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     # A message meant for the running turn that could not go into it waits for the next turn instead, and says so.
-    return {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting', **({'steer': 'queued'} if busy and mode == 'steer' else {})}
+    return {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting', 'attachments': attachments, 'attachment_schema': 1, **({'steer': 'queued'} if busy and mode == 'steer' else {})}
 
 
 def create_thread(payload, project):
@@ -829,7 +848,7 @@ def create_thread(payload, project):
     return {'thread_id': thread_id, 'title': STATE['threads'][thread_id]['title'], 'status': 'idle'}
 
 
-def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, mentions=None):
+def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, mentions=None, attachments=None, draft_text=None):
     """Put a message into the thread's running turn, like typing while the CLI works; None when that turn cannot take it.
     Called under LOCK, and only records the message: `_deliver` writes it to the CLI afterwards, outside LOCK (see
     post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer. agy runs every message it reads as
@@ -842,13 +861,15 @@ def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, m
         return None
     # Claude records the message under the id it was sent with, so history finds this copy in the session file.
     message_id, steer = str(uuid.uuid4()), handle['steer']
-    STATE['threads'][thread_id]['messages'].append({'id': message_id, 'role': 'user', 'text': text})
+    STATE['threads'][thread_id]['messages'].append({'id': message_id, 'role': 'user',
+        'text': text if draft_text is None else draft_text, **({'attachments': attachments} if attachments else {})})
     item = STATE['threads'][thread_id]
     item['updated_at'] = item['last_message_at'] = time.time()
-    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True,
+    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'draft_text': text if draft_text is None else draft_text, 'attachments': attachments or [], 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True,
                                              **({'speed': speed} if speed else {})})
+    asset_store().bind(attachments or [], thread_id, message_id, message_id, text=text if draft_text is None else draft_text)
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
-    return {'job_id': running['id'], 'thread_id': thread_id, 'status': 'steered', 'message_id': message_id,
+    return {'job_id': running['id'], 'thread_id': thread_id, 'status': 'steered', 'message_id': message_id, 'attachments': attachments or [], 'attachment_schema': 1,
             '_deliver': lambda: steer(text, message_id)}
 
 
@@ -891,7 +912,8 @@ def steer_outcome(response):
     job = STATE['jobs'].get(response['job_id'], {})
     record = next((s for s in job.get('steers', ()) if s['id'] == response['message_id']), None)
     if record and record.get('queued_as'):
-        return {'job_id': record['queued_as'], 'thread_id': response['thread_id'], 'status': 'waiting', 'steer': 'queued'}
+        return {'job_id': record['queued_as'], 'thread_id': response['thread_id'], 'status': 'waiting', 'steer': 'queued',
+                'attachments': record.get('attachments', []), 'attachment_schema': 1}
     return response
 
 
@@ -912,11 +934,13 @@ def requeue_steer(job, message_id):
             break
     queued_id = uuid.uuid4().hex
     STATE['jobs'][queued_id] = {'id': queued_id, 'thread_id': job['thread_id'], 'status': 'waiting', 'input_text': record['text'],
-                                'image_paths': record.get('image_paths', []),
+                                'image_paths': record.get('image_paths', []), 'attachments': record.get('attachments', []), 'attachment_schema': 1, 'draft_text': user_text(record),
                                 **({'mentions': record['mentions']} if record.get('mentions') else {}),
                                 'model': record.get('model') or job['model'], 'created_at': record['at'],
                                 **({'speed': record['speed']} if record.get('speed') else {}),
                                 **({'permission': job['permission']} if job.get('permission') else {})}
+    asset_store().bind(record.get('attachments', []), job['thread_id'], queued_id, queued_id + ':user', text=user_text(record))
+    if record.get('attachments'):asset_store().bind_message(queued_id, job['thread_id'], str(uuid.UUID(queued_id)))
     record['queued_as'] = queued_id
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={job['thread_id']})
 
@@ -1024,7 +1048,7 @@ def execute(job):
         job['status'] = 'running'
         job['started_at'] = item['updated_at'] = time.time()
         item['model'] = job['model']
-        item['messages'].append({'id': job['id'] + ':user', 'role': 'user', 'text': job['input_text']})
+        item['messages'].append({'id': job['id'] + ':user', 'role': 'user', 'text': user_text(job), 'attachments': job.get('attachments', [])})
         resume = item['resumable']
         save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     provider = item.get('provider', 'claude')
@@ -1508,7 +1532,10 @@ def execute(job):
                 end_input()
             else:
                 def claude_input(text, message_id=None):
-                    return json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text},
+                    record=next((entry for entry in job.get('steers', []) if entry['id']==message_id), None) if message_id else job
+                    content=asset_store().claude_content(text, thread_id, record.get('attachments', [])) if record and record.get('attachments') else text
+                    message_id=message_id or (str(uuid.UUID(job['id'])) if job.get('attachments') else None)
+                    return json.dumps({'type': 'user', 'message': {'role': 'user', 'content': content},
                                        **({'uuid': message_id} if message_id else {})}, ensure_ascii=False) + '\n'
                 def write_control(message):
                     # Answers to Claude's permission requests go in on stdin, like the messages sent into its turn.
@@ -2022,7 +2049,7 @@ def stop_thread(thread_id):
         for job in jobs:
             if job['status'] == 'waiting':
                 job['status'], job['dropped'] = 'cancelled', True
-                cancelled.append((job.get('created_at', 0), job.get('draft_text') or job['input_text']))
+                cancelled.append((job.get('created_at', 0), user_text(job)))
         running = next((j for j in jobs if j['status'] == 'running'), None)
         handle = None
         if running:
@@ -2153,6 +2180,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/relay/'):
             return RELAYS.proxy(self, 'GET')
         url = urlsplit(self.path)
+        if serve_asset(self,url.path,asset_store(),lambda tid:tid in STATE['threads']):return
         file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
         if file_match:
             with LOCK:
@@ -2260,13 +2288,13 @@ class Handler(BaseHTTPRequestHandler):
                     m.get('role') == 'assistant' and m.get('text') == n.get('text') for m in messages)]
             # The bridge's own notes on its latest turn (a request it could not put to the user) are in no session file.
             messages += [n for n in notes if n['id'] not in shown_ids]
-            messages += [{'id': s['id'], 'role': 'user', 'text': s['text']} for s in steering if s['id'] not in shown_ids]
+            messages += [{'id': s['id'], 'role': 'user', 'text': user_text(s), 'attachments': s.get('attachments', [])} for s in steering if s['id'] not in shown_ids]
             # What the running turn waits on: the page shows each as a card with 允许 / 本会话都允许 / 拒绝.
             messages += [{'id': 'approval:' + a['id'], 'role': 'approval', 'text': a['title'], 'approval': a} for a in approvals]
             separate_queue = query.get('queue') == ['separate']
             if not separate_queue:
                 for job in waiting_jobs:
-                    messages += [{'id': job['id'] + ':user', 'role': 'user', 'text': job.get('draft_text') or job['input_text']},
+                    messages += [{'id': job['id'] + ':user', 'role': 'user', 'text': user_text(job), 'attachments': job.get('attachments', [])},
                                  {'id': job['id'] + ':waiting', 'role': 'system', 'text': '任务已收到，等待执行'}]
             # A session file has no record of a web stop or failure, so its latest such turn ends with the note here.
             note = (('turn_interrupted', '已停止') if latest_job and latest_job['status'] == 'cancelled' and latest_job.get('cancel_requested')
@@ -2278,8 +2306,12 @@ class Handler(BaseHTTPRequestHandler):
             page = {'messages': messages[start:end], 'next_cursor': str(start) if start else None}
             if separate_queue or item.get('provider') == 'codex':
                 # Every supported CLI exposes its whole queue, independent of history pagination.
-                page['queued_instructions'] = [{'id': j['id'], 'preview': (j.get('draft_text') or j['input_text'])[:240]}
+                page['queued_instructions'] = [{'id': j['id'], 'preview': (user_text(j))[:240], 'attachments': j.get('attachments', [])}
                                                for j in sorted(waiting_jobs, key=lambda j: j.get('created_at', 0))]
+            try:
+                page['messages']=asset_store().enrich(match[1],page['messages'])
+            except (OSError,sqlite3.Error):
+                return self.send_json(503,{'error':'附件索引暂不可用，请稍后重试'})
             return self.send_json(200, page)
         if url.path == '/capabilities':
             force = parse_qs(url.query).get('refresh', [''])[0] == '1'
@@ -2347,6 +2379,9 @@ class Handler(BaseHTTPRequestHandler):
             if match and match[1] in STATE['jobs']:
                 job = STATE['jobs'][match[1]]
                 data = {**job, 'events': [], 'next': 0}
+                if job.get('attachment_schema'):
+                    data.pop('image_paths',None);data['input_text']=user_text(job)
+                    data['steers']=[{key:value for key,value in record.items() if key not in ('image_paths','text')}|{'text':user_text(record)} for record in job.get('steers',[])]
         if data is not None:
             return self.send_json(200, data)
         return self.send_json(404, {'error': 'Not found'})
@@ -2531,6 +2566,8 @@ class Handler(BaseHTTPRequestHandler):
                     created = create_thread(payload, project)  # 新建会话: a name and no text creates the session empty
                 return self.send_json(201, created)
             response = post_turn(None if create else match[1], payload, project)
+        except AttachmentError as exc:
+            return self.send_json(exc.status, {'error': str(exc)})
         except (ValueError, TypeError) as exc:
             return self.send_json(400, {'error': str(exc)})
         except OSError:

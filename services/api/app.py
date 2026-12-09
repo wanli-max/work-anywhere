@@ -127,6 +127,34 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
             return 503, {"error": "本机 Codex 未连接", "online": False}
 
 
+def bridge_attachment(path: str, *, base: str, token_file: Path):
+    """Read a bounded, explicitly bound resource; never proxy active web content."""
+    limit = 20 * 1024 * 1024
+    try:
+        token = token_file.read_text(encoding="ascii").strip()
+        request = urllib.request.Request(base + path, headers={"X-Voiceide-Bridge-Token": token})
+        with urllib.request.urlopen(request, timeout=25) as response:
+            mime = response.headers.get_content_type()
+            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "application/octet-stream"}:
+                return 502, {"error": "附件服务返回了不支持的资源类型"}, None
+            if response.headers.get("Content-Encoding") not in (None, "identity"):
+                return 502, {"error": "附件服务返回了不支持的编码"}, None
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                return 502, {"error": "附件资源超过大小限制"}, None
+            disposition = response.headers.get("Content-Disposition")
+            return response.status, raw, (mime, disposition)
+    except urllib.error.HTTPError as exc:
+        try:
+            data = json.loads(exc.read(65536))
+            error = data.get("error") if isinstance(data, dict) else None
+            return exc.code, {"error": error if isinstance(error, str) else "附件读取失败"}, None
+        except (ValueError, OSError):
+            return exc.code, {"error": "附件读取失败"}, None
+    except (OSError, ValueError, urllib.error.URLError):
+        return 503, {"error": "附件所在机器未连接", "online": False}, None
+
+
 def known_task(task_id: str) -> bool:
     return bool(TASK_ID.fullmatch(task_id)) and (
         (RUNTIME / "requests" / f"{task_id}.txt").exists()
@@ -727,6 +755,24 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
                 return self.send_json(*denied)
             code, data = self.bridge_request("/threads/" + goal_get.group(1) + "/goal")
             return self.send_json(code, data)
+        attachment = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/attachments/([0-9a-f]{32})", path)
+        if attachment:
+            machine, _, error = self.machine_target()
+            if error:
+                return self.send_json(*error)
+            denied = self._check_shared_thread(machine, attachment[1])
+            if denied:
+                return self.send_json(*denied)
+            status, body, resource = bridge_attachment(
+                '/threads/' + attachment[1] + '/attachments/' + attachment[2],
+                base=machine['base'], token_file=machine['token_file'])
+            if resource is None:
+                return self.send_json(status, body)
+            mime, disposition = resource
+            headers = [("X-Content-Type-Options", "nosniff")]
+            if disposition:
+                headers.append(("Content-Disposition", disposition))
+            return self._write_body(status, mime, body, "no-store", headers)
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
             m_chk, _, m_err = self.machine_target()

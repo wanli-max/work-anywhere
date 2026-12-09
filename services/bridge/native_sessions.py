@@ -821,6 +821,11 @@ def _claude_node(row):
             if role == 'assistant' and isinstance(message.get('content'), list):
                 tools = tuple((part['id'], part.get('name'), format_tool_summary(part.get('name'), part.get('input')))
                               for part in message['content'] if isinstance(part, dict) and part.get('type') == 'tool_use' and part.get('id'))
+    content = (row.get('message') or {}).get('content') if isinstance(row.get('message'), dict) else None
+    has_image = role == 'user' and shown == 'user' and isinstance(content, list) and any(
+        isinstance(part, dict) and part.get('type') == 'image' for part in content)
+    if has_image and not text:
+        shown_id = row['uuid']  # Keep an image-only user row without retaining image bytes in the node cache.
     return row['uuid'], (row.get('parentUuid'), role, meta, text, stop, shown, tools,
                          row.get('entrypoint') == 'sdk-cli', str(row.get('timestamp') or ''), shown_id)
 
@@ -945,7 +950,7 @@ def _claude_messages(nodes, last, outputs):
         _, role, meta, text, stop, shown, tools, _, _, shown_id = nodes[uid]
         if role not in ('user', 'assistant') or meta:
             continue
-        if text:
+        if text or shown_id:
             phase = 'final_answer' if stop == 'end_turn' else 'commentary'
             messages.append({'id': shown_id or uid, 'role': shown, 'text': text, 'phase': phase if shown == 'assistant' else None})
         for tool_id, name, summary in tools:
@@ -1505,7 +1510,9 @@ def _parse_claude_tail_lines(lines):
         content = (row.get('message') or {}).get('content')
         text = claude_text(row)[:30000]
         note = claude_notice(row, text) if role == 'user' else None
-        if text and note != '':
+        has_image = role == 'user' and isinstance(content, list) and any(
+            isinstance(part, dict) and part.get('type') == 'image' for part in content)
+        if (text or has_image) and note != '':
             phase = ('final_answer' if (row.get('message') or {}).get('stop_reason') == 'end_turn' else 'commentary') if role == 'assistant' else None
             messages.append({'id': row['uuid'], 'role': 'system' if note else role, 'text': note or text, 'phase': phase})
         if role == 'assistant' and isinstance(content, list):

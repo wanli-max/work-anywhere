@@ -24,7 +24,8 @@ SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHo
                '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3']
 # Read the device's token and bridge port in one login; the token is never written to a log or an answer.
 PROBE = 'cat .config/workanywhere/token && echo && cat .config/workanywhere/config.json'
-PASSED_HEADERS = ('Content-Type', 'Cache-Control', 'X-Accel-Buffering', 'Content-Length')
+PASSED_HEADERS = ('Content-Type', 'Cache-Control', 'X-Accel-Buffering', 'Content-Length',
+                  'Content-Disposition', 'X-Content-Type-Options')
 
 
 class RelayError(ValueError):
