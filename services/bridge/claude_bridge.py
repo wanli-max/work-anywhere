@@ -12,6 +12,7 @@ import shlex
 import sqlite3
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import queue_edit
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -460,7 +461,7 @@ def snapshot():
         waiting = any(j['status'] == 'waiting' for j in jobs)
         active = running or waiting
         thread = {k: item[k] for k in ('id', 'title', 'updated_at', 'model')}
-        thread.update(can_rename=True, can_cancel_queued=True)
+        thread.update(can_rename=True, can_cancel_queued=True, can_edit_queued=True)
         last_message = max(item.get('last_message_at', 0), item.get('native_last_message_at', 0))
         if last_message:
             thread['last_message_at'] = last_message
@@ -1081,6 +1082,10 @@ def execute(job):
     last_assistant_id = None
     steer_calls = {}  # Codex turn/steer request id -> (message id, Event set once Codex has answered)
     try:
+        if job.get('edit_version') and job.get('attachments'):
+            store = asset_store()
+            store.bind(job['attachments'],thread_id,job['id'],job['id']+':user',text=user_text(job))
+            store.bind(job['attachments'],thread_id,job['id'],str(uuid.UUID(job['id'])),text=user_text(job))
         with LOCK:
             stopped = job.get('cancel_requested')
         if stopped:
@@ -2033,6 +2038,25 @@ def rename_thread(thread_id, title):
     return {'ok': True, 'title': title}
 
 
+def edit_waiting_job(job_id, payload=None):
+    with LOCK:
+        job = STATE['jobs'].get(job_id)
+        if payload is None:
+            return queue_edit.snapshot(job, user_text)
+        updated = queue_edit.candidate(job, payload, user_text)
+        if STATE['threads'][job['thread_id']].get('provider', 'claude') == 'claude':
+            command = claude_commands.parse(updated['draft_text'])
+            if command and command[0] in claude_commands.BLOCKED:
+                raise queue_edit.EditError(400, claude_commands.BLOCKED[command[0]])
+        revision = STATE['revision'] + 1
+        durable = {**STATE, 'jobs': {**STATE['jobs'], job_id: updated}, 'revision': revision}
+        queue_edit.atomic_json(STATE_FILE, durable)
+        STATE['jobs'][job_id], STATE['revision'] = updated, revision
+        LOCK.notify_all()
+        publish_changes({'jobs': True, 'history': True}, thread_ids={job['thread_id']})
+        return queue_edit.snapshot(updated, user_text)
+
+
 def cancel_waiting_job(job_id):
     """Claiming and cancellation share LOCK: a started turn is never interrupted here."""
     with LOCK:
@@ -2314,10 +2338,16 @@ class Handler(BaseHTTPRequestHandler):
             page = {'messages': messages[start:end], 'next_cursor': str(start) if start else None}
             if separate_queue or item.get('provider') == 'codex':
                 # Every supported CLI exposes its whole queue, independent of history pagination.
-                page['queued_instructions'] = [{'id': j['id'], 'preview': (user_text(j))[:240], 'attachments': j.get('attachments', [])}
+                page['queued_instructions'] = [{'id': j['id'], 'preview': (user_text(j))[:240], 'attachments': j.get('attachments', []), 'version': j.get('edit_version', 0)}
                                                for j in sorted(waiting_jobs, key=lambda j: j.get('created_at', 0))]
             try:
                 page['messages']=asset_store().enrich(match[1],page['messages'])
+                # Waiting placeholders are job drafts, not delivered native receipts. Their latest
+                # version lives atomically in the queue; refresh the asset index only before delivery.
+                queued_text = {j['id'] + ':user': user_text(j) for j in waiting_jobs}
+                for message in page['messages']:
+                    if message.get('id') in queued_text:
+                        message['text'] = queued_text[message['id']]
             except (OSError,sqlite3.Error):
                 return self.send_json(503,{'error':'附件索引暂不可用，请稍后重试'})
             return self.send_json(200, page)
@@ -2383,6 +2413,8 @@ class Handler(BaseHTTPRequestHandler):
                 if GEMINI_ACCOUNT is not None:
                     usage['gemini'] = GEMINI_ACCOUNT.usage
                 data = {'usageByProvider': usage, 'accounts': ACCOUNT_DETAILS.snapshot()}
+            if queue_edit.handle(self, url.path, edit_waiting_job):
+                return
             match = re.fullmatch(r'/jobs/([0-9a-f]{32})', url.path)
             if match and match[1] in STATE['jobs']:
                 job = STATE['jobs'][match[1]]
@@ -2493,6 +2525,8 @@ class Handler(BaseHTTPRequestHandler):
                     except (ValueError, RuntimeError) as exc:
                         note = str(exc)
             return self.send_json(200, {'goal': goal_obj, 'started': started, 'note': note})
+        if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
+            return
         rename = re.fullmatch(r'/threads/([0-9a-f-]{36})/rename', self.path)
         cancel = re.fullmatch(r'/jobs/([0-9a-f]{32})/cancel', self.path)
         project_request = MULTI and self.path == '/projects'

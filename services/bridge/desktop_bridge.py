@@ -7,6 +7,7 @@ the browser never receives it. Codex runs on this computer, beside its existing 
 import gzip
 import hmac
 import json
+import queue_edit
 import os
 import queue
 import re
@@ -151,6 +152,20 @@ def cancel_waiting_job(job_id):
         if job['status'] == 'waiting':
             _claim_queued_job_locked(job_id, 'cancel')
         return 200, {'job_id': job_id, 'thread_id': job['thread_id'], 'status': 'cancelled'}
+
+
+def edit_waiting_job(job_id, payload=None):
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if payload is None:
+            return queue_edit.snapshot(job, user_text)
+        updated = queue_edit.candidate(job, payload, user_text)
+        target = QUEUE_DIR / (job_id + '.json')
+        if not target.is_file():
+            raise queue_edit.EditError(409, '队列文件已移出等待区，未恢复或修改任务')
+        queue_edit.atomic_json(target, updated)
+        JOBS[job_id] = updated
+        return queue_edit.snapshot(updated, user_text)
 
 
 def claim_waiting_job(job_id):
@@ -600,6 +615,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     for project in public:
         for thread in project.get("threads", []):
             thread["can_cancel_queued"] = True
+            thread["can_edit_queued"] = project.get("provider", "codex") != "gemini"
     return {
         "provider": "multi" if gemini_on else "codex",
         "desktop_ui": True,
@@ -844,6 +860,8 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
     try:
         if thread_id and job.get('attachments'):
             try:
+                if job.get('edit_version'):
+                    asset_store().bind(job['attachments'],thread_id,job_id,job_id+':user',text=user_text(job))
                 asset_store().register_delivery(thread_id,job_id,prompt)
             except (OSError,sqlite3.Error):
                 raise RuntimeError('附件投递关联保存失败，尚未发送到桌面，请稍后重试') from None
@@ -1034,10 +1052,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(503,{'error':'附件历史索引暂不可用，请稍后重试'})
                     with JOBS_LOCK:
                         data['queued_instructions'] = [
-                            {'id': job['id'], 'preview': user_text(job), 'attachments': job.get('attachments', [])}
+                            {'id': job['id'], 'preview': user_text(job), 'attachments': job.get('attachments', []), 'version': job.get('edit_version', 0)}
                             for job in sorted(JOBS.values(), key=lambda job: job.get('started_at', 0))
                             if job['thread_id'] == match[1] and job['status'] == 'waiting']
                     return self.send_json(200, data)
+            if queue_edit.handle(self, url.path, edit_waiting_job):
+                return
             match = re.fullmatch(r"/jobs/([0-9a-f]{32})", url.path)
             if match:
                 after = parse_qs(url.query).get("after", ["0"])[0]
@@ -1276,6 +1296,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(504, {'error': '分叉结果暂未确认，请查看会话列表，勿重复点击'})
             except (OSError, ValueError):
                 return self.send_json(503, {'error': '无法读取分叉结果，请查看会话列表'})
+        if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
+            return
         queue_action = re.fullmatch(r"/jobs/([0-9a-f]{32})/(cancel|run)", self.path)
         if queue_action:
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":

@@ -3,6 +3,7 @@ const {spawn}=require('child_process'),readline=require('readline'),fs=require('
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
  const desktop=process.env.ASSET_BACKEND==='desktop';
+ const codex=process.env.ASSET_BACKEND==='codex';
  const child=spawn(process.env.PYTHON||'python',['-u',desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='';child.stderr.on('data',chunk=>stderr+=chunk);const lines=[],waiters=[];
  readline.createInterface({input:child.stdout}).on('line',line=>{try{const value=JSON.parse(line);if(waiters.length)waiters.shift()(value);else lines.push(value)}catch{}});
@@ -18,11 +19,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/',httpOnly:true,sameSite:'Lax'}]);
    const page=await context.newPage();page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
    await page.addInitScript(()=>{
-    localStorage.setItem('workanywhere-provider',location.search.includes('desktop')?'codex':'claude');localStorage.setItem('workanywhere-send-mode','direct');
+    localStorage.setItem('workanywhere-provider',location.search.includes('codex')?'codex':'claude');localStorage.setItem('workanywhere-send-mode','direct');
     window.assetEvents=[];const NativeEventSource=window.EventSource;
     window.EventSource=class extends NativeEventSource{constructor(...args){super(...args);this.addEventListener('stream',event=>{try{window.assetEvents.push(JSON.parse(event.data))}catch{}})}};
    });
-   await page.goto(base+(desktop?'?desktop=1':''));await page.waitForSelector('.thread');
+   await page.goto(base+((desktop||codex)?'?codex=1':''));await page.waitForSelector('.thread');
    await page.locator('.thread').filter({hasText:'hello'}).first().click();
    const first=page.locator('[data-attachment-id="'+fixture.asset+'"] img').first();
    await first.scrollIntoViewIfNeeded();await first.waitFor();await page.waitForFunction(id=>{const img=document.querySelector('[data-attachment-id="'+id+'"] img');return img?.complete&&img.naturalWidth>0},fixture.asset);
@@ -63,7 +64,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const card=page.locator('[data-attachment-id="'+draft.id+'"]');await card.scrollIntoViewIfNeeded();
    const bounds=await card.boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=width+1,'attachment fits viewport');
    if(desktop)assert((await card.locator('.message-asset-method').innerText()).includes('文件工具'));
-   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/asset-history-'+(desktop?'desktop-':'')+width+'.png',fullPage:true})}
+   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/asset-history-'+(desktop?'desktop-':codex?'codex-':'')+width+'.png',fullPage:true})}
    await page.click('#attachmentAdd');await page.click('#attachmentFile');
    const fileBytes=Buffer.from('<html>synthetic downloadable file '+width+'</html>');
    await page.locator('#attachmentFileInput').setInputFiles({name:'synthetic.html',mimeType:'text/html',buffer:fileBytes});

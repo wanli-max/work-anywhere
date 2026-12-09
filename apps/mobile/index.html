@@ -211,6 +211,7 @@
     .hidden{display:none!important}
     dialog{width:min(92vw,480px);border:1px solid var(--dialog-border);background:var(--card);color:var(--ink);border-radius:28px;padding:24px;box-shadow:var(--shadow-lg)}
     dialog[open]{animation:dialog-in .14s cubic-bezier(.2,.8,.2,1) both}
+    #queueEditDialog{max-height:calc(100dvh - 32px);overflow:auto}#queueEditText{width:100%;min-height:150px;resize:vertical;box-sizing:border-box}#queueEditError{color:var(--danger,#b91c1c);white-space:pre-wrap}.queued-instruction-text[role="button"]{cursor:pointer}.queued-instruction-text[role="button"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     dialog::backdrop{background:var(--backdrop)}
     dialog h2{margin:0 0 18px;font-size:20px;font-weight:600;letter-spacing:-.3px}
     dialog p{color:var(--ink-2);font-size:13px;line-height:1.7}
@@ -1363,6 +1364,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 </dialog>
 <dialog id="confirmDialog"><h2>确认发送给 Codex</h2><p id="confirmTarget"></p><textarea id="confirmText" class="preview" rows="4" aria-label="编辑即将发送的任务" required></textarea><div id="rewriteStatus" class="rewrite-feedback hidden" role="status"><span id="rewriteMessage"></span> <button id="undoRewrite" class="secondary hidden" type="button">撤销整理</button></div><div id="rewriteError" class="compose-error hidden" role="alert"></div><div id="deliveryModes" class="delivery-modes"><label><input type="radio" name="deliveryMode" value="immediate" checked><span>立即执行</span></label><label><input type="radio" name="deliveryMode" value="queue"><span>排队执行</span></label></div><div class="dialog-actions"><button id="rewrite" class="secondary" type="button" title="整理当前输入，保留原意，不自动发送">整理表达</button><button id="confirmBack" class="secondary" type="button">取消</button><button id="confirmSend" class="primary" type="button">确认并执行</button></div></dialog>
 <dialog id="draftActionsDialog" aria-labelledby="draftActionsTitle"><div class="settings-head"><h2 id="draftActionsTitle">输入框操作</h2><button id="draftActionsClose" type="button" aria-label="关闭输入框操作"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="draft-action-list"><button id="draftActionsCommands" type="button" hidden>/ 原生快捷指令</button><button id="draftActionsRewrite" type="button">整理表达</button><button id="draftActionsClear" type="button">清空输入</button></div></dialog>
+<dialog id="queueEditDialog" aria-labelledby="queueEditTitle"><h2 id="queueEditTitle">编辑排队消息</h2><p id="queueEditTarget"></p><label class="field" for="queueEditText">消息正文</label><textarea id="queueEditText" rows="7" autocomplete="off"></textarea><p id="queueEditError" role="alert"></p><pre id="queueEditLatest" class="hidden" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto"></pre><div class="dialog-actions"><button id="queueEditReload" class="secondary hidden" type="button">核对最新版本</button><button id="queueEditCancel" class="secondary" type="button">取消</button><button id="queueEditSave" class="primary" type="button">保存修改</button></div></dialog>
 <dialog id="renameDialog" tabindex="-1" aria-labelledby="renameTitle"><h2 id="renameTitle">重命名会话</h2><label class="field" for="renameInput">会话名称</label><input id="renameInput" type="text" maxlength="200" required autocomplete="off"><p id="renameError" role="alert"></p><div class="dialog-actions"><button id="renameCancel" class="secondary" type="button">取消</button><button id="renameSave" class="primary" type="button">保存名称</button></div></dialog>
 <dialog id="forkConfirmDialog" tabindex="-1" aria-labelledby="forkConfirmTitle" aria-describedby="forkConfirmDescription"><h2 id="forkConfirmTitle">分叉会话？</h2><p id="forkConfirmDescription"></p><label class="field" for="forkTitleInput">新会话名称</label><input id="forkTitleInput" type="text" maxlength="200" required autocomplete="off"><div class="dialog-actions"><button id="forkCancel" class="secondary" type="button">取消</button><button id="forkConfirm" class="primary" type="button">确认分叉</button></div></dialog>
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
@@ -4696,8 +4698,83 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function historyPath(id,query){
     return '/api/codex/threads/'+id+query+(usesComposerQueue(id)?'&queue=separate':'');
   }
+  let queueEditState=null;
+  const queueEditCurrent=state=>state===queueEditState&&state.machine===currentMachine&&state.threadId===selectedThread?.id&&state.epoch===machineEpoch;
+  async function openQueueEditor(id,job){
+    if(job.actionPending)return;
+    if(!selectedThread?.can_edit_queued){composeError('当前桥接不支持编辑排队消息，请先升级桥接；任务未改变。');return}
+    const state=queueEditState={id,machine:job.machine,threadId:job.threadId,epoch:machineEpoch,loading:true,saving:false,version:null};
+    const dialog=$('queueEditDialog'),text=$('queueEditText');
+    text.value='';text.disabled=true;$('queueEditSave').disabled=true;$('queueEditError').textContent='正在读取排队消息…';
+    $('queueEditReload').classList.add('hidden');$('queueEditLatest').classList.add('hidden');
+    $('queueEditTarget').textContent='只修改这条等待消息的文字，保留顺序及附件。';dialog.showModal();
+    try{
+      const data=await api('/api/codex/jobs/'+id+'/edit',{machine:state.machine});
+      if(!queueEditCurrent(state))throw new Error('会话或机器已切换，请返回原会话后重新打开；任务未修改。');
+      if(data.thread_id!==state.threadId||data.job_id!==id||!Number.isInteger(data.version)||typeof data.text!=='string')throw new Error('桥接返回的排队消息不匹配，任务未修改。');
+      state.version=data.version;state.attachments=data.attachments||[];
+      text.value=data.text;text.disabled=false;$('queueEditSave').disabled=false;$('queueEditError').textContent='';
+      $('queueEditTarget').textContent='仅修改文字，保留队列位置'+(state.attachments.length?'及 '+state.attachments.length+' 个附件':'')+'。保存不会立即执行。';
+      text.focus({preventScroll:true});
+    }catch(error){if(queueEditState===state)$('queueEditError').textContent=error.status===404?'当前桥接不支持编辑，或排队任务已失效。请保留文字并刷新状态。':error.message}
+    finally{state.loading=false}
+  }
+  function finishQueueEdit(state,result){
+    let job=trackedJobs[state.id];
+    if(!job)job=trackedJobs[state.id]={threadId:state.threadId,machine:state.machine,status:'waiting',attachments:result.attachments||[],queuedAt:Date.now()};
+    if(job.threadId===state.threadId&&job.machine===state.machine){job.text=result.text;job.editVersion=result.version}
+    if(pendingQueueSnapshot?.threadId===state.threadId&&pendingQueueSnapshot.epoch===state.epoch){
+      const row=pendingQueueSnapshot.items.find(item=>item.id===state.id);if(row){row.text=result.text;row.version=result.version}
+    }
+    if(queueEditCurrent(state)){$('queueEditDialog').close();queueEditState=null;renderQueuedInstructions();queueSync({history:true,jobs:true,projects:true})}
+    else if(queueEditState===state)$('queueEditError').textContent='已保存到原会话的排队消息；当前会话或机器已经变化。';
+    try{saveTrackedJobs()}catch{}
+  }
+  async function saveQueueEdit(){
+    const state=queueEditState;
+    if(!state||state.loading||state.saving||state.version===null)return;
+    if(!queueEditCurrent(state)){$('queueEditError').textContent='会话或机器已切换，尚未保存的文字已保留；请返回原会话后重试。';return}
+    const text=$('queueEditText').value;
+    if(new TextEncoder().encode(text).length>32000||(!text.trim()&&!state.attachments.length)){$('queueEditError').textContent='正文为空或超过 32000 字节。纯附件消息可保留空正文。';return}
+    state.saving=true;$('queueEditText').readOnly=true;$('queueEditSave').disabled=true;$('queueEditCancel').disabled=true;$('queueEditError').textContent='正在保存…';
+    const payload={text,version:state.version,thread_id:state.threadId};
+    try{
+      const result=await api('/api/codex/jobs/'+state.id+'/edit',{machine:state.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(result.job_id!==state.id||result.thread_id!==state.threadId||result.version!==state.version+1||result.text!==text)throw new Error('无法确认保存结果');
+      finishQueueEdit(state,result);
+    }catch(error){
+      let saved=null,latest=null;
+      // A lost response can follow a successful commit. Read once; never resend automatically.
+      try{const actual=await api('/api/codex/jobs/'+state.id+'/edit',{machine:state.machine});if(actual.job_id===state.id&&actual.thread_id===state.threadId){latest=actual;if(actual.version===state.version+1&&actual.text===text)saved=actual}}catch{}
+      if(saved)finishQueueEdit(state,saved);
+      else if(queueEditState===state){
+        $('queueEditError').textContent=error.message+'；文字已保留。请核对任务状态后再重试。';
+        if(latest&&latest.version!==state.version){state.conflict=true;$('queueEditReload').classList.remove('hidden')}
+      }
+    }finally{
+      state.saving=false;$('queueEditText').readOnly=false;$('queueEditSave').disabled=Boolean(state.conflict);$('queueEditCancel').disabled=false;
+    }
+  }
+  async function reloadQueueEdit(){
+    const state=queueEditState;if(!state||state.saving||state.loading)return;
+    if(!queueEditCurrent(state)){$('queueEditError').textContent='目标会话已经变化，你的文字已保留。';return}
+    state.loading=true;$('queueEditReload').disabled=true;
+    try{
+      const latest=await api('/api/codex/jobs/'+state.id+'/edit',{machine:state.machine});
+      if(!queueEditCurrent(state))throw new Error('会话或机器已切换，未更新编辑版本');
+      if(latest.job_id!==state.id||latest.thread_id!==state.threadId||!Number.isInteger(latest.version))throw new Error('无法核对当前任务版本');
+      state.version=latest.version;state.attachments=latest.attachments||[];state.conflict=false;
+      $('queueEditLatest').textContent='当前队列中的文字：\n'+(latest.text||'（空正文）');$('queueEditLatest').classList.remove('hidden');
+      $('queueEditError').textContent='你的编辑已保留。请比较当前内容；再次保存将使用你上方的文字。';$('queueEditSave').disabled=false;
+    }catch(error){if(queueEditState===state)$('queueEditError').textContent=error.message+'；你的文字已保留。'}
+    finally{state.loading=false;$('queueEditReload').disabled=false}
+  }
+  $('queueEditSave').onclick=()=>void saveQueueEdit();
+  $('queueEditReload').onclick=()=>void reloadQueueEdit();
+  $('queueEditCancel').onclick=()=>{if(!queueEditState?.saving){$('queueEditDialog').close();queueEditState=null}};
+  $('queueEditDialog').addEventListener('cancel',event=>{if(queueEditState?.saving)event.preventDefault();else queueEditState=null});
   function waitingInstructions(data){
-    if(Array.isArray(data.queued_instructions))return data.queued_instructions.map(j=>({id:j.id,text:j.preview}));
+    if(Array.isArray(data.queued_instructions))return data.queued_instructions.map(j=>({id:j.id,text:j.preview,version:j.version||0,attachments:j.attachments||[]}));
     // Older bridges append one user row and one waiting marker per queued instruction.
     const texts=new Map(data.messages.filter(m=>m.role==='user').map(m=>[m.id,m.text]));
     return data.messages.filter(m=>m.role==='system'&&m.id?.endsWith(':waiting')).map(m=>{
@@ -4722,10 +4799,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       .sort((a,b)=>(a[1].queuedAt||0)-(b[1].queuedAt||0));
     if(!separate||pendingQueueSnapshot?.epoch!==machineEpoch||pendingQueueSnapshot.threadId!==selectedThread.id)return own;
     const pending=new Map(own),items=[];
-    for(const {id,text} of pendingQueueSnapshot.items){
+    for(const {id,text,version=0,attachments=[]} of pendingQueueSnapshot.items){
       const tracked=trackedJobs[id];
       if(tracked&&tracked.threadId===selectedThread.id&&tracked.machine===currentMachine&&tracked.status&&tracked.status!=='waiting')continue;
-      items.push([id,pending.get(id)||{threadId:selectedThread.id,text,status:'waiting',machine:currentMachine}]);pending.delete(id);
+      const local=pending.get(id),server={threadId:selectedThread.id,text,status:'waiting',machine:currentMachine,attachments,editVersion:version};
+      items.push([id,local?{...local,...((local.editVersion||0)<=version?{text,editVersion:version,attachments}:{})}:server]);pending.delete(id);
     }
     return [...items,...pending];
   }
@@ -4746,6 +4824,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const text=document.createElement('div');text.className='queued-instruction-text';text.textContent=job.text||threadCache.get(job.threadId)?.messages.find(item=>item.id==='local:'+id)?.text||'等待执行';
       card.append(label,text);wrap.append(card);
       text.title=text.textContent;
+      text.tabIndex=0;text.setAttribute('role','button');text.setAttribute('aria-label','编辑第 '+(index+1)+' 条排队指令');
+      text.onclick=()=>void openQueueEditor(id,job);
+      text.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();void openQueueEditor(id,job)}};
       if(separate&&!selectedThread?.can_cancel_queued)return;
       const actions=document.createElement('span');actions.className='queue-actions';
       const choices=separate?[['cancel','取消排队','M6 6l12 12M18 6L6 18']]:[['run','立即执行','M5 12h14M13 6l6 6-6 6'],['cancel','取消排队','M6 6l12 12M18 6L6 18']];

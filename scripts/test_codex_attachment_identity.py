@@ -17,6 +17,60 @@ from image_attachments import attachment_client_id, attachment_message_id
 
 
 class CodexAttachmentIdentityTests(unittest.TestCase):
+    def test_running_turn_attachment_receipts_and_rejected_steer_keep_assets(self):
+        for mode in ('receipt_first', 'answer_first', 'rejected'):
+            with self.subTest(mode=mode):
+                f = fixture.BridgeTests()
+                f.setUp()
+                try:
+                    b = f.bridge
+                    tid, job = f._codex_job()
+                    def reply(request, output):
+                        if mode == 'rejected':
+                            output.put({'id': request['id'], 'error': {'code': -32000, 'message': 'turn ended'}})
+                            return
+                        receipt = {'method': 'item/completed', 'params': {'threadId': 'codex-t', 'item': {
+                            'type': 'userMessage', 'id': 'native-steer', 'clientId': request['params']['clientUserMessageId'],
+                            'content': request['params']['input']}}}
+                        answer = {'id': request['id'], 'result': {'turnId': 'turn-1'}}
+                        for event in ([receipt, answer] if mode == 'receipt_first' else [answer, receipt]):
+                            output.put(event)
+                    process, output, sent = f._live_codex(reply)
+                    with patch.object(native, 'codex_binary', return_value='synthetic-codex'), \
+                         patch.object(native, 'codex_attachment_ids_available', return_value=True), \
+                         patch.object(b.subprocess, 'Popen', return_value=process), \
+                         patch.object(b.os, 'killpg', create=True), patch.object(b.os, 'kill'):
+                        worker = f._run_in_thread(job)
+                        try:
+                            f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('steer'))
+                            code, accepted = f._post_turn(tid, {'text': '', 'confirmed': True, 'mode': 'steer', 'images': [image()]})
+                            self.assertEqual(code, 202)
+                            request = next(m for m in sent if m.get('method') == 'turn/steer')
+                            receipt_id = attachment_message_id(request['params']['clientUserMessageId'])
+                            self.assertIsNotNone(receipt_id)
+                            local = next(part for part in request['params']['input'] if part['type'] == 'localImage')
+                            self.assertEqual(Path(local['path']).read_bytes(), PNG)
+                            if mode != 'rejected':
+                                f._wait_for(lambda: job['steers'][0].get('delivered'))
+                                self.assertEqual(accepted['status'], 'steered')
+                                restored = b.asset_store().enrich(tid, [{'id': receipt_id, 'role': 'user', 'text': ''}])[0]
+                                self.assertEqual(restored['attachments'], accepted['attachments'])
+                                self.assertEqual(restored['text'], '')
+                            else:
+                                queued = next(j for j in b.STATE['jobs'].values() if j['status'] == 'waiting')
+                                self.assertEqual(b.user_text(queued), '')
+                                self.assertEqual(queued['attachments'], accepted['attachments'])
+                                restored = b.asset_store().enrich(tid, [{'id': queued['id'] + ':user', 'role': 'user', 'text': ''}])[0]
+                                self.assertEqual(restored['attachments'], accepted['attachments'])
+                            output.put({'method': 'turn/completed', 'params': {'threadId': 'codex-t', 'turn': {'id': 'turn-1', 'status': 'completed'}}})
+                            worker.join(5)
+                            self.assertFalse(worker.is_alive())
+                        finally:
+                            output.put(None)
+                            worker.join(5)
+                finally:
+                    f.doCleanups()
+
     def test_native_start_and_receipt_preserve_image_and_original_body(self):
         f = fixture.BridgeTests()
         f.setUp()

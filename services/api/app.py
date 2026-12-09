@@ -805,7 +805,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
                 query += "&commands=1"
             code, data = self.bridge_request("/threads/" + match.group(1) + query)
             return self.send_json(code, data)
-        match = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})", path)
+        match = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})(/edit)?", path)
         if match:
             m_chk, _, m_err = self.machine_target()
             if m_err:
@@ -816,7 +816,8 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             after = parse_qs(url.query).get("after", ["0"])[0]
             if not after.isdecimal() or len(after) > 8:
                 return self.send_json(400, {"error": "Invalid cursor"})
-            code, data = self.bridge_request("/jobs/" + match.group(1) + "?after=" + after)
+            suffix = "/edit" if match.group(2) else "?after=" + after
+            code, data = self.bridge_request("/jobs/" + match.group(1) + suffix)
             share = m_chk.get("shared_share")
             if share and code == 200 and isinstance(data, dict) and data.get("thread_id"):
                 self.team_store.record_thread(data["thread_id"], share, share["providers"][0], guest_user=self.workspace()[0])
@@ -1109,7 +1110,7 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             if share and fork_match.group(2) == 'fork' and code == 200 and isinstance(data, dict) and data.get('thread_id'):
                 self.team_store.record_thread(data['thread_id'], share, share['providers'][0], guest_user=self.workspace()[0])
             return self.send_json(code, data)
-        queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run)", path)
+        queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run|edit)", path)
         if queue_action:
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
                 return self.send_json(403, {"error": "Invalid origin"})
@@ -1121,7 +1122,20 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             denied = self._check_shared_job(m_chk, queue_action.group(1))
             if denied:
                 return self.send_json(*denied)
-            code, data = self.bridge_request("/jobs/" + queue_action.group(1) + "/" + queue_action.group(2), {})
+            payload = {}
+            if queue_action.group(2) == 'edit':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 1 <= length <= 200000:
+                        raise ValueError()
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError()
+                    if not isinstance(payload.get('text'), str) or len(payload['text'].encode('utf-8')) > 32000:
+                        raise ValueError()
+                except (ValueError, UnicodeError):
+                    return self.send_json(400, {'error': '无效的编辑内容或内容过长'})
+            code, data = self.bridge_request("/jobs/" + queue_action.group(1) + "/" + queue_action.group(2), payload)
             return self.send_json(code, data)
         if path == "/api/codex/relays" or re.fullmatch(r"/api/codex/relays/[a-z0-9][a-z0-9-]{0,23}/remove", path):
             return self.relay_settings(path)

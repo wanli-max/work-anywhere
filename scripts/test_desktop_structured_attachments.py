@@ -158,7 +158,7 @@ def browser_fixture():
                             'providers':[{'id':'codex','name':'Codex','ready':True}],
                             'projects':[{'id':'synthetic-project','name':'Synthetic project','provider':'codex','root':str(desktop.root),
                                          'threads':[{'id':THREAD,'title':'hello','provider':'codex','model':'default',
-                                                     'status':{'type':'idle'},'updated_at':1,'can_cancel_queued':True}]}]})]:
+                                                     'status':{'type':'idle'},'updated_at':1,'can_cancel_queued':True,'can_edit_queued':True}]}]})]:
             item=patch.object(bridge,name,value);item.start();desktop.addCleanup(item.stop)
         caps=patch.object(bridge.codex_native,'probe_capabilities',return_value={});caps.start();desktop.addCleanup(caps.stop)
         picture=checkerboard_png()

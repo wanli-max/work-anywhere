@@ -222,7 +222,19 @@ def browser_fixture():
     case = AttachmentHTTPTests()
     try:
         case.setUp()
-        case.b.MULTI = False
+        codex = os.environ.get('ASSET_BACKEND') == 'codex'
+        case.b.MULTI = codex
+        if codex:
+            for active in (patch.object(case.b.native_sessions, 'HOME', case.root),
+                           patch.object(case.b.native_sessions, 'discover', return_value=[]),
+                           patch.object(case.b.native_sessions, 'codex_binary', return_value='synthetic-codex'),
+                           patch.object(case.b.codex_native, 'probe_capabilities', return_value={}),
+                           patch.object(case.b, 'managed_project_paths', return_value=[]),
+                           patch.object(case.b.native_sessions, 'codex_attachment_ids_available', return_value=True),
+                           patch.object(case.b, 'model_catalog', return_value=[{'id': 'default', 'provider': 'codex'}])):
+                active.start(); case.addCleanup(active.stop)
+            case.b.STATE['threads'][case.thread]['provider'] = 'codex'
+            case.b.STATE['threads'][case.thread]['native_id'] = case.thread
         picture = checkerboard_png()
         accepted = case.fixture.submit(tid=case.thread, text='  exact original  ', images=[image(raw=picture)], mode='queue')
         rows = []
@@ -232,15 +244,22 @@ def browser_fixture():
             count = 0; added = []
             for job in case.b.STATE['jobs'].values():
                 if job['status'] != 'waiting': continue
-                content = case.b.asset_store().claude_content(job['input_text'], job['thread_id'], job.get('attachments', []))
-                rows.append({'uuid': str(uuid.UUID(job['id'])), 'parentUuid': rows[-1]['uuid'] if rows else None,
-                             'type': 'user', 'message': {'content': content}})
+                if codex:
+                    from image_attachments import attachment_client_id
+                    rows.append({'type': 'event_msg', 'payload': {'type': 'user_message',
+                        'message': job['input_text'], 'client_id': attachment_client_id(job['id']) if job.get('attachments') else None}})
+                else:
+                    content = case.b.asset_store().claude_content(job['input_text'], job['thread_id'], job.get('attachments', []))
+                    rows.append({'uuid': str(uuid.UUID(job['id'])), 'parentUuid': rows[-1]['uuid'] if rows else None,
+                                 'type': 'user', 'message': {'content': content}})
                 added.append(rows[-1])
                 job['status'] = 'completed'; count += 1
             native_path.write_text('\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
             case.b.STATE['threads'][case.thread]['native_path'] = str(native_path)
             with case.b.LOCK: case.b.save({})
-            parsed = case.b.native_sessions._parse_claude_tail_lines([(i, json.dumps(row)) for i, row in enumerate(added)])
+            lines = [(i, json.dumps(row)) for i, row in enumerate(added)]
+            parsed = (case.b.native_sessions._parse_codex_tail_lines(lines, case.thread) if codex else
+                      case.b.native_sessions._parse_claude_tail_lines(lines))
             for message in parsed: case.b.emit_stream_message(case.thread, message)
             return count
 
