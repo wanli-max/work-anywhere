@@ -135,7 +135,7 @@ class ForwardHTTPTests(unittest.TestCase):
         self.assertEqual(messages[1]['text'], 'manual')
 
 
-def browser_fixture():
+def browser_fixture(package_mode=False):
     import sys
     case = ForwardHTTPTests()
     try:
@@ -154,8 +154,33 @@ def browser_fixture():
             patch.object(b.codex_native, 'probe_capabilities', return_value={}),
             patch.object(b.codex_native, 'get_goal', return_value={'goal': None})):
             active.start(); case.addCleanup(active.stop)
+        if package_mode:
+            import base64
+            from test_attachment_store import image
+            from http.server import BaseHTTPRequestHandler
+            class OfflineRecipientBridge(BaseHTTPRequestHandler):
+                def log_message(self, *args): pass
+                def do_GET(self):
+                    body = b'{"error":"synthetic recipient executor offline"}'
+                    self.send_response(503); self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+            recipient_bridge = case.case.start(OfflineRecipientBridge)
+            users = json.loads(inbox.WORKSPACES_FILE.read_text())
+            users['bob']['machines'] = [{'id': 'bob-device', 'bridge_port': recipient_bridge.server_port,
+                'bridge_token_file': str(case.case.root / 'gateway-token')}]
+            inbox.WORKSPACES_FILE.write_text(json.dumps(users))
+            bundle = b.asset_store().prepare('', [image(http_fixture.checkerboard_png())], [{'id': 'b' * 32, 'name': '截图.png',
+                'data': 'data:application/pdf;base64,' + base64.b64encode(b'same name file bytes').decode()}])
+            b.asset_store().bind(bundle['attachments'], case.case.thread, uuid.uuid4().hex, 'source-image', text='')
+            (b.ROOT / '报告 空格 (v2).pdf').write_bytes(b'%PDF synthetic exact linked bytes')
+            b.STATE['threads'][case.case.thread]['messages'] = [
+                {'id': 'source-image', 'role': 'user', 'text': '', 'attachments': bundle['attachments']},
+                {'id': 'source-answer', 'role': 'assistant', 'phase': 'final_answer',
+                 'text': '[报告](<报告 空格 (v2).pdf>) [missing](missing.pdf) [web](https://example.invalid)\n`<script>window.forwardExecuted=1</script>`'},
+                {'id': 'not-selected', 'role': 'assistant', 'phase': 'final_answer', 'text': 'Do not select new messages automatically'}]
         original_users = inbox.WORKSPACES_FILE.read_text()
         def reset():
+            case.case.relays.items['device']['local_port'] = case.case.bridge.server_port
             inbox.WORKSPACES_FILE.write_text(original_users)
             with case.store._db(write=True) as db:
                 for table in ('assets', 'drafts', 'messages', 'receipts', 'recipient_stats'): db.execute('DELETE FROM ' + table)
@@ -164,19 +189,28 @@ def browser_fixture():
             case.hook.reset_mock()
         reset()
         print(json.dumps({'port': case.case.api.server_port, 'thread': case.case.thread,
-            'session': case.case.api_module.Handler.session_store.create('alice', False)}), flush=True)
+            'session': case.case.api_module.Handler.session_store.create('alice', False),
+            'bob_session': case.case.api_module.Handler.session_store.create('bob', False)}), flush=True)
         for line in sys.stdin:
             command = json.loads(line)
             if command['op'] == 'stop': break
             if command['op'] == 'reset': reset()
+            if command['op'] == 'offline': case.case.relays.items['device']['local_port'] = 1
+            if command['op'] == 'file_uri' and package_mode:
+                b.STATE['threads'][case.case.thread]['messages'][1]['text'] = (
+                    '[报告](<' + (b.ROOT / '报告 空格 (v2).pdf').as_uri() + '>) [missing](missing.pdf) '
+                    '[web](https://example.invalid)\n`<script>window.forwardExecuted=1</script>`')
+            if command['op'] == 'expire':
+                with case.store._db(write=True) as db: db.execute('UPDATE messages SET expires=1')
             if command['op'] == 'remove_carol':
                 users = json.loads(inbox.WORKSPACES_FILE.read_text()); users.pop('carol', None)
                 inbox.WORKSPACES_FILE.write_text(json.dumps(users))
-            print(json.dumps({'history': case.store.recipients('alice', ['bob', 'carol']), 'hooks': case.hook.call_count}), flush=True)
+            print(json.dumps({'history': case.store.recipients('alice', ['bob', 'carol']), 'hooks': case.hook.call_count,
+                'messages': case.store.list_messages('bob')}), flush=True)
     finally: case.doCleanups()
 
 
 if __name__ == '__main__':
     import sys
-    if '--browser-fixture' in sys.argv: browser_fixture()
+    if '--browser-fixture' in sys.argv: browser_fixture('--packages' in sys.argv)
     else: unittest.main()

@@ -1502,6 +1502,11 @@ def route_inbox_message(
     router_fn=None,
 ) -> dict:
     """Run Super Agent routing & dispatch for one inbox message. Safe to run in background."""
+    if msg.get('forward_package', {}).get('assets'):
+        info = {'status': 'need_human', 'reason': '此消息包含附件；完整附件交付接口尚未就绪，未进行纯文字分派',
+                'updated_at': int(time.time())}
+        _update_inbox_agent_state(user, msg.get('id') or '', info)
+        return info
     router = router_fn or call_router_llm
     msg_id = msg.get("id") or ""
     from_user = msg.get("from") or ""

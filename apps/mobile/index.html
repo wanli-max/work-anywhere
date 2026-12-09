@@ -1028,6 +1028,7 @@ html[data-theme="orange"] #recentTasks .thread.active{background:#f0d8c8;color:#
 .forward-message{position:absolute;top:0;right:32px;bottom:auto;display:grid;place-items:center;margin:0;width:28px;height:24px;min-height:24px;padding:3px 5px;border:0;border-radius:50%;background:transparent;color:var(--muted)}
 .bubble.turn-end .forward-message{position:absolute;top:auto;bottom:0;right:32px;width:28px;height:28px;min-height:28px;padding:5px}
 .forward-message svg{width:17px;height:17px}
+.bubble.user .copy-message,.bubble.user .forward-message{position:static;display:inline-grid;vertical-align:middle;width:32px;height:32px;min-height:32px;padding:7px;margin:6px 0 0}
 :where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .forward-message:hover{background:var(--surface-hover);color:var(--ink)}
 html[data-theme="orange"] .forward-message{color:#8c8175}
 html[data-theme="orange"]:where(:not(.cli-mode),.desktop-multi) .forward-message:hover,html[data-theme="orange"] :where(body.can-hover) .forward-message:hover{color:#aa4d32;background:#eee3d7}
@@ -1109,7 +1110,17 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .inbox-dispatch-actions{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
 .inbox-dispatch-actions .primary{margin-left:auto}
 #forwardNote{width:100%;padding:10px 12px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field-bg);color:var(--ink);font-size:14px}
-#forwardPreview{min-height:110px;max-height:30dvh;font-size:14px}
+#forwardPreview{min-height:110px;max-height:22dvh;font-size:14px}
+#forwardPackage{max-height:30dvh;overflow:auto;overflow-wrap:anywhere}
+#forwardDialog[open]{display:flex;flex-direction:column;overflow:hidden;height:84dvh;box-sizing:border-box}
+#forwardDialog>.settings-head,#forwardDialog>.dialog-actions{flex:none}
+#forwardContent{min-height:0;overflow:auto;overscroll-behavior:contain}
+#forwardContent #forwardPackage{max-height:none;overflow:visible}
+.forward-package-message{padding:10px 0;border-bottom:1px solid var(--line)}
+.forward-package-asset{padding:8px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:5px;min-width:0;margin:8px 0}
+.forward-package-asset img{max-width:100%;max-height:180px;object-fit:contain;align-self:flex-start}
+.forward-package-asset label{display:flex;gap:8px;align-items:center;min-height:36px}
+.forward-package-asset[data-omitted="true"]{opacity:.65}
 #forwardError:empty,#inboxError:empty{display:none}
 /* Native Codex /goal card, slash command menu, attached mentions, and Plugins search dialog */
 .goal-card{display:flex;flex-direction:column;gap:6px;margin:8px max(16px,calc((100% - var(--chat-max))/2)) 0;padding:10px 14px;border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-sm);flex:none}
@@ -1372,7 +1383,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="forkConfirmDialog" tabindex="-1" aria-labelledby="forkConfirmTitle" aria-describedby="forkConfirmDescription"><h2 id="forkConfirmTitle">分叉会话？</h2><p id="forkConfirmDescription"></p><label class="field" for="forkTitleInput">新会话名称</label><input id="forkTitleInput" type="text" maxlength="200" required autocomplete="off"><div class="dialog-actions"><button id="forkCancel" class="secondary" type="button">取消</button><button id="forkConfirm" class="primary" type="button">确认分叉</button></div></dialog>
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
-<dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><p id="forwardHistoryNote" class="goal-cap-note" role="status"></p><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5"></textarea><div id="forwardError" class="compose-error" role="alert"></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
+<dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="forwardContent"><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><p id="forwardHistoryNote" class="goal-cap-note" role="status"></p><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5" readonly aria-label="源消息只读预览"></textarea><p id="forwardPrepareStatus" class="goal-cap-note" role="status"></p><div id="forwardPackage" aria-label="转发附件清单"></div><button id="forwardPrepare" class="secondary" type="button">重新准备附件</button><div id="forwardError" class="compose-error" role="alert"></div></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
 <dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
@@ -2009,6 +2020,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const fwd=document.createElement('button');fwd.type='button';fwd.className='forward-message';fwd.innerHTML=forwardIcon;fwd.title='转发给其他用户';fwd.setAttribute('aria-label','转发给其他用户');
     fwd.onclick=()=>beginForwardSelection(item);
     const copy=document.createElement('button');copy.type='button';copy.className='copy-message';copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title);
+    copy.disabled=!(item._copyText??item._rawText);
     copy.onclick=async()=>{try{const text=item._copyText??item._rawText;if(!text)throw new Error('No reply');await copyReply(text);copy.innerHTML=copySuccessIcon;copy.title='已复制';copy.setAttribute('aria-label','已复制')}catch{copy.title='复制失败，请重试';copy.setAttribute('aria-label','复制失败，请重试');copy.innerHTML=copyErrorIcon}setTimeout(()=>{copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title)},1800)};
     item.append(fwd,copy);
   }
@@ -2021,17 +2033,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const flush=()=>{
         if(!group.length)return;
         const first=group[0];first._copyText=group.map(node=>node._rawText||'').filter(Boolean).join('\n\n');first._copyLabel='复制这组进度消息';
-        if(first._copyText){attachCopyButton(first);const label=first.querySelector('.role');if(label){label.hidden=false;label.textContent=agentName}}
+        if(first._copyText||first._attachments?.length){attachCopyButton(first);const label=first.querySelector('.role');if(label){label.hidden=false;label.textContent=agentName}}
         group=[];
       };
       for(const node of box.querySelectorAll('.bubble')){
         const role=node.dataset.role,phase=node.dataset.phase||'';
         node.querySelector('.copy-message')?.remove();node.querySelector('.forward-message')?.remove();delete node._copyText;delete node._copyLabel;
-        if(role==='user'||phase.startsWith('turn_')){flush();continue}
+        if(role==='user'){flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attachCopyButton(node);continue}
+        if(phase.startsWith('turn_')){flush();continue}
         if(role!=='assistant')continue;
         if(phase==='commentary'){const label=node.querySelector('.role');if(label&&!node.classList.contains('streaming')){label.hidden=true;label.textContent=''}}
         if(phase==='final_answer'){
-          flush();if(node._rawText&&!node.classList.contains('streaming'))attachCopyButton(node);
+          flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attachCopyButton(node);
         }else group.push(node);
       }
       flush();
@@ -5339,10 +5352,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       }
     }catch{}
   }
-  let forwardSelection=null,forwardDialogSource=null,forwardDialogEpoch=0,forwardPostingEpoch=null,forwardProtocolVersion=0;
+  let forwardSelection=null,forwardDialogSource=null,forwardDialogEpoch=0,forwardPostingEpoch=null,forwardProtocolVersion=0,forwardPrepareSupported=false,forwardPreparingEpoch=null,forwardPrepared=null;
   let forwardLocalKey=0;
   function forwardMessageKey(item){return item.dataset.messageId||(item.dataset.forwardKey||=(++forwardLocalKey).toString())}
-  function selectableForwardMessages(){return [...$('messages').querySelectorAll('.bubble'),...$('live').querySelectorAll('.bubble')].filter(item=>['user','assistant'].includes(item.dataset.role)&&item._rawText&&!item.classList.contains('streaming'))}
+  function selectableForwardMessages(){return [...$('messages').querySelectorAll('.bubble'),...$('live').querySelectorAll('.bubble')].filter(item=>['user','assistant'].includes(item.dataset.role)&&(item._rawText||item._attachments?.length)&&item.dataset.messageId&&!item.classList.contains('streaming'))}
   function clearForwardSelection(){
     forwardSelection=null;forwardDialogSource=null;forwardDialogEpoch++;
     if($('forwardDialog').open)$('forwardDialog').close();
@@ -5373,7 +5386,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         check.onchange=()=>{if(!forwardSelection)return;if(check.checked)forwardSelection.keys.add(key);else forwardSelection.keys.delete(key);renderForwardSelection()};
       }
       const selected=forwardSelection.keys.has(key);
-      if(selected)forwardSelection.messages.set(key,{id:key,role:item.dataset.role,text:item._rawText});else forwardSelection.messages.delete(key);
+      if(selected)forwardSelection.messages.set(key,{id:key,role:item.dataset.role,text:item._rawText||'',attachments:item._attachments||[]});else forwardSelection.messages.delete(key);
       label.querySelector('input').checked=selected;item.classList.toggle('forward-selected',selected);
     }
     const count=active?forwardSelection.keys.size:0;
@@ -5397,29 +5410,93 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(current&&legal(current))select.value=current;
     else if(!forwardSelection?.recipientManual&&final&&legal(data.preferred_recipient))select.value=data.preferred_recipient;
     if(final){
-      inboxUsersCache=users;forwardProtocolVersion=data.forward_capabilities?.version||0;
+      inboxUsersCache=users;forwardProtocolVersion=data.forward_capabilities?.version||0;forwardPrepareSupported=data.forward_capabilities?.prepare===true;
       if(forwardSelection)forwardSelection.recipient=select.value;
       const ranked=data.recipient_history?.find(item=>item.recipient===select.value);
       $('forwardHistoryNote').textContent=data.history_warning||(forwardSelection?.recipientManual?(select.value?'已手动选择：'+select.selectedOptions[0].text+'，确认后才会发送':'请选择接收用户，尚未发送'):(ranked?'常用接收人：'+select.selectedOptions[0].text+' · 成功转发 '+ranked.successes+' 次':'暂无可用的成功转发记录，请手动选择接收用户'));
-      if(forwardProtocolVersion!==1)$('forwardError').textContent='当前服务尚不支持可确认的转发，请更新服务后重试';
+      if(forwardProtocolVersion!==1||!forwardPrepareSupported)$('forwardError').textContent='当前服务尚不支持完整附件转发预览，请更新服务后重试';
     }else $('forwardHistoryNote').textContent='正在读取常用接收人…';
     const busy=forwardPostingEpoch===epoch;
-    select.disabled=busy||!users.length;$('forwardSend').disabled=busy||!users.length||forwardProtocolVersion!==1;
+    select.disabled=busy||!users.length;updateForwardReady();
     if(!users.length){select.add(new Option('暂无其他用户',''));$('forwardError').textContent='当前平台上没有其他可转发的用户'}
   }
   async function openForwardDialog(text){
-    const epoch=++forwardDialogEpoch;forwardProtocolVersion=0;
-    forwardDialogSource={machine:currentMachine,machineEpoch,threadId:selectedThread?.id||'',title:selectedThread?.title||''};
+    const epoch=++forwardDialogEpoch;forwardProtocolVersion=0;forwardPrepareSupported=false;forwardPrepared=null;
+    forwardDialogSource={machine:currentMachine,sourceMachine:selectedThread?._machine||currentMachine||machines[0]?.id||'',machineEpoch,threadId:selectedThread?.id||'',title:selectedThread?.title||''};
     $('forwardSend').textContent='确认转发';
-    $('forwardPreview').value=text;$('forwardNote').value=forwardSelection?.note||'';$('forwardError').textContent='';
+    $('forwardPreview').value=text;$('forwardPackage').replaceChildren();$('forwardPrepareStatus').textContent='正在核对源消息与附件…';$('forwardPrepare').disabled=true;$('forwardNote').value=forwardSelection?.note||'';$('forwardError').textContent='';
     for(const id of ['forwardClose','forwardCancel','forwardPreview','forwardNote'])$(id).disabled=false;
     $('forwardCancel').textContent='返回继续选择';
     const select=$('forwardTo');select.replaceChildren(new Option('正在读取用户…',''));select.disabled=true;
     $('forwardSend').disabled=true;$('forwardDialog').showModal();$('forwardDialog').focus({preventScroll:true});
     if(inboxUsersCache)renderForwardUsers({users:inboxUsersCache},epoch);
-    try{renderForwardUsers(await api('/api/inbox/users'),epoch,true)}
+    try{renderForwardUsers(await api('/api/inbox/users'),epoch,true);if(epoch===forwardDialogEpoch&&forwardPrepareSupported)await prepareForward(epoch)}
     catch(error){if(epoch===forwardDialogEpoch&&$('forwardDialog').open){$('forwardHistoryNote').textContent='暂时无法读取常用接收人';$('forwardError').textContent='读取用户列表失败：'+error.message}}
   }
+  function forwardIds(){return forwardSelection?.order.filter(key=>forwardSelection.keys.has(key))||[]}
+  function forwardKey(){return JSON.stringify([forwardDialogSource?.sourceMachine,forwardDialogSource?.threadId,[...forwardIds()].sort()])}
+  function updateForwardReady(){
+    const busy=forwardPostingEpoch===forwardDialogEpoch||forwardPreparingEpoch===forwardDialogEpoch;
+    const omitted=forwardSelection?.omitted||new Set();
+    const failed=forwardPrepared?.package?.issues?.some(issue=>!omitted.has(issue.id));
+    $('forwardSend').disabled=busy||!inboxUsersCache?.length||forwardProtocolVersion!==1||!forwardPrepareSupported||!forwardPrepared||failed;
+    $('forwardPrepare').disabled=busy||!forwardPrepareSupported||forwardSelection?.operation?.uncertain===true;
+  }
+  function forwardAssetCard(asset,url,expired=false){
+    const card=document.createElement('div');card.className='forward-package-asset';card.dataset.attachmentId=asset.id;
+    const name=document.createElement('strong');name.textContent=asset.name;card.append(name);
+    const size=document.createElement('small');size.textContent=asset.size<1024?asset.size+' B':(asset.size/1024).toFixed(1)+' KiB';card.append(size);
+    if(expired){const notice=document.createElement('span');notice.textContent='附件已过保留期，请联系发送者重新转发';card.append(notice);return card}
+    if(asset.kind==='image'){
+      const img=document.createElement('img'),state=document.createElement('small'),retry=document.createElement('button');
+      img.alt=asset.name;img.loading='lazy';state.textContent='图片加载中…';retry.type='button';retry.textContent='重试图片';retry.hidden=true;
+      img.onload=()=>{state.textContent='';retry.hidden=true};img.onerror=()=>{state.textContent='图片暂不可用，请重试或重新准备';retry.hidden=false};
+      retry.onclick=()=>{state.textContent='图片加载中…';retry.hidden=true;img.src=url+'?retry='+Date.now()};img.src=url;card.append(img,state,retry);
+    }
+    const link=document.createElement('a');link.href=url;link.download=asset.name;link.textContent='下载 '+asset.name;card.append(link);return card;
+  }
+  function renderForwardPackage(){
+    const box=$('forwardPackage');box.replaceChildren();if(!forwardPrepared)return;
+    const pkg=forwardPrepared.package,omitted=forwardSelection.omitted||=new Set();
+    for(const [index,message] of pkg.messages.entries()){
+      const section=document.createElement('section');section.className='forward-package-message';
+      const title=document.createElement('strong');title.textContent='消息 '+(index+1)+' · '+(message.role==='user'?'用户':'助手');section.append(title);
+      for(const id of message.attachments||[]){
+        const asset=pkg.assets.find(item=>item.id===id),issue=pkg.issues.find(item=>item.id===id);
+        if(!asset&&!issue)continue;
+        const card=asset?forwardAssetCard(asset,'/api/inbox/drafts/'+forwardPrepared.id+'/attachments/'+id):document.createElement('div');card.classList.add('forward-package-asset');
+        if(issue){const error=document.createElement('span');error.textContent=issue.name+'：'+issue.error;card.append(error)}
+        const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=omitted.has(id);check.setAttribute('aria-label','不携带 '+(asset?.name||issue.name));
+        card.dataset.omitted=String(check.checked);check.disabled=forwardSelection.operation?.uncertain===true;
+        check.onchange=()=>{if(check.checked)omitted.add(id);else omitted.delete(id);renderForwardPackage();updateForwardReady()};
+        label.append(check,document.createTextNode('明确不携带此项'));card.append(label);section.append(card);
+      }
+      box.append(section);
+    }
+    $('forwardPrepareStatus').textContent=pkg.issues.some(issue=>!omitted.has(issue.id))?'存在不可用附件，请重试准备，或明确勾选不携带的项目后再确认。':'已核对 '+pkg.messages.length+' 条消息 · '+pkg.assets.filter(asset=>!omitted.has(asset.id)).length+' 个附件。仅最终确认才发送；预览暂存 1 小时，接收后会显示附件到期时间。';
+  }
+  async function prepareForward(epoch,refresh=false){
+    const owner=forwardSelection,source=forwardDialogSource,key=forwardKey();if(!owner||!source)return;
+    if(owner.operation?.uncertain&&owner.preview?.key!==key){$('forwardError').textContent='上一次转发结果尚未确认，请恢复原选择并核对后重试';return}
+    if(refresh&&owner.operation?.uncertain)return;
+    if(owner.preview?.key===key&&(owner.preview.expires_at*1000>Date.now()||owner.operation?.uncertain)&&!refresh){forwardPrepared=owner.preview;renderForwardPackage();updateForwardReady();return}
+    if(owner.preparation?.key!==key)owner.omitted=new Set();
+    const intent=JSON.stringify([key,[...(owner.omitted||[])].sort()]);
+    if(refresh||owner.preparation?.intent!==intent)owner.preparation={key,intent,id:newAttachmentId()};
+    if(refresh){owner.preview=null;forwardPrepared=null;$('forwardPackage').replaceChildren()}
+    const request=owner.preparation;forwardPreparingEpoch=epoch;updateForwardReady();
+    $('forwardPrepareStatus').textContent='正在从源机器核对消息、复制附件…';$('forwardError').textContent='';
+    try{
+      const draft=await api('/api/inbox/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:request.id,source_machine_id:source.sourceMachine,source_thread_id:source.threadId,message_ids:forwardIds(),omit_ids:[...(owner.omitted||[])]})});
+      if(epoch!==forwardDialogEpoch||owner!==forwardSelection||source.machineEpoch!==machineEpoch||key!==forwardKey())return;
+      if(!draft.id||!Array.isArray(draft.package?.messages)||!Array.isArray(draft.package.assets)||!Array.isArray(draft.package.issues))throw new Error('服务未确认完整附件预览');
+      forwardPrepared=owner.preview={...draft,key};
+      $('forwardPreview').value=draft.package.messages.map((item,index)=>'[消息 '+(index+1)+' · '+(item.role==='user'?'用户':'助手')+']\n'+item.text).join('\n\n');
+      renderForwardPackage();
+    }catch(error){if(epoch===forwardDialogEpoch){forwardPrepared=null;$('forwardPrepareStatus').textContent='附件准备未完成，尚未发送';$('forwardError').textContent='准备失败：'+error.message}}
+    finally{if(forwardPreparingEpoch===epoch)forwardPreparingEpoch=null;if(epoch===forwardDialogEpoch)updateForwardReady()}
+  }
+  $('forwardPrepare').onclick=()=>void prepareForward(forwardDialogEpoch,true);
   $('forwardTo').onchange=()=>{if(forwardSelection){forwardSelection.recipient=$('forwardTo').value;forwardSelection.recipientManual=true}$('forwardHistoryNote').textContent=$('forwardTo').value?'已手动选择：'+$('forwardTo').selectedOptions[0].text+'，确认后才会发送':'请选择接收用户，尚未发送'};
   $('forwardNote').oninput=()=>{if(forwardSelection)forwardSelection.note=$('forwardNote').value};
   function closeForwardPreview(){if(forwardPostingEpoch===forwardDialogEpoch)return;forwardDialogEpoch++;$('forwardDialog').close()}
@@ -5430,17 +5507,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const source=forwardDialogSource,epoch=forwardDialogEpoch;
     const current=()=>epoch===forwardDialogEpoch&&source?.machineEpoch===machineEpoch&&source.machine===currentMachine&&source.threadId===(selectedThread?.id||'');
     if(!source||!current())return;
-    const to=$('forwardTo').value,text=$('forwardPreview').value.trim(),note=$('forwardNote').value.trim();
+    const to=$('forwardTo').value,note=$('forwardNote').value.trim();
     if(!to){$('forwardError').textContent='请选择接收用户';return}
-    if(!text){$('forwardError').textContent='转发内容不能为空';return}
-    const payload={to,text,note,source_title:source.title,source_thread_id:source.threadId,source_machine_id:source.machine||''};
+    if(!forwardPrepared||forwardPrepared.key!==forwardKey()){$('forwardError').textContent='请先准备完整的消息与附件预览';return}
+    const payload={to,note,draft_id:forwardPrepared.id,omit_ids:[...(forwardSelection.omitted||[])].sort()};
     const owner=forwardSelection||source,semantic=JSON.stringify(payload);
     let operation=owner.operation;
     if(operation?.uncertain&&operation.semantic!==semantic){$('forwardError').textContent='上一次转发结果尚未确认，不能把重试改为另一份内容；请先核对原接收人的收件箱';return}
     if(!operation||operation.semantic!==semantic)operation=owner.operation={id:newAttachmentId(),semantic,uncertain:false};
     payload.request_id=operation.id;forwardPostingEpoch=epoch;
     $('forwardError').textContent='';$('forwardSend').disabled=true;$('forwardSend').textContent='转发中…';
-    for(const id of ['forwardClose','forwardCancel','forwardTo','forwardNote','forwardPreview'])$(id).disabled=true;
+    for(const id of ['forwardClose','forwardCancel','forwardTo','forwardNote','forwardPreview','forwardPrepare'])$(id).disabled=true;
+    for(const check of $('forwardPackage').querySelectorAll('input'))check.disabled=true;
     try{
       let accepted;
       try{
@@ -5459,7 +5537,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(forwardPostingEpoch===epoch)forwardPostingEpoch=null;
       if(current()){
         for(const id of ['forwardClose','forwardCancel','forwardNote','forwardPreview'])$(id).disabled=false;
-        $('forwardTo').disabled=!inboxUsersCache?.length;$('forwardSend').disabled=!inboxUsersCache?.length||forwardProtocolVersion!==1;$('forwardSend').textContent='确认转发';
+        $('forwardTo').disabled=!inboxUsersCache?.length;$('forwardSend').textContent='确认转发';renderForwardPackage();updateForwardReady();
       }
     }
   };
@@ -5497,6 +5575,44 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
     if(selectedThread&&[...select.options].some(o=>o.value===selectedThread.id))select.value=selectedThread.id;
   }
+  function renderReceivedPackage(box,msg){
+    box.replaceChildren();box.className='inbox-detail-body';
+    const pkg=msg.forward_package,assets=messageAssets(pkg.assets),expired=msg.attachments_expired===true;
+    const parser=window.markdownit?.({html:false,breaks:true,linkify:false});
+    if(parser){const validate=parser.validateLink;parser.validateLink=href=>/^file:/i.test(href)||validate(href)}
+    const compare=value=>{try{return decodeURIComponent(value).replace(/\\/g,'/')}catch{return value}};
+    const assetUrl=id=>'/api/inbox/'+encodeURIComponent(msg.id)+'/attachments/'+id;
+    for(const [index,message] of pkg.messages.entries()){
+      const section=document.createElement('section');section.className='forward-package-message';
+      const title=document.createElement('strong');title.textContent='消息 '+(index+1)+' · '+(message.role==='user'?'用户':'助手');section.append(title);
+      const content=document.createElement('div');content.className=message.role==='user'?'':'markdown';content.style.whiteSpace=message.role==='user'?'pre-wrap':'normal';
+      if(message.role==='user'||!parser)content.textContent=message.text;
+      else{
+        // Keep source URLs inert until every resource has been replaced with a
+        // recipient-owned endpoint or an explicit unavailable label.
+        const template=document.createElement('template');template.innerHTML=parser.render(message.text);
+        for(const element of template.content.querySelectorAll('a,img')){
+          const href=element.getAttribute(element.tagName==='IMG'?'src':'href')||'';
+          const mapping=(message.links||[]).find(link=>compare(link.href)===compare(href));
+          const asset=mapping&&assets.find(item=>item.id===mapping.attachment_id&&(message.attachments||[]).includes(item.id));
+          if(asset&&!expired){
+            if(element.tagName==='IMG'){
+              const link=document.createElement('a');link.href=assetUrl(asset.id);link.download=asset.name;link.textContent=element.alt||asset.name;element.replaceWith(link);
+            }else{element.href=assetUrl(asset.id);element.download=asset.name}
+          }else if(element.tagName==='A'&&/^(https?:|mailto:)/i.test(href)){
+            element.target='_blank';element.rel='noopener noreferrer';
+          }else{
+            const label=document.createElement('span');label.textContent=(element.alt||element.textContent||'文件链接')+'（'+(expired&&asset?'附件已过期':'未随消息携带')+'）';element.replaceWith(label);
+          }
+        }
+        content.append(template.content);
+      }
+      section.append(content);
+      for(const id of message.attachments||[]){const asset=assets.find(item=>item.id===id);if(asset)section.append(forwardAssetCard(asset,assetUrl(id),expired))}
+      box.append(section);
+    }
+    if(msg.attachments_expires_at&&!expired){const expiry=document.createElement('p');expiry.className='goal-cap-note';expiry.textContent='附件保留至 '+new Date(msg.attachments_expires_at*1000).toLocaleString()+'，删除消息也会删除其附件副本。';box.append(expiry)}
+  }
   async function openInboxDetail(msg){
     activeInboxMsg=msg;
     $('inboxTitle').textContent='消息详情';
@@ -5506,7 +5622,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('inboxDetailNote').textContent=msg.note?'附言：'+msg.note:'';
     $('inboxDetailNote').classList.toggle('hidden',!msg.note);
     const body=$('inboxDetailBody');
-    if(markdown){body.className='inbox-detail-body markdown';body.innerHTML=markdown.render(msg.text)}
+    if(msg.forward_package?.version===1&&Array.isArray(msg.forward_package.messages))renderReceivedPackage(body,msg);
+    else if(markdown){body.className='inbox-detail-body markdown';body.innerHTML=markdown.render(msg.text)}
     else{body.className='inbox-detail-body';body.textContent=msg.text}
     renderInboxAgentBanner(msg);
     $('inboxError').textContent='';

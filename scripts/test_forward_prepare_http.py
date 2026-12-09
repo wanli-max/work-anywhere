@@ -52,6 +52,13 @@ class ForwardPrepareHTTPTests(unittest.TestCase):
         received = self.call('/api/inbox', user='bob')[1]['messages'][0]
         self.assertEqual(received['agent']['status'], 'need_human', 'never invoke text-only agent for a package')
         self.fx.hook.assert_not_called()
+        import super_agent
+        with patch.object(super_agent, 'call_router_llm', side_effect=AssertionError('must not route text without its attachments')), \
+                patch.object(super_agent, '_update_inbox_agent_state') as update:
+            result = super_agent.route_inbox_message('bob', received, store=None, lookup_workspace=None,
+                workspace_machines_fn=None, bridge_request_fn=None, team_store=None,
+                machine_names=None, archive_store=None)
+        self.assertEqual(result['status'], 'need_human'); update.assert_called_once()
         for asset, raw in zip(received['forward_package']['assets'], expected):
             path = '/api/inbox/' + sent['id'] + '/attachments/' + asset['id']
             self.assertEqual(self.call(path, user='bob')[1], raw)
