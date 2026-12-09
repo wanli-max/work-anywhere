@@ -3,8 +3,8 @@ const {spawn}=require('child_process'),readline=require('readline'),assert=requi
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const observedWithin=promise=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('controlled interrupt request was not observed')),7000);promise.then(value=>{clearTimeout(timer);resolve(value)},error=>{clearTimeout(timer);reject(error)})});
 (async()=>{
- for(const layout of ['cli','desktop']){
-  const child=spawn(process.env.PYTHON||'python',['-u','scripts/test_current_turn_interrupt.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,CURRENT_LAYOUT:layout}});
+ for(const layout of (process.env.CURRENT_BACKEND==='gemini-standalone'?['gemini-standalone']:['cli','desktop'])){
+  const child=spawn(process.env.PYTHON||'python',['-u',layout==='gemini-standalone'?'scripts/test_gemini_standalone_interrupt.py':'scripts/test_current_turn_interrupt.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,CURRENT_LAYOUT:layout}});
   let stderr='';child.stderr.on('data',chunk=>stderr+=chunk);const values=[],waiters=[];
   readline.createInterface({input:child.stdout}).on('line',line=>{try{const value=JSON.parse(line);if(waiters.length)waiters.shift()(value);else values.push(value)}catch{}});
   const next=()=>values.length?Promise.resolve(values.shift()):new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('fixture timeout: '+stderr.slice(-2000))),12000);waiters.push(value=>{clearTimeout(timer);resolve(value)})});
@@ -17,7 +17,7 @@ const observedWithin=promise=>new Promise((resolve,reject)=>{const timer=setTime
     const context=await browser.newContext({viewport:{width,height:900}});
     await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/',httpOnly:true,sameSite:'Lax'}]);
     const page=await context.newPage();page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
-    await page.addInitScript(()=>{localStorage.setItem('workanywhere-provider','claude');localStorage.setItem('workanywhere-send-mode','direct')});
+    await page.addInitScript(provider=>{localStorage.setItem('workanywhere-provider',provider);localStorage.setItem('workanywhere-send-mode','direct')},layout==='gemini-standalone'?'gemini':'claude');
     await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();
     await page.waitForFunction(()=>document.querySelector('#send').dataset.mode==='stop');
     const imageId=crypto.randomBytes(16).toString('hex');
