@@ -8,6 +8,7 @@ Reads paths, port, device name, and project directories from
 
 import hmac
 import copy
+import queue_edit
 import json
 import os
 import queue
@@ -319,7 +320,7 @@ class GeminiBridge:
                     "provider": "gemini", "status": {"type": "active" if active else "idle"},
                     "runtime_phase": "running" if running else "waiting" if waiting else "idle",
                     "queued_count": sum(1 for j in jobs if j.get("status") == "waiting"),
-                    "can_accept_input": True, "can_cancel_queued": True, "can_edit_queued": False, "cwd": resolved,
+                    "can_accept_input": True, "can_cancel_queued": True, "can_edit_queued": True, "cwd": resolved,
                 })
         result = list(roots.values())
         if desktop_bucket["threads"]:
@@ -386,13 +387,26 @@ class GeminiBridge:
             queued = []
             for job in sorted(self.state['jobs'].values(), key=lambda row: row.get('created_at', 0)):
                 if job.get('thread_id') == thread_id and job.get('status') == 'waiting':
-                    queued.append({'id': job['id'], 'preview': self.user_text(job), 'attachments': job.get('attachments', [])})
+                    queued.append({'id': job['id'], 'preview': self.user_text(job), 'version': job.get('edit_version', 0), 'attachments': job.get('attachments', [])})
                     messages.append({'id': job['id'] + ':user', 'role': 'user', 'text': self.user_text(job),
                                      'attachments': job.get('attachments', [])})
                     messages.append({'id': job['id'] + ':waiting', 'role': 'system', 'text': '任务已收到，等待执行'})
         end = len(messages) if not cursor else min(len(messages), int(cursor))
         start = max(0, end - limit * 10)
         return {"messages": messages[start:end], "next_cursor": str(start) if start else None, "queued_instructions": queued}
+
+    def edit_waiting_job(self, job_id, payload=None):
+        with self.lock:
+            job = self.state['jobs'].get(job_id)
+            if payload is None: return queue_edit.snapshot(job, self.user_text)
+            updated = queue_edit.candidate(job, payload, self.user_text)
+            revision = self.state.get('revision', 0) + 1
+            durable = {**self.state, 'jobs': {**self.state['jobs'], job_id: updated}, 'revision': revision}
+            queue_edit.atomic_json(STATE_FILE, durable)
+            self.state['jobs'][job_id], self.state['revision'] = updated, revision
+            self.lock.notify_all()
+            self._notify({'history': True, 'jobs': True})
+            return queue_edit.snapshot(updated, self.user_text)
 
     def submit(self, thread_id: str | None, cwd: str, prompt: str, model: str | None, mode: str, *, bundle=None) -> dict:
         chosen_model = model or "default"
@@ -490,6 +504,7 @@ class GeminiBridge:
             fork_ctx = item.get("fork_context") if not resume else None
             self._save()
         process = stop_watchdog = result = None
+        stderr_worker = None
         chunks: list[str] = []
         live_id = job["id"] + ":live"
         try:
@@ -516,7 +531,8 @@ class GeminiBridge:
                 except OSError:
                     pass
 
-            threading.Thread(target=drain_stderr, daemon=True).start()
+            stderr_worker = threading.Thread(target=drain_stderr, daemon=True)
+            stderr_worker.start()
             with self.lock:
                 self.processes[thread_id] = process
             timed_out = False
@@ -640,6 +656,12 @@ class GeminiBridge:
         finally:
             if stop_watchdog:
                 stop_watchdog.set()
+            if process and process.poll() is not None:
+                if stderr_worker: stderr_worker.join(timeout=1)
+                for stream in (process.stdout, process.stderr if not stderr_worker or not stderr_worker.is_alive() else None):
+                    if stream:
+                        try: stream.close()
+                        except OSError: pass
             with self.lock:
                 if self.processes.get(thread_id) is process:
                     self.processes.pop(thread_id, None)
@@ -675,6 +697,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            if queue_edit.handle(self, url.path, BRIDGE.edit_waiting_job): return
             file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
             if file_match:
                 with BRIDGE.lock:
@@ -751,6 +774,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if queue_edit.handle(self, urlsplit(self.path).path, BRIDGE.edit_waiting_job, post=True): return
         m = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
         if m:
             cancelled = BRIDGE.stop_thread(m.group(1))
@@ -788,13 +812,19 @@ class Handler(BaseHTTPRequestHandler):
             jid, action = m.groups()
             with BRIDGE.lock:
                 job = BRIDGE.state["jobs"].get(jid)
+                if job and action == 'cancel' and job.get('status') == 'cancelled':
+                    return self.send_json(200, {'job_id': jid, 'status': 'cancelled'})
                 if not job or job.get("status") != "waiting":
                     return self.send_json(409, {"error": "这条指令已开始执行或已移出队列"})
+                previous = copy.deepcopy(BRIDGE.state)
                 if action == "cancel":
                     job.update(status="cancelled", finished_at=time.time())
                 else:
                     job["created_at"] = 0
-                BRIDGE._save()
+                try: BRIDGE._save()
+                except OSError:
+                    BRIDGE.state = previous
+                    return self.send_json(503, {'error': '无法保存队列状态，请同步后重试'})
                 return self.send_json(200, {"job_id": jid, "status": job["status"]})
         quick_chat = self.path == "/quick-chat"
         new_m = re.fullmatch(r"/projects/([0-9a-f-]{36})/threads", self.path)

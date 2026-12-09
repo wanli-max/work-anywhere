@@ -3,8 +3,9 @@ const {spawn}=require('child_process'),readline=require('readline'),fs=require('
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
  const desktop=process.env.ASSET_BACKEND==='desktop';
- const gemini=process.env.ASSET_BACKEND==='gemini';
- const child=spawn(process.env.PYTHON||'python',['-u',gemini?'scripts/test_gemini_queue_edit.py':desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,ASSET_BACKEND:gemini?'gemini':desktop?'desktop':'codex'}});
+ const standalone=process.env.ASSET_BACKEND==='gemini-standalone';
+ const gemini=standalone||process.env.ASSET_BACKEND==='gemini';
+ const child=spawn(process.env.PYTHON||'python',['-u',standalone?'scripts/test_gemini_standalone_attachments.py':gemini?'scripts/test_gemini_queue_edit.py':desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe'],env:{...process.env,ASSET_BACKEND:gemini?'gemini':desktop?'desktop':'codex'}});
  let stderr='';child.stderr.on('data',data=>stderr+=data);let browser;
  const fixture=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr)),15000);readline.createInterface({input:child.stdout}).once('line',line=>{clearTimeout(timer);resolve(JSON.parse(line))})});
  try{
@@ -51,7 +52,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(()=>!document.querySelector('#queueEditSave').disabled);
    assert((await page.locator('#queueEditLatest').innerText()).includes('另一页面已更新'));
    assert.equal(await page.locator('#queueEditText').inputValue(),'我的未保存冲突草稿');
-   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/queue-edit-'+(gemini?'gemini-':desktop?'desktop-':'cli-')+width+'.png',animations:'disabled'})}
+   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/queue-edit-'+(standalone?'gemini-standalone-':gemini?'gemini-':desktop?'desktop-':'cli-')+width+'.png',animations:'disabled'})}
    const bounds=await page.locator('#queueEditDialog').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=width+1&&bounds.y>=0&&bounds.y+bounds.height<=901);
    await page.click('#queueEditSave');await page.waitForFunction(()=>!document.querySelector('#queueEditDialog').open);
    assert.equal((await read()).text,'我的未保存冲突草稿');await entry.click();await page.waitForFunction(()=>!document.querySelector('#queueEditText').disabled);
@@ -94,11 +95,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     const message=page.locator('[data-message-id="'+job.job_id+':user"]');
     assert.equal(await message.locator('.message-body').innerText(),'已完成图片原文');
     assert((await message.innerText()).includes('文件工具'));
-    if(process.env.TEST_SCREENSHOTS)await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/gemini-structured-history-'+width+'.png',fullPage:true});
+    if(process.env.TEST_SCREENSHOTS)await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/gemini-'+(standalone?'standalone-':'')+'structured-history-'+width+'.png',fullPage:true});
    }
    assert.deepEqual(errors,[]);await context.close();
   }
-  console.log('PASS queue edit real HTTP '+(gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save and lost-response recovery');
+  console.log('PASS queue edit real HTTP '+(standalone?'standalone Gemini':gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save and lost-response recovery');
  }catch(error){console.error(stderr.slice(-2500));throw error}
  finally{if(browser)await browser.close();child.stdin.end('{"op":"stop"}\n');await new Promise(resolve=>{if(child.exitCode!==null)return resolve();const timer=setTimeout(()=>{child.kill();resolve()},8000);child.once('exit',()=>{clearTimeout(timer);resolve()})})}
 })().catch(error=>{console.error(error);process.exitCode=1});

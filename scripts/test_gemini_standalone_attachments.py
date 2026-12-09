@@ -1,7 +1,6 @@
 """Standalone Gemini HTTP/storage, isolated HOME and synthetic executor only."""
 import base64
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -70,23 +69,85 @@ class StandaloneAttachments(unittest.TestCase):
         document = b'%PDF-synthetic standalone bytes'
         payload['files'] = [{'id': 'b'*32, 'name': '报告.pdf', 'data': 'data:application/pdf;base64,' + base64.b64encode(document).decode()}]
         accepted = self.call('/threads/' + TID + '/turns', payload)[1]
+        import sys
+        payload['text'] = '编辑后由真实合成子进程接收'
+        self.assertEqual(self.call('/jobs/' + accepted['job_id'] + '/edit', {
+            'thread_id': TID, 'version': 0, 'text': payload['text']})[0], 200)
         job = self.bridge.state['jobs'][accepted['job_id']]
-        captured = []
-        class Process:
-            stdout = io.StringIO(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done'}}) + '\n')
-            stderr = io.StringIO('')
-            def wait(self, timeout=None): return 0
-            def poll(self): return 0
-        def start(command, **kwargs): captured.append(command); return Process()
-        with patch.object(self.module.subprocess, 'CREATE_NO_WINDOW', 0, create=True), patch.object(self.module.subprocess, 'Popen', side_effect=start):
+        captured = self.root / 'received-argv.json'
+        script = self.root / 'synthetic_agy.py'
+        script.write_text("import json,sys\nfrom pathlib import Path\nPath(" + repr(str(captured)) + ").write_text(json.dumps(sys.argv[1:],ensure_ascii=False),encoding='utf-8')\nprint(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'done'}}),flush=True)\n", encoding='utf-8')
+        real_popen = self.module.subprocess.Popen
+        def start(command, **kwargs): return real_popen([sys.executable, str(script), *command[1:]], **kwargs)
+        with patch.object(self.module.subprocess, 'CREATE_NO_WINDOW', getattr(self.module.subprocess, 'CREATE_NO_WINDOW', 0), create=True), patch.object(self.module.subprocess, 'Popen', side_effect=start):
             self.bridge._execute(job)
         self.assertEqual(job['status'], 'completed', job.get('error'))
-        self.assertIn('[Work Anywhere 图片附件]', captured[0][2])
+        received = json.loads(captured.read_text(encoding='utf-8'))
+        self.assertEqual(received[0], '-p'); self.assertTrue(received[1].startswith(payload['text']))
+        self.assertIn('[Work Anywhere 图片附件]', received[1])
         row = self.call('/threads/' + TID)[1]['messages'][0]
         self.assertEqual(row['text'], payload['text']); self.assertEqual(len(row['attachments']), 2)
         code, raw, headers = self.call('/threads/' + TID + '/attachments/' + 'b'*32)
         self.assertEqual(code, 200); self.assertEqual(raw, document)
         self.assertTrue(headers['Content-Disposition'].startswith('attachment'))
+
+    def test_waiting_edit_conflicts_persistence_and_atomic_failure(self):
+        accepted = self.call('/threads/' + TID + '/turns', self.payload())[1]
+        jid = accepted['job_id']; path = '/jobs/' + jid + '/edit'
+        code, before, _ = self.call(path); self.assertEqual(code, 200, before)
+        old = dict(self.bridge.state['jobs'][jid])
+        changed = {'thread_id': TID, 'text': '编辑后的原文', 'version': 0}
+        self.assertEqual(self.call(path, changed)[0], 200)
+        job = self.module.GeminiBridge().state['jobs'][jid]
+        self.assertEqual(job['draft_text'], changed['text'])
+        for field in ('id', 'thread_id', 'created_at', 'attachments'):
+            self.assertEqual(job[field], old[field])
+        self.assertEqual(job['input_text'][len(changed['text']):], old['input_text'][len(before['text']):])
+        self.assertEqual(self.call(path, changed)[0], 409)
+        self.assertEqual(self.call(path, {**changed, 'version': 1, 'thread_id': 'other'})[0], 409)
+        self.assertEqual(self.call(path, {**changed, 'version': 1, 'text': 'x'*32001})[0], 400)
+        with patch.object(self.module.queue_edit, 'atomic_json', side_effect=OSError('synthetic disk failure')):
+            self.assertEqual(self.call(path, {**changed, 'version': 1, 'text': 'not saved'})[0], 503)
+        self.assertEqual(self.call(path)[1]['text'], changed['text'])
+        with patch.object(self.bridge, '_save', side_effect=OSError('synthetic cancel disk failure')):
+            self.assertEqual(self.call('/jobs/' + jid + '/cancel', {})[0], 503)
+        self.assertEqual(self.call(path)[1]['text'], changed['text'])
+        self.assertEqual(self.call(path, token='wrong')[0], 403)
+        self.assertEqual(self.call('/jobs/'+'f'*32+'/edit')[0], 404)
+        with self.bridge.lock: self.bridge.state['jobs'][jid]['status'] = 'running'
+        self.assertEqual(self.call(path, {**changed, 'version': 1})[0], 409)
+
+    def test_edit_cancel_race_does_not_restore_canceled_job(self):
+        from concurrent.futures import ThreadPoolExecutor
+        accepted = self.call('/threads/' + TID + '/turns', self.payload())[1]
+        jid = accepted['job_id']; barrier = threading.Barrier(2)
+        def action(suffix, payload):
+            barrier.wait(); return self.call('/jobs/' + jid + suffix, payload)[0]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            edit = pool.submit(action, '/edit', {'thread_id': TID, 'text': 'race edit', 'version': 0})
+            cancel = pool.submit(action, '/cancel', {})
+            self.assertIn(edit.result(), (200,409)); self.assertEqual(cancel.result(), 200)
+        self.assertEqual(self.module.GeminiBridge().state['jobs'][jid]['status'], 'cancelled')
+        self.assertEqual(self.call('/jobs/' + jid + '/cancel', {})[0], 200)
+        self.assertEqual(self.call('/jobs/' + jid + '/edit')[0], 409)
+
+    def test_claim_edit_race_uses_one_consistent_version(self):
+        from concurrent.futures import ThreadPoolExecutor
+        accepted = self.call('/threads/' + TID + '/turns', self.payload())[1]
+        jid = accepted['job_id']; barrier = threading.Barrier(2)
+        def claim():
+            barrier.wait()
+            with self.bridge.lock: return dict(self.bridge._claim_job())
+        def edit():
+            barrier.wait()
+            return self.call('/jobs/' + jid + '/edit', {'thread_id': TID, 'text': 'claimed edit', 'version': 0})[0]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed = pool.submit(claim); edited = pool.submit(edit)
+            result, code = claimed.result(), edited.result()
+        self.assertIn(code, (200,409)); self.assertEqual(result['id'], jid)
+        self.assertEqual(self.bridge.user_text(result), 'claimed edit' if code == 200 else self.payload()['text'])
+        self.assertEqual(self.call('/jobs/' + jid + '/cancel', {})[0], 409)
+        self.assertEqual(self.module.GeminiBridge().state['jobs'][jid]['status'], 'running')
 
     def test_attachment_only_and_storage_failure_rollback(self):
         accepted = self.call('/quick-chat', self.payload(''))[1]
