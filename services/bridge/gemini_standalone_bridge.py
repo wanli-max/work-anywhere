@@ -9,6 +9,7 @@ Reads paths, port, device name, and project directories from
 import hmac
 import copy
 import queue_edit
+import forward_export
 import json
 import os
 import queue
@@ -335,14 +336,16 @@ class GeminiBridge:
                 {"id": "claude", "name": "Claude Code", "ready": False},
             ],
             "projects": result, "online": True,
+            "shared_project_exports": 1, "message_image_exports": 1,
         }
 
-    def _native_history(self, item: dict) -> list[dict]:
+    def _native_history(self, item: dict, *, full_text=False, strict=False) -> list[dict]:
         native_path = item.get("native_path")
         if not native_path:
             return []
         db_path = Path(native_path).parent.parent / "conversation_summaries.db"
         if not db_path.is_file():
+            if strict: raise forward_export.ExportError(503, '原生历史暂不可用，未使用其他消息代替')
             return []
         records = []
         try:
@@ -361,21 +364,22 @@ class GeminiBridge:
                             text = raw[start:end].decode("utf-8", errors="replace").strip()
                             if text:
                                 records.append({
-                                    "id": f"{item['id']}:step:{step}", "role": role, "text": text[:30000],
+                                    "id": f"{item['id']}:step:{step}", "role": role, "text": text[:forward_export.MAX_TEXT + 1] if full_text else text[:30000],
                                     "phase": "final_answer" if role == "assistant" else None, "_step": step,
                                 })
         except (sqlite3.Error, OSError, ValueError):
+            if strict: raise forward_export.ExportError(503, '原生历史暂不可用，未使用其他消息代替') from None
             return []
         records.sort(key=lambda r: r.pop("_step"))
         return records
 
-    def history(self, thread_id: str, cursor: str | None, limit: int = 20) -> dict:
+    def history(self, thread_id: str, cursor: str | None, limit: int = 20, *, export_text=False) -> dict:
         with self.lock:
             item = self.state["threads"].get(thread_id)
             if not item:
                 raise KeyError("会话不存在")
             own = list(item.get("messages", []))
-            native = self._native_history(item) if item.get("native_path") else []
+            native = self._native_history(item, full_text=export_text, strict=export_text) if item.get("native_path") else []
             if native:
                 first_user = next((m["text"] for m in own if m.get("role") == "user"), None)
                 if first_user:
@@ -394,6 +398,47 @@ class GeminiBridge:
         end = len(messages) if not cursor else min(len(messages), int(cursor))
         start = max(0, end - limit * 10)
         return {"messages": messages[start:end], "next_cursor": str(start) if start else None, "queued_instructions": queued}
+
+    def export_forward(self, thread_id, payload):
+        wanted, _ = forward_export.selection(payload)
+        with self.lock:
+            source = self.state['threads'].get(thread_id)
+            if source is None: raise KeyError(thread_id)
+            thread = {**source, 'messages': [dict(row) for row in source.get('messages', [])]}
+            snapshots = {row['id']: dict(row) for job in self.state['jobs'].values()
+                         if job.get('thread_id') == thread_id and job.get('status') == 'completed'
+                         and isinstance(job.get('reply_snapshot'), dict)
+                         for row in [job['reply_snapshot']] if row.get('role') == 'assistant'
+                         and row.get('phase') == 'final_answer' and isinstance(row.get('id'), str)}
+        projects = self.projects_snapshot()['projects'] if payload.get('shared_scope') is not None else []
+        scope_root = forward_export.shared_root(payload, {**thread, 'provider': 'gemini'}, projects)
+        cursor, cursors, selected, found = None, set(), [], set()
+        own_ids = {row.get('id') for row in thread['messages']}
+        while True:
+            page = {'messages': thread['messages']} if set(wanted) <= own_ids else self.history(thread_id, cursor, 20, export_text=True)
+            current = []
+            for original in page.get('messages', []):
+                row = dict(original); mid = row.get('id', '')
+                match = re.fullmatch(r'([0-9a-f]{32}):user', mid)
+                row['_aliases'] = ['local:' + match[1]] if match else []
+                if mid in wanted or any(alias in wanted for alias in row['_aliases']):
+                    current.append(row); found.add(mid); found.update(row['_aliases'])
+            selected = current + selected
+            if set(wanted) <= found: break
+            cursor = page.get('next_cursor')
+            if not cursor: break
+            if cursor in cursors: raise forward_export.ExportError(503, '源历史分页未完成，请刷新后重试')
+            cursors.add(cursor)
+        for index, row in enumerate(selected):
+            full = snapshots.get(row.get('id'))
+            if full is not None:
+                if (row.get('role') != 'assistant' or row.get('phase') != 'final_answer'
+                        or not full.get('text', '').startswith(row.get('text', ''))):
+                    raise forward_export.ExportError(409, '源消息身份或正文已变化')
+                selected[index] = {**row, **full}
+        return forward_export.build(thread_id, selected, payload, asset_store(), thread.get('cwd'),
+            root=scope_root, title=thread.get('title', ''), allowed_roots=[] if scope_root else None,
+            frozen_root=scope_root, allow_local_links=payload.get('allow_local_links') is not False)
 
     def edit_waiting_job(self, job_id, payload=None):
         with self.lock:
@@ -647,6 +692,9 @@ class GeminiBridge:
                     ex["phase"] = "final_answer"
                 elif final:
                     item["messages"].append({"id": job["id"] + ":final", "role": "assistant", "phase": "final_answer", "text": final[:30000]})
+                if final:
+                    job['reply_snapshot'] = {'id': ex['id'] if ex else job['id'] + ':final', 'role': 'assistant',
+                                             'phase': 'final_answer', 'text': final[:forward_export.MAX_TEXT + 1]}
                 job.update(status="completed", final_message=(final[:4000] if final else ""), finished_at=time.time())
                 item["resumable"] = True
                 item.pop("fork_context", None)
@@ -774,6 +822,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if forward_export.handle(self, urlsplit(self.path).path, BRIDGE.export_forward): return
         if queue_edit.handle(self, urlsplit(self.path).path, BRIDGE.edit_waiting_job, post=True): return
         m = re.fullmatch(r"/threads/([0-9a-f-]{36})/stop", self.path)
         if m:

@@ -2,7 +2,8 @@
 const {spawn}=require('child_process'),readline=require('readline'),assert=require('assert'),fs=require('fs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const child=spawn('python',['-u','scripts/test_shared_source_outputs.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
+ const standalone=process.env.SHARED_SOURCE_BACKEND==='standalone';
+ const child=spawn('python',['-u',standalone?'scripts/test_gemini_standalone_attachments.py':'scripts/test_shared_source_outputs.py',standalone?'--shared-browser-fixture':'--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='',browser;child.stderr.on('data',s=>stderr+=s);const values=[],waiting=[];
  readline.createInterface({input:child.stdout}).on('line',s=>{try{const value=JSON.parse(s);if(waiting.length)waiting.shift()(value);else values.push(value)}catch{}});
  const next=()=>values.length?Promise.resolve(values.shift()):new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(stderr.slice(-2000))),15000);waiting.push(v=>{clearTimeout(timer);resolve(v)})});
@@ -14,7 +15,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await command('online');const context=await browser.newContext({viewport:{width,height:900}});
    await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/',httpOnly:true}]);
    const page=await context.newPage(),errors=[];page.setDefaultTimeout(10000);page.on('pageerror',e=>errors.push(e.message));
-   await page.addInitScript(()=>localStorage.setItem('workanywhere-provider','claude'));
+   await page.addInitScript(provider=>localStorage.setItem('workanywhere-provider',provider),fixture.provider||'claude');
    await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();await page.fill('#reply','keep unrelated draft');
    const originalImage=page.locator('[data-message-id="guest-output"] img[data-local-image-path]');
    await originalImage.locator('xpath=..').scrollIntoViewIfNeeded();

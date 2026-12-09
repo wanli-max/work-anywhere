@@ -76,7 +76,7 @@ class StandaloneAttachments(unittest.TestCase):
         job = self.bridge.state['jobs'][accepted['job_id']]
         captured = self.root / 'received-argv.json'
         script = self.root / 'synthetic_agy.py'
-        script.write_text("import json,sys\nfrom pathlib import Path\nPath(" + repr(str(captured)) + ").write_text(json.dumps(sys.argv[1:],ensure_ascii=False),encoding='utf-8')\nprint(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'done'}}),flush=True)\n", encoding='utf-8')
+        script.write_text("import json,sys\nfrom pathlib import Path\nPath(" + repr(str(captured)) + ").write_text(json.dumps(sys.argv[1:],ensure_ascii=False),encoding='utf-8')\nprint(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'R'*30080}}),flush=True)\n", encoding='utf-8')
         real_popen = self.module.subprocess.Popen
         def start(command, **kwargs): return real_popen([sys.executable, str(script), *command[1:]], **kwargs)
         with patch.object(self.module.subprocess, 'CREATE_NO_WINDOW', getattr(self.module.subprocess, 'CREATE_NO_WINDOW', 0), create=True), patch.object(self.module.subprocess, 'Popen', side_effect=start):
@@ -85,6 +85,9 @@ class StandaloneAttachments(unittest.TestCase):
         received = json.loads(captured.read_text(encoding='utf-8'))
         self.assertEqual(received[0], '-p'); self.assertTrue(received[1].startswith(payload['text']))
         self.assertIn('[Work Anywhere 图片附件]', received[1])
+        exported = self.call('/threads/' + TID + '/forward', {'message_ids': [job['reply_snapshot']['id']]})
+        self.assertEqual(exported[0], 200, exported[1])
+        self.assertEqual(exported[1]['package']['messages'][0]['text'], 'R'*30080)
         row = self.call('/threads/' + TID)[1]['messages'][0]
         self.assertEqual(row['text'], payload['text']); self.assertEqual(len(row['attachments']), 2)
         code, raw, headers = self.call('/threads/' + TID + '/attachments/' + 'b'*32)
@@ -149,6 +152,60 @@ class StandaloneAttachments(unittest.TestCase):
         self.assertEqual(self.call('/jobs/' + jid + '/cancel', {})[0], 409)
         self.assertEqual(self.module.GeminiBridge().state['jobs'][jid]['status'], 'running')
 
+    def test_source_export_order_exact_assets_and_shared_scope(self):
+        import hashlib
+        self.bridge.state['threads'][TID]['messages'] = [{'id': 'source-answer', 'role': 'assistant',
+            'text': '[PDF](report.pdf) ![image](image.png)', 'phase': 'final_answer'}]
+        (self.root / 'report.pdf').write_bytes(b'%PDF-synthetic source')
+        (self.root / 'image.png').write_bytes(fixture.checkerboard_png())
+        project = next(p for p in self.bridge.projects_snapshot()['projects'] if any(t['id'] == TID for t in p['threads']))
+        scope = {'project_id': project['id'], 'name': project['name'], 'provider': 'gemini',
+                 'root_fingerprint': hashlib.sha256(project['root'].encode()).hexdigest()}
+        payload = {'message_ids': ['source-answer'], 'shared_source_provider': 'gemini', 'shared_scope': scope}
+        path = '/threads/' + TID + '/forward'
+        code, packet, _ = self.call(path, payload); self.assertEqual(code, 200, packet)
+        self.assertEqual(len(packet['assets']), 2); self.assertEqual(packet['package']['issues'], [])
+        self.assertEqual({asset['name']: base64.b64decode(asset['data']) for asset in packet['assets']},
+                         {'report.pdf': b'%PDF-synthetic source', 'image.png': fixture.checkerboard_png()})
+        reference = hashlib.sha256(b'source-answer\0image.png').hexdigest()
+        code, packet, _ = self.call(path, {**payload, 'image_reference': reference})
+        self.assertEqual(code, 200, packet); self.assertEqual(len(packet['assets']), 1)
+        self.assertEqual(packet['image_reference_enforced'], reference)
+        with patch.object(self.bridge, 'history', side_effect=AssertionError('stale scope must stop before history')):
+            self.assertEqual(self.call(path, {**payload, 'shared_scope': {**scope, 'root_fingerprint': '0'*64}})[0], 409)
+            self.assertEqual(self.call(path, {**payload, 'shared_source_provider': 'codex'})[0], 403)
+        self.assertEqual(self.call(path, {**payload, 'message_ids': ['unknown']})[0], 409)
+        self.bridge.state['threads'][TID]['messages'].append({'id': 'too-long', 'role': 'assistant', 'phase': 'final_answer', 'text': 'Z'*30000})
+        self.bridge.state['jobs']['c'*32] = {'id': 'c'*32, 'thread_id': TID, 'status': 'completed', 'reply_snapshot': {'id': 'too-long', 'role': 'assistant', 'phase': 'final_answer', 'text': 'Z'*32001}}
+        self.assertEqual(self.call(path, {**payload, 'message_ids': ['too-long']})[0], 413)
+
+    def test_uploaded_user_export_uses_bound_bytes_and_alias(self):
+        accepted = self.call('/threads/' + TID + '/turns', self.payload())[1]
+        alias = 'local:' + accepted['job_id']
+        code, packet, _ = self.call('/threads/' + TID + '/forward', {'message_ids': [alias]})
+        self.assertEqual(code, 200, packet)
+        self.assertEqual(packet['package']['messages'][0]['text'], self.payload()['text'])
+        self.assertEqual(base64.b64decode(packet['assets'][0]['data']), fixture.checkerboard_png())
+
+    def test_native_full_text_export_and_missing_history_fail_closed(self):
+        import sqlite3
+        from contextlib import closing
+        native = self.root / 'native' / 'conversations' / TID
+        native.parent.mkdir(parents=True)
+        database = native.parent.parent / 'conversation_summaries.db'
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('CREATE TABLE conversations_fts (conversation_id TEXT,user_body TEXT,agent_body TEXT,user_step_byte_offsets TEXT,agent_step_byte_offsets TEXT,chunk_index TEXT)')
+            db.execute('INSERT INTO conversations_fts VALUES (?,?,?,?,?,?)', (TID, '', 'N'*30080, '[]', '[[7,0]]', '0'))
+        self.bridge.state['threads'][TID]['native_path'] = str(native)
+        path = '/threads/' + TID + '/forward'; payload = {'message_ids': [TID + ':step:7']}
+        self.assertEqual(len(self.call('/threads/' + TID)[1]['messages'][0]['text']), 30000)
+        code, packet, _ = self.call(path, payload)
+        self.assertEqual(code, 200, packet); self.assertEqual(packet['package']['messages'][0]['text'], 'N'*30080)
+        database.rename(database.with_suffix('.offline'))
+        self.assertEqual(self.call(path, payload)[0], 503)
+        with patch.object(self.bridge, 'history', return_value={'messages': [], 'next_cursor': 'repeated'}):
+            self.assertEqual(self.call(path, payload)[0], 503)
+
     def test_attachment_only_and_storage_failure_rollback(self):
         accepted = self.call('/quick-chat', self.payload(''))[1]
         self.assertEqual(self.bridge.state['threads'][accepted['thread_id']]['title'], '附件消息')
@@ -156,6 +213,63 @@ class StandaloneAttachments(unittest.TestCase):
         with patch.object(self.bridge, '_save', side_effect=OSError('synthetic disk failure')):
             self.assertEqual(self.call('/quick-chat', self.payload(''))[0], 503)
         self.assertEqual(json.dumps(self.bridge.state, sort_keys=True), previous)
+
+
+class StandaloneSharedExport(unittest.TestCase):
+    def setUp(self):
+        import test_forward_prepare_http
+        self.api = test_forward_prepare_http.ForwardPrepareHTTPTests(); self.api.setUp(); self.addCleanup(self.api.doCleanups)
+        self.local = StandaloneAttachments(); self.local.setUp(); self.addCleanup(self.local.doCleanups)
+        self.api.case.bridge.shutdown(); self.api.case.bridge.server_close()
+        self.api.case.relays.items['device'].update(local_port=self.local.server.server_port, token='synthetic-token')
+        self.team = self.api.case.api_module.Handler.team_store
+        self.share = self.team.upsert_share('alice', 'host', 'bob', ['gemini'])
+        root = self.local.root / self.share['project_name']; root.mkdir()
+        self.picture = root / '图片.png'; self.picture.write_bytes(fixture.checkerboard_png())
+        self.pdf = root / '报告 空格.pdf'; self.pdf.write_bytes(b'%PDF-synthetic shared standalone')
+        self.local.bridge.state['threads'][TID].update(cwd=str(root), messages=[{'id': 'guest-output',
+            'role': 'assistant', 'phase': 'final_answer', 'text': '[报告](<报告 空格.pdf>) ![图片](图片.png)'}])
+        self.team.record_thread(TID, self.share, 'gemini')
+
+    def test_api_private_copy_and_shared_original_image(self):
+        import uuid
+        from urllib.parse import urlencode
+        code, draft, _ = self.api.call('/api/inbox/prepare', {'request_id': uuid.uuid4().hex,
+            'source_machine_id': self.share['machine_id'], 'source_thread_id': TID,
+            'message_ids': ['guest-output']}, user='bob')
+        self.assertEqual(code, 200, draft); self.assertEqual(draft['package']['issues'], [])
+        expected = {self.picture.name: self.picture.read_bytes(), self.pdf.name: self.pdf.read_bytes()}
+        self.assertEqual(len(draft['package']['assets']), 2)
+        for asset in draft['package']['assets']:
+            url = '/api/inbox/drafts/' + draft['id'] + '/attachments/' + asset['id']
+            self.assertEqual(self.api.call(url, user='bob')[1], expected[asset['name']])
+            self.assertEqual(self.api.call(url, user='carol')[0], 404)
+        image = '/api/codex/threads/' + TID + '/image?' + urlencode({'machine': self.share['machine_id'],
+                 'message_id': 'guest-output', 'image_href': '图片.png'})
+        code, raw, _ = self.api.case.call(image, user='bob')
+        self.assertEqual(code, 200); self.assertEqual(raw, self.picture.read_bytes())
+        self.api.case.relays.items['device']['local_port'] = 1
+        self.assertEqual(self.api.case.call(image, user='bob')[1], raw)
+        self.team.upsert_share('alice', 'host', 'bob', ['codex'])
+        self.assertEqual(self.api.case.call(image, user='bob')[0], 403)
+
+
+def shared_browser_fixture():
+    import sys
+    case = StandaloneSharedExport()
+    try:
+        case.setUp()
+        print(json.dumps({'port': case.api.case.api.server_port, 'thread': TID, 'machine': case.share['machine_id'],
+            'provider': 'gemini', 'session': case.api.case.api_module.Handler.session_store.create('bob', False),
+            'recipient_session': case.api.case.api_module.Handler.session_store.create('carol', False),
+            'png': base64.b64encode(case.picture.read_bytes()).decode(), 'pdf': base64.b64encode(case.pdf.read_bytes()).decode()}), flush=True)
+        for line in sys.stdin:
+            command = json.loads(line)
+            if command['op'] == 'stop': break
+            if command['op'] == 'offline': case.api.case.relays.items['device']['local_port'] = 1
+            if command['op'] == 'online': case.api.case.relays.items['device']['local_port'] = case.local.server.server_port
+            print(json.dumps({'ok': True}), flush=True)
+    finally: case.doCleanups()
 
 
 def browser_fixture():
@@ -185,5 +299,6 @@ def browser_fixture():
 
 if __name__ == '__main__':
     import sys
-    if '--browser-fixture' in sys.argv: browser_fixture()
+    if '--shared-browser-fixture' in sys.argv: shared_browser_fixture()
+    elif '--browser-fixture' in sys.argv: browser_fixture()
     else: unittest.main()
