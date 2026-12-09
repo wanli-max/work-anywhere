@@ -1,4 +1,5 @@
 """Read the Linux user's native Claude/Codex sessions without modifying their stores."""
+import question_replies
 import json
 from image_attachments import attachment_message_id
 from collections import ChainMap, OrderedDict, defaultdict
@@ -406,7 +407,7 @@ IDE_REQUEST = re.compile(r'^## My request[^\n]*:[ \t]*$', re.M)
 CODEX_CONTEXT_TAGS = ('environment_context', 'recommended_plugins', 'external_codex_apps_open_page', 'user_instructions', 'turn_aborted')
 
 
-def codex_user_text(content):
+def codex_user_text(content, questions=None):
     """What the user typed in a Codex user message, without the context Codex and its IDE plugins add to it."""
     parts = [content] if isinstance(content, str) else [
         p.get('text', '') for p in content if isinstance(p, dict) and p.get('type') in ('text', 'input_text', 'output_text')
@@ -419,13 +420,7 @@ def codex_user_text(content):
         if name in CODEX_CONTEXT_TAGS or text.startswith('# AGENTS.md instructions'):
             continue
         if name == 'send_user_message_question_reply':
-            try:
-                answers = json.loads(text[len(tag.group(0)):-len(f'</{name}>')])
-                part = '\n'.join('、'.join(map(str, a)) if isinstance(a, list) else str(a)
-                                 for a in (item.get('answer') for item in answers) if a not in (None, '', []))
-            except (ValueError, TypeError, AttributeError):
-                part = ''
-            part = part or '已回答问题'
+            part = questions.render(part) if questions is not None else part
         elif text.startswith('# Context from my IDE setup:') and IDE_REQUEST.search(text):
             part = text[[m.end() for m in IDE_REQUEST.finditer(text)][-1]:].strip()
         kept.append(part)
@@ -976,12 +971,14 @@ def _read_history(item):
     dbpath = HOME / '.codex/thread_history_1.sqlite'
     with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         items = {}
+        questions = question_replies.QuestionReplies()
         for turn, raw in db.execute('SELECT turn_id,item_json FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal', (item['native_id'],)):
             row = json.loads(raw)
+            questions.observe(row)
             typ = row.get('type')
             if typ not in ('userMessage', 'agentMessage'):
                 continue
-            text = codex_user_text(row.get('content')) if typ == 'userMessage' else row.get('text', '')
+            text = codex_user_text(row.get('content'), questions) if typ == 'userMessage' else row.get('text', '')
             receipt = attachment_message_id(row.get('clientId')) if typ == 'userMessage' else None
             if text or receipt:
                 items.setdefault(turn, []).append({'id': receipt or turn + ':' + row['id'], 'role': 'user' if typ == 'userMessage' else 'assistant',
@@ -992,13 +989,14 @@ def _read_history(item):
             if completed is not None and status in ('completed', 'failed', 'interrupted'):
                 result.append({'id': turn + ':end', 'role': 'system', 'phase': 'turn_' + status,
                                'text': {'completed': '本轮已完成', 'failed': '本轮执行失败', 'interrupted': '本轮已中断'}[status], 'completed_at': completed})
-        return result
+        return question_replies.annotate(result)
 
 
 def codex_rollout(path, session_id):
     records = []
     user_events = False
     phases = {}
+    questions = question_replies.QuestionReplies()
     with path.open(encoding='utf-8') as handle:
         for index, line in enumerate(handle):
             try:
@@ -1007,10 +1005,11 @@ def codex_rollout(path, session_id):
                 continue
             payload = row.get('payload', {})
             typ = payload.get('type')
+            if row.get('type') == 'response_item': questions.observe(payload)
             message_id = session_id + ':line:' + str(index)
             if row.get('type') == 'response_item' and typ in ('message', 'agent_message'):
                 role = payload.get('role') or ('assistant' if typ == 'agent_message' else '')
-                text = codex_user_text(payload.get('content')) if role == 'user' else codex_answer(text_parts(payload.get('content')))
+                text = codex_user_text(payload.get('content'), questions) if role == 'user' else codex_answer(text_parts(payload.get('content')))
                 note = codex_subagent_note(text) if typ == 'agent_message' else None
                 if note:
                     records.append({'id': message_id, 'role': 'system', 'text': note, 'phase': None})
@@ -1018,7 +1017,7 @@ def codex_rollout(path, session_id):
                     records.append({'id': message_id, 'role': role, 'text': text[:30000], '_source': 'response', 'phase': payload.get('phase')})
             elif row.get('type') == 'event_msg' and typ == 'user_message':
                 user_events = True
-                text = codex_user_text(payload.get('message') or '')
+                text = codex_user_text(payload.get('message') or '', questions)
                 receipt = attachment_message_id(payload.get('client_id'))
                 if text or receipt:
                     records.append({'id': receipt or message_id, 'role': 'user', 'text': text[:30000], '_source': 'event'})
@@ -1050,7 +1049,7 @@ def codex_rollout(path, session_id):
         if record['role'] == 'assistant' and not record.get('phase'):
             record['phase'] = phases.get(record['text']) or 'final_answer'
         result.append(record)
-    return result
+    return question_replies.annotate(result)
 
 
 @lru_cache(maxsize=4)
@@ -1548,7 +1547,8 @@ def _parse_claude_tail_lines(lines):
     return messages
 
 
-def _parse_codex_tail_lines(lines, session_id):
+def _parse_codex_tail_lines(lines, session_id, questions=None):
+    questions = questions if questions is not None else question_replies.QuestionReplies()
     messages = []
     seen_user_texts = set()
     for line_idx, line in lines:
@@ -1560,15 +1560,16 @@ def _parse_codex_tail_lines(lines, session_id):
         typ = payload.get('type')
         msg_id = f'{session_id}:line:{line_idx}'
         rtype = row.get('type')
+        if rtype == 'response_item': questions.observe(payload)
         if rtype == 'event_msg' and typ == 'user_message':
-            text = codex_user_text(payload.get('message') or '')[:30000]
+            text = codex_user_text(payload.get('message') or '', questions)[:30000]
             receipt = attachment_message_id(payload.get('client_id'))
             if text or receipt:
                 seen_user_texts.add(text)
                 messages.append({'id': receipt or msg_id, 'role': 'user', 'text': text, 'phase': None})
         elif rtype == 'response_item' and typ in ('message', 'agent_message'):
             role = payload.get('role') or ('assistant' if typ == 'agent_message' else '')
-            text = (codex_user_text(payload.get('content')) if role == 'user' else codex_answer(text_parts(payload.get('content'))))[:30000]
+            text = (codex_user_text(payload.get('content'), questions) if role == 'user' else codex_answer(text_parts(payload.get('content'))))[:30000]
             note = codex_subagent_note(text) if typ == 'agent_message' else None
             if note:
                 messages.append({'id': msg_id, 'role': 'system', 'text': note, 'phase': None})
@@ -1594,7 +1595,7 @@ def _parse_codex_tail_lines(lines, session_id):
                                      'text': final[:30000], 'phase': 'final_answer'})
             messages.append({'id': msg_id + ':end', 'role': 'system', 'text': '本轮已完成',
                              'phase': 'turn_completed', 'completed_at': payload.get('completed_at')})
-    return messages
+    return question_replies.annotate(messages)
 
 
 def tail_native(item, state):
@@ -1622,8 +1623,15 @@ def tail_native(item, state):
             if path.is_file():
                 lines, reset = _read_new_complete_lines(path, state)
                 if reset:
+                    state.pop('question_calls', None)
                     return [], True
-                return (_parse_codex_tail_lines(lines, item.get('native_id') or item['id']) if lines else []), False
+                questions = state.setdefault('question_calls', question_replies.QuestionReplies())
+                if not state.get('question_seeded') and any(question_replies.OPEN in line for _, line in lines):
+                    prior = question_replies.from_rollout(path, before=lines[0][0])
+                    prior.calls.update(questions.calls)
+                    questions = state['question_calls'] = prior
+                    state['question_seeded'] = True
+                return (_parse_codex_tail_lines(lines, item.get('native_id') or item['id'], questions) if lines else []), False
         dbpath = HOME / '.codex/thread_history_1.sqlite'
         if not dbpath.is_file():
             return [], False
@@ -1632,6 +1640,8 @@ def tail_native(item, state):
             return [], False
         try:
             with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                if 'question_calls' not in state:
+                    state['question_calls'] = question_replies.from_items(db, item.get('native_id') or item['id'])
                 if not state.get('initialized'):
                     row = db.execute('SELECT COALESCE(MAX(rollout_ordinal), -1) FROM thread_items WHERE thread_id=?',
                                      (item.get('native_id') or item['id'],)).fetchone()
@@ -1646,9 +1656,10 @@ def tail_native(item, state):
                 ):
                     state['last_ordinal'] = max(state['last_ordinal'], ordinal)
                     row = json.loads(raw)
+                    state['question_calls'].observe(row)
                     typ = row.get('type')
                     if typ == 'userMessage':
-                        text = codex_user_text(row.get('content'))
+                        text = codex_user_text(row.get('content'), state['question_calls'])
                         receipt = attachment_message_id(row.get('clientId'))
                         if text or receipt:
                             new_msgs.append({'id': receipt or turn + ':' + row['id'], 'role': 'user', 'text': text[:30000], 'phase': None})
@@ -1662,7 +1673,7 @@ def tail_native(item, state):
                         body = ('$ ' + str(cmd) + ('\n' + out[-2000:] if out else '')).strip()
                         if body:
                             new_msgs.append({'id': turn + ':' + row['id'], 'role': 'command', 'text': body[:4000], 'phase': 'command'})
-                return new_msgs, False
+                return question_replies.annotate(new_msgs), False
         except (OSError, ValueError, sqlite3.Error):
             return [], False
 

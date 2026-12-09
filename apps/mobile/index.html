@@ -158,6 +158,7 @@
     .bubble.user{align-self:flex-end;max-width:85%;background:var(--user-bubble);padding:12px 18px;border-radius:22px 6px 22px 22px;color:var(--on-user-bubble);box-shadow:var(--user-bubble-shadow)}
     .bubble.user ::selection{background:var(--user-selection)}
     .bubble.user .role{display:none}
+    .bubble.user[data-phase="question_reply_unrecognized"] .role{display:block;font-weight:400}
     .bubble.assistant{align-self:flex-start}
     .bubble.system{align-self:flex-start;color:var(--muted);padding:3px 0;font-size:12px}
     .bubble.command{align-self:flex-start;width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.5;color:var(--cmd-ink);background:var(--cmd-bg);border:1px solid var(--cmd-bg);border-radius:16px;padding:12px 16px;max-height:240px;overflow:auto;scrollbar-color:#ffffff38 transparent}
@@ -1120,7 +1121,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .goal-pill[data-status="paused"]{background:var(--warn-soft);color:var(--warn)}
 .goal-pill[data-status="blocked"],.goal-pill[data-status="usageLimited"],.goal-pill[data-status="budgetLimited"]{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-line)}
 .goal-stats{font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
-.goal-objective{font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.goal-objective{white-space:pre-wrap;font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .goal-card.expanded .goal-objective{-webkit-line-clamp:unset}
 #goalRuntimeText{white-space:normal;overflow-wrap:anywhere;margin-left:0}
 .goal-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -2078,6 +2079,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     item.dataset.phase=phase||'';
     const label=item.querySelector('.role'),body=item.querySelector('.message-body');
     if(label){label.hidden=!streaming&&phase==='commentary';label.textContent=(!streaming&&phase==='commentary')?'':({user:'你',assistant:agentName,command:'命令输出',system:'状态',approval:'需要你批准'})[role]||role}
+    if(label&&phase==='question_reply_unrecognized')label.textContent='未确认内部问答的关联或格式，以下保留原文。';
     item._rawText=text;
     const shown=displayText===null?text:displayText;
     if(body){if(role==='assistant'&&markdown)renderMarkdownBody(body,shown,streaming);else body.textContent=shown}
@@ -5612,6 +5614,15 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function formatGoalTokens(n){if(!n)return '0';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'K';return String(n)}
   function formatGoalDuration(sec){sec=Math.max(0,Math.floor(sec||0));if(sec<60)return sec+'s';const m=Math.floor(sec/60),s=sec%60;if(m<60)return m+'m '+s+'s';return Math.floor(m/60)+'h '+(m%60)+'m'}
+  function goalDisplayText(raw){
+    if(typeof raw!=='string')return '';
+    const lines=raw.split('\n'),nonempty=lines.filter(line=>line.trim()),substantive=nonempty.filter(line=>line.trim()!=='\\');
+    // The recorded Goal has an entire escaped block, including an opening standalone
+    // backslash and escaped list prefixes. Ordinary Markdown, JSON and paths stay literal.
+    const wrapped=nonempty[0]?.trim()==='\\'&&substantive.length>=6&&substantive.filter(line=>line.endsWith('\\')).length/substantive.length>=.8&&substantive.filter(line=>/^\s*(\\-|\d+\\\.)\s/.test(line)).length>=2;
+    if(!wrapped)return raw;
+    return lines.map(line=>line.replace(/\\$/, '').replace(/^(\s*)\\-\s/, '$1- ').replace(/^(\s*\d+)\\\.\s/, '$1. ')).join('\n').replace(/^\n|\n$/g,'');
+  }
   function renderGoalCard(goal){
     goalBusy=goalPending.has(goalKey());
     const card=$('goalCard');
@@ -5623,7 +5634,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     pill.textContent=GOAL_STATUS_LABELS[st]||st;
     const budgetText=goal.token_budget?formatGoalTokens(goal.tokens_used)+' / '+formatGoalTokens(goal.token_budget)+' tokens':formatGoalTokens(goal.tokens_used)+' tokens';
     $('goalStats').textContent=budgetText+' · 耗时 '+formatGoalDuration(goal.time_used_seconds);
-    $('goalObjectiveText').textContent=goal.objective||'';
+    $('goalObjectiveText').textContent=goalDisplayText(goal.objective);
     const toggle=$('goalToggleBtn');
     toggle.textContent=st==='active'?'暂停':'恢复推进';
     toggle.dataset.nextStatus=st==='active'?'paused':'active';

@@ -27,6 +27,7 @@ from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
 import current_turn
 import goal_control
+import question_replies
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
@@ -663,15 +664,23 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
         params["cursor"] = cursor
     result = rpc("thread/turns/list", params)
     messages = []
+    reply_texts = []
+    for turn in result.get('data', []):
+        for item in turn.get('items', []):
+            if item.get('type') == 'userMessage':
+                text = '\n'.join(part.get('text', '') for part in item.get('content', []) if part.get('type') == 'text')
+                if question_replies.is_reply(text): reply_texts.append(text)
+    questions = question_replies.from_codex(CODEX_HOME, thread_id, reply_texts) if reply_texts else question_replies.QuestionReplies()
     unconfirmed_end_ids = []
     for turn in reversed(result.get("data", [])):
         for item in turn.get("items", []):
+            questions.observe(item)
             message_id = f"{turn['id']}:{item['id']}" if item.get("id") else None
             if item.get("type") == "userMessage":
                 content = "\n".join(part.get("text", "") for part in item.get("content", [])
                                     if part.get("type") == "text")
                 if content:
-                    messages.append({"id": message_id, "role": "user", "text": content, '_bridge_creation': True})
+                    messages.append({"id": message_id, "role": "user", "text": questions.render(content), '_bridge_creation': True})
             elif (item.get("type") == "functionCallOutput"
                   and item.get("namespace") == "codex_app"
                   and item.get("name") == "send_message_to_thread"):
@@ -682,7 +691,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 if isinstance(output, str) and output.startswith(prefix) and output.endswith(suffix):
                     content = output[len(prefix):-len(suffix)]
                     if content:
-                        messages.append({"id": message_id, "role": "user", "text": content, '_bridge_delivery': True})
+                        messages.append({"id": message_id, "role": "user", "text": questions.render(content), '_bridge_delivery': True})
             elif item.get("type") == "agentMessage":
                 text = item.get("text", "")
                 if text or item.get('questions'):
@@ -696,7 +705,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                              "phase": "turn_" + turn["status"], "completed_at": turn.get("completedAt")})
         else:
             unconfirmed_end_ids.append(f"{turn['id']}:end")
-    messages = asset_store().enrich_delivery(thread_id, messages)
+    messages = question_replies.annotate(asset_store().enrich_delivery(thread_id, messages))
     return {"messages": messages, "next_cursor": result.get("nextCursor"),
             "unconfirmed_end_ids": unconfirmed_end_ids}
 
