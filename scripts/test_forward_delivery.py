@@ -171,5 +171,21 @@ class ForwardDeliveryTests(unittest.TestCase):
         self.assertEqual(self.call(uuid.uuid4().hex, packet)[0], 400)
         self.assertEqual(len(self.b.STATE['jobs']), before)
 
+    def test_private_file_link_rewrite_never_changes_public_text_or_filename_metadata(self):
+        aid = uuid.uuid4().hex; name = '[name](do-not-rewrite.pdf)'
+        text = '[linked](from.pdf) [missing](missing.pdf) `[literal](missing.pdf)`'
+        file = {'id': aid, 'name': name, 'type': 'application/pdf',
+                'data': 'data:application/pdf;base64,' + base64.b64encode(b'exact file bytes').decode()}
+        context = {'messages': [{'id': 'source', 'role': 'assistant', 'attachments': [aid],
+                                 'links': [{'href': 'from.pdf', 'attachment_id': aid}]}]}
+        packet = self.packet(turn={'text': text, 'files': [file], 'forward_context': context})
+        code, result = self.call(uuid.uuid4().hex, packet); self.assertEqual(code, 202, result)
+        job = self.b.STATE['jobs'][result['job_id']]
+        self.assertEqual(job['draft_text'], text)
+        self.assertIn('[linked](file:', job['input_text'])
+        self.assertIn('[missing](about:blank#not-forwarded)', job['input_text'])
+        self.assertIn('`[literal](missing.pdf)`', job['input_text'])
+        self.assertIn(json.dumps({'name': name}, ensure_ascii=False)[1:-1], job['input_text'])
+
 
 if __name__ == '__main__': unittest.main()

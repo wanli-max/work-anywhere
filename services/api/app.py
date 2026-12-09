@@ -823,7 +823,9 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             code, data = self.bridge_request("/jobs/" + match.group(1) + suffix)
             share = m_chk.get("shared_share")
             if share and code == 200 and isinstance(data, dict) and data.get("thread_id"):
-                self.team_store.record_thread(data["thread_id"], share, share["providers"][0], guest_user=self.workspace()[0])
+                try: provider = self.inbox_delivery_provider(match.group(1)) or share['providers'][0]
+                except (OSError, sqlite3.Error): return self.send_json(503, {'error': '无法确认共享任务来源，未更改会话归属'})
+                self.team_store.record_thread(data["thread_id"], share, provider, guest_user=self.workspace()[0])
             return self.send_json(code, data)
         if path == "/assets/markdown-it.min.js":
             return self.send_file(ROOT / "apps" / "mobile" / "vendor" / "markdown-it.min.js",

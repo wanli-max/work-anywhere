@@ -90,7 +90,7 @@ class AttachmentHTTPTests(unittest.TestCase):
         self.api_module.Handler.allowed_origin = self.api_module.ALLOWED_ORIGIN
         self.base = '/api/codex/threads/' + self.thread
 
-    def call(self, path, payload=None, user='alice', server=None, token=None):
+    def call(self, path, payload=None, user='alice', server=None, token=None, timeout=8):
         headers = {'X-WorkAnywhere-User': user} if user else {}
         if token: headers['X-Voiceide-Bridge-Token'] = token
         body = json.dumps(payload).encode() if payload is not None else None
@@ -98,7 +98,7 @@ class AttachmentHTTPTests(unittest.TestCase):
         request = urllib.request.Request('http://127.0.0.1:%d%s' % ((server or self.api).server_address[1], path),
                                          data=body, headers=headers)
         try:
-            response = urllib.request.urlopen(request, timeout=8)
+            response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:

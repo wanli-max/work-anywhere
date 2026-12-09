@@ -90,6 +90,30 @@ def local_links(text):
         yield href, decoded
 
 
+def rewrite_local_links(text, replacements):
+    """Rewrite explicit destinations in model input only; preserve code and bare paths."""
+    destinations = dict.fromkeys(href for href, _ in local_links(text))
+    patterns = []
+    for href in destinations:
+        variants = {href, href.replace('(', '\\(').replace(')', '\\)')}
+        escaped = '(?:' + '|'.join(re.escape(value) for value in sorted(variants, key=len, reverse=True)) + ')'
+        inline = re.compile(r'(!?\[(?:\\.|[^\]\\\r\n])*\]\([ \t]*<?)' + escaped + r'(?=>?(?:[ \t]+["\'][^\r\n]*["\'])?[ \t]*\))')
+        definition = re.compile(r'(^ {0,3}\[[^\]\r\n]+\]:[ \t]*<?)' + escaped + r'(?=>?(?:[ \t]+["\'][^\r\n]*["\'])?[ \t]*(?:\r?\n|$))', re.M)
+        patterns.append((href, replacements.get(href, 'about:blank#not-forwarded'), inline, definition))
+    parts = re.split(r'(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)', text)
+    for index in range(0, len(parts), 2):
+        chunks = re.split(r'(?m)(^(?: {4}|\t)[^\r\n]*(?:\r?\n|$))', parts[index])
+        for number in range(0, len(chunks), 2):
+            line = chunks[number]
+            for href, replacement, inline, definition in patterns:
+                line = inline.sub(lambda match: match[1] + replacement, line)
+                line = definition.sub(lambda match: match[1] + replacement, line)
+                if href.lower().startswith('file:'): line = line.replace('<' + href + '>', '<' + replacement + '>')
+            chunks[number] = line
+        parts[index] = ''.join(chunks)
+    return ''.join(parts)
+
+
 def _descriptor_path(stream):
     if os.name == 'nt':
         import ctypes

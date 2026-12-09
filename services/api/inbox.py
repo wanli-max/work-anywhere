@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 from forward_store import ForwardStore, ForwardError
 from forward_prepare import prepare as prepare_forward
+from forward_dispatch import dispatch as dispatch_forward, receipt as dispatch_receipt
 
 INBOX_DIR = Path(os.environ.get("VOICEIDE_INBOX", "/var/lib/voiceide/inbox"))
 WORKSPACES_FILE = Path(os.environ.get("VOICEIDE_WORKSPACES", "/etc/voiceide-workspaces.json"))
@@ -140,19 +141,24 @@ def deliver_inbox_message(
 
 
 class InboxMixin:
+    def inbox_delivery_provider(self, delivery_id):
+        return _forward_store().delivery_provider(self.workspace()[0], delivery_id)
+
     def inbox_get(self, path: str) -> bool:
         try: return self._inbox_get(path)
         except ForwardError as error:
-            self.send_json(error.status, {'error': str(error), 'issues': error.issues}); return True
-        except (OSError, sqlite3.Error):
+            self.send_json(error.status, {'error': str(error), 'issues': error.issues,
+                                         **({'uncertain': True} if getattr(error, 'uncertain', False) else {})}); return True
+        except (OSError, sqlite3.Error, ValueError, TypeError):
             self.send_json(503, {'error': '收件箱存储暂不可用，请重试'}); return True
 
     def inbox_post(self, path: str) -> bool:
         try: return self._inbox_post(path)
         except ForwardError as error:
-            self.send_json(error.status, {'error': str(error), 'issues': error.issues}); return True
-        except (OSError, sqlite3.Error):
-            self.send_json(503, {'error': '转发结果暂不可确认，请核对后重试'}); return True
+            self.send_json(error.status, {'error': str(error), 'issues': error.issues,
+                                         **({'uncertain': True} if getattr(error, 'uncertain', False) else {})}); return True
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.send_json(503, {'error': '转发结果暂不可确认，请核对后重试', 'uncertain': True}); return True
 
 
     def _inbox_post_json(self, max_len: int = 40000):
@@ -176,6 +182,9 @@ class InboxMixin:
             return None
 
     def _inbox_get(self, path: str) -> bool:
+        delivery = re.fullmatch(r'/api/inbox/dispatches/([0-9a-f]{32})', path)
+        if delivery:
+            self.send_json(200, dispatch_receipt(self, delivery[1], _forward_store())); return True
         if path == "/api/inbox/users":
             me = self.workspace()[0]
             users = []
@@ -191,7 +200,7 @@ class InboxMixin:
             except (OSError, sqlite3.Error):
                 warning = '暂时无法读取常用接收人，请手动选择'
             self.send_json(200, {'users': users, 'preferred_recipient': preferred, 'recipient_history': ranked,
-                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': False, 'prepare': True}})
+                                 'history_warning': warning, 'forward_capabilities': {'version': 1, 'packages': False, 'prepare': True, 'dispatch': True}})
             return True
         sent = re.fullmatch(r'/api/inbox/sent/([0-9a-f]{32})', path)
         if sent:
@@ -223,6 +232,11 @@ class InboxMixin:
         return False
 
     def _inbox_post(self, path: str) -> bool:
+        delivery = re.fullmatch(r'/api/inbox/([0-9a-f-]{36})/dispatch', path)
+        if delivery:
+            body = self._inbox_post_json(max_len=8192)
+            if body is not None: self.send_json(202, dispatch_forward(self, body, delivery[1], _forward_store()))
+            return True
         if path == '/api/inbox/prepare':
             body = self._inbox_post_json(max_len=65536)
             if body is not None: self.send_json(200, prepare_forward(self, body, _forward_store()))

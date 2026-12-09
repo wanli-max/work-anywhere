@@ -61,6 +61,11 @@ class ForwardStore:
                     PRIMARY KEY(sender,request_id));
                     CREATE TABLE IF NOT EXISTS recipient_stats(sender TEXT NOT NULL,recipient TEXT NOT NULL,
                     successes INTEGER NOT NULL,last_success REAL NOT NULL,PRIMARY KEY(sender,recipient));
+                    CREATE TABLE IF NOT EXISTS dispatches(recipient TEXT NOT NULL,request_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,fingerprint TEXT NOT NULL,delivery_id TEXT NOT NULL UNIQUE,
+                    target TEXT NOT NULL,route_binding TEXT NOT NULL,expected TEXT NOT NULL,packet BLOB,
+                    state TEXT NOT NULL,result TEXT,error TEXT,code INTEGER,created REAL NOT NULL,expires REAL NOT NULL,
+                    PRIMARY KEY(recipient,request_id));
                     CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
                     CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
@@ -76,6 +81,8 @@ class ForwardStore:
         db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id IN (SELECT id FROM drafts WHERE expires<=?)", (now,))
         db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id IN (SELECT id FROM messages WHERE expires<=?)", (now,))
         db.execute('DELETE FROM drafts WHERE expires<=?', (now,))
+        db.execute('UPDATE dispatches SET packet=NULL WHERE expires<=? OR NOT EXISTS '
+                   '(SELECT 1 FROM messages WHERE messages.id=dispatches.message_id AND messages.recipient=dispatches.recipient)', (now,))
         # Attachment retention must not silently shorten the existing text inbox.
 
     def cleanup(self, now=None):
@@ -215,6 +222,7 @@ class ForwardStore:
         for row in old:
             db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (row['id'],))
             db.execute('DELETE FROM messages WHERE id=?', (row['id'],))
+            db.execute('UPDATE dispatches SET packet=NULL WHERE message_id=?', (row['id'],))
         return message
 
     def send_text(self, sender, recipient, request_id, message, now=None, eligible=None):
@@ -307,7 +315,87 @@ class ForwardStore:
             if row is None: return False
             db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id=?", (message_id,))
             db.execute('DELETE FROM messages WHERE recipient=? AND id=?', (recipient, message_id))
+            db.execute('UPDATE dispatches SET packet=NULL WHERE recipient=? AND message_id=?', (recipient, message_id))
             return True
+
+    _DISPATCH_COLUMNS = ('recipient,request_id,message_id,fingerprint,delivery_id,target,route_binding,expected,'
+                         'state,result,error,code,created,expires')
+
+    @staticmethod
+    def _dispatch_result(row):
+        if row is None: return None
+        result = dict(row)
+        for key in ('target', 'expected', 'result'):
+            if result.get(key) is not None: result[key] = json.loads(result[key])
+        if result.get('packet') is not None: result['packet'] = bytes(result['packet'])
+        return result
+
+    def dispatch_attempt(self, recipient, request_id, *, packet=False):
+        identifier(request_id)
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone(): return None
+            columns = self._DISPATCH_COLUMNS + (',packet' if packet else '')
+            return self._dispatch_result(db.execute('SELECT ' + columns + ' FROM dispatches WHERE recipient=? AND request_id=?',
+                                                   (recipient, request_id)).fetchone())
+
+    def begin_dispatch(self, recipient, request_id, message_id, selection, target, route_binding, builder, now=None):
+        identifier(request_id); intent = fingerprint(selection)
+        with self._db(write=True) as db:
+            now = time.time() if now is None else now
+            self._cleanup(db, now)
+            prior = db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches WHERE recipient=? AND request_id=?',
+                               (recipient, request_id)).fetchone()
+            if prior:
+                if prior['fingerprint'] != intent: raise ForwardError(409, '同一续投操作不能更改消息、机器或目标')
+                return self._dispatch_result(prior)
+            row = db.execute('SELECT payload,expires FROM messages WHERE recipient=? AND id=?', (recipient, message_id)).fetchone()
+            if row is None: raise ForwardError(404, '收到的消息不存在或已删除')
+            message = json.loads(row['payload']); package = message.get('forward_package')
+            if not isinstance(package, dict): raise ForwardError(400, '此消息不是可完整交付的消息包')
+            if package.get('assets') and row['expires'] <= now: raise ForwardError(410, '收到的附件已过保留期，请联系发送者重新转发')
+            assets, budget = [], 0
+            for metadata in package.get('assets', []):
+                aid = identifier(metadata.get('id'))
+                stored = db.execute("SELECT metadata,length(body) AS size FROM assets WHERE owner_kind='message' AND owner_id=? AND id=?",
+                                    (message_id, aid)).fetchone()
+                if stored is None: raise ForwardError(409, '收到的附件副本缺失，未仅交付正文')
+                if stored['size'] > MAX_BYTES - budget: raise ForwardError(413, '收到的附件合计超过 20 MiB')
+                saved = json.loads(stored['metadata'])
+                if saved != metadata: raise ForwardError(409, '收到的附件元数据已变化，请重新打开核对')
+                raw = bytes(db.execute("SELECT body FROM assets WHERE owner_kind='message' AND owner_id=? AND id=?",
+                                       (message_id, aid)).fetchone()['body'])
+                budget += len(raw); assets.append((saved, raw))
+            self._validate_package(package, assets)
+            delivery_id = uuid.uuid4().hex
+            packet, expected = builder(message, assets, delivery_id)
+            if not isinstance(packet, bytes) or len(packet) > 32 * 1024 * 1024: raise ForwardError(413, '完整交付请求超过传输预算，请减少附件')
+            target = {**target, 'packet_sha256': hashlib.sha256(packet).hexdigest()}
+            expires = min(now + 3600, row['expires']) if assets else now + 3600
+            db.execute('INSERT INTO dispatches VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (recipient, request_id, message_id, intent, delivery_id, json.dumps(target, ensure_ascii=False), route_binding,
+                 json.dumps(expected, ensure_ascii=False), packet, 'prepared', None, None, None, now, expires))
+            return self._dispatch_result(db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches WHERE recipient=? AND request_id=?',
+                                                   (recipient, request_id)).fetchone())
+
+    def finish_dispatch(self, recipient, request_id, state, *, result=None, error=None, code=None):
+        if state not in ('accepted', 'rejected', 'uncertain'): raise ValueError('Invalid delivery state')
+        with self._db(write=True) as db:
+            row = db.execute('SELECT state FROM dispatches WHERE recipient=? AND request_id=?', (recipient, request_id)).fetchone()
+            if row is None: raise ForwardError(404, '续投操作不存在')
+            if row['state'] != 'accepted':
+                db.execute('UPDATE dispatches SET state=?,result=?,error=?,code=?,packet=CASE WHEN ? THEN NULL ELSE packet END '
+                    'WHERE recipient=? AND request_id=?', (state, json.dumps(result, ensure_ascii=False) if result else None,
+                    error, code, state == 'accepted', recipient, request_id))
+        return self.dispatch_attempt(recipient, request_id)
+
+    def delivery_provider(self, recipient, delivery_id):
+        if not self.database.is_file(): return None
+        with self._db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone(): return None
+            row = db.execute('SELECT target FROM dispatches WHERE recipient=? AND delivery_id=?',
+                             (recipient, delivery_id)).fetchone()
+            return json.loads(row['target']).get('provider') if row else None
 
     def asset(self, user, owner_kind, owner_id, asset_id, now=None):
         identifier(asset_id); now = time.time() if now is None else now

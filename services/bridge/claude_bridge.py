@@ -778,7 +778,8 @@ def submit(thread_id, payload, project=None, *, delivery=None):
         raise ValueError('当前 Gemini CLI 尚未启用原生图片输入，请选择支持图片的后端')
     if provider == 'codex' and (payload.get('images') or payload.get('files')) and not native_sessions.codex_attachment_ids_available():
         raise ValueError('当前 Codex 版本不支持附件历史关联，请升级 Codex 后重试；附件尚未发送')
-    prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'), forwarded=delivery is not None)
+    prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'), forwarded=delivery is not None,
+                                     forward_context=payload.get('forward_context') if delivery else None)
     original_text = text
     text, image_paths, attachments = prepared['input_text'], prepared['image_paths'], prepared['attachments']
     if busy and mode == 'steer':

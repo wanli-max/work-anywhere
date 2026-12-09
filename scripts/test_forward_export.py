@@ -66,6 +66,20 @@ class ForwardExportTests(unittest.TestCase):
         self.assertEqual(len(packet['assets']), 3)
         self.assertEqual(packet['package']['issues'], [])
 
+    def test_model_link_rewrite_preserves_code_paths_and_changes_only_explicit_destinations(self):
+        text = ('[file](<报告 空格 (v2).pdf>) [ref][ID] <file:///tmp/a.pdf> [gone](missing.pdf)\n'
+                '[ID]: <报告 空格 (v2).pdf> "title"\n[web](https://example.invalid/a.pdf)\n'
+                '`[literal](missing.pdf)`\n    [code](missing.pdf)\n```\n[file](missing.pdf)\n```\nC:\\temp\\file.pdf')
+        result = export.rewrite_local_links(text, {'报告 空格 (v2).pdf': 'file:///target/new.pdf', 'file:///tmp/a.pdf': 'file:///target/a.pdf'})
+        self.assertIn('[file](<file:///target/new.pdf>)', result)
+        self.assertIn('[ID]: <file:///target/new.pdf> "title"', result)
+        self.assertIn('<file:///target/a.pdf>', result)
+        self.assertIn('[gone](about:blank#not-forwarded)', result)
+        for literal in ('`[literal](missing.pdf)`', '    [code](missing.pdf)', '```\n[file](missing.pdf)\n```', 'C:\\temp\\file.pdf', '[web](https://example.invalid/a.pdf)'):
+            self.assertIn(literal, result)
+        self.assertEqual(export.rewrite_local_links('[spaced](<a    b.pdf>)', {'a    b.pdf': 'file:///target/spaced.pdf'}),
+                         '[spaced](<file:///target/spaced.pdf>)')
+
     def test_grants_private_names_and_relative_escape_enforce_existing_boundary(self):
         outside = self.root / 'outside.pdf'; outside.write_bytes(b'not authorized')
         grant = self.root / 'granted'; grant.mkdir(); allowed = grant / '中文 文件.bin'; allowed.write_bytes(b'allowed exact bytes')

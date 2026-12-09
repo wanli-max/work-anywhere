@@ -948,7 +948,8 @@ def queue_codex_task(thread_id, cwd, prompt, payload, model, mode, *, delivery=N
             return (409, {"error": "Another local Codex task is running"})
         try:
             original_prompt = prompt
-            bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'),forwarded=delivery is not None)
+            bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'),forwarded=delivery is not None,
+                                                      forward_context=payload.get('forward_context') if delivery else None)
             prompt = bundle['input_text']
         except AttachmentError as exc:
             return (exc.status, {'error': str(exc)})
