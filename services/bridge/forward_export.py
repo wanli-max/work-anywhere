@@ -68,7 +68,7 @@ def selection(payload):
     return ids, set(omitted)
 
 
-def local_links(text):
+def local_links(text, images_only=False):
     """Extract explicit inline/file links, not code, bare paths or web destinations."""
     sections = re.split(r'(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)', text)
     sections = [section if index % 2 == 0 else re.sub(r'[^\r\n]', ' ', section) for index, section in enumerate(sections)]
@@ -104,14 +104,14 @@ def local_links(text):
                 href = re.sub(r'\s+["\'][^\r\n]*["\']\s*$', '', href)
                 href = href.replace('\\(', '(').replace('\\)', ')')
             inline_spans.append((match.start(), index + 1))
-            candidates.append((match.start(), href))
+            if not images_only or match[0].startswith('!'): candidates.append((match.start(), href))
     for match in re.finditer(r'!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?', content):
         if any(start <= match.start() < end for start, end in inline_spans): continue
         if content[match.end():match.end() + 1] == '(': continue
         href = definitions.get(label(match[2] or match[1]))
-        if href: candidates.append((match.start(), href))
+        if href and (not images_only or match[0].startswith('!')): candidates.append((match.start(), href))
     for match in re.finditer(r'<(file:[^<>\r\n]+)>', content, re.I):
-        if not any(start <= match.start() < end for start, end in inline_spans):
+        if not images_only and not any(start <= match.start() < end for start, end in inline_spans):
             candidates.append((match.start(), match[1]))
     for _, href in sorted(candidates, key=lambda item: item[0]):
         if not href or len(href) > 4096 or href.startswith('#'): continue
@@ -221,6 +221,18 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
     if len(chosen) != len(wanted): raise ExportError(409, '同一条消息被重复选中，请刷新核对')
     rows = [row for row in ordered if id(row) in chosen]
     if sum(len(row.get('text', '')) for row in rows) > MAX_TEXT: raise ExportError(413, '所选消息正文合计超过 32000 字，请减少选择')
+    image_reference = payload.get('image_reference')
+    image_href = None
+    if image_reference is not None:
+        if (not isinstance(image_reference, str) or not re.fullmatch(r'[0-9a-f]{64}', image_reference)
+                or len(wanted) != 1 or omitted):
+            raise ExportError(400, '图片引用选择无效')
+        row = rows[0]
+        if row['role'] != 'assistant': raise ExportError(409, '图片必须关联实际助手消息')
+        matches = {href for href, _ in local_links(row.get('text', ''), images_only=True)
+                   if hashlib.sha256((wanted[0] + '\0' + href).encode('utf-8')).hexdigest() == image_reference}
+        if len(matches) != 1: raise ExportError(409, '消息图片引用已变化，请刷新核对')
+        image_href = matches.pop()
     assets, failures, exported, known = {}, {}, [], set()
     budget = 0
     for row in rows:
@@ -236,6 +248,8 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
                 result = reader(MAX_FILE_BYTES - budget)
                 if result is None: refs.remove(ref); known.remove(ref); return
                 meta, raw = result
+                if image_reference is not None and meta.get('mime_type') not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
+                    raise PreviewError(415, '消息引用不是支持的光栅图片')
                 if len(raw) > MAX_FILE_BYTES - budget: raise PreviewError(413, '所选附件合计超过 20 MiB，请减少选择或移除此项')
                 meta = {**meta, 'id': ref}; budget += len(raw)
                 assets[ref] = {**meta, 'data': base64.b64encode(raw).decode('ascii')}
@@ -247,12 +261,13 @@ def build(thread_id, messages, payload, store, cwd, root=None, title='', allowed
                 failures[ref] = {'id': ref, 'message_id': mid, 'name': name, 'error': '没有权限读取此文件', 'status': 403}
             except (OSError, ValueError, RuntimeError):
                 failures[ref] = {'id': ref, 'message_id': mid, 'name': name, 'error': '文件暂不可用，请重新准备', 'status': 503}
-        for meta in row.get('attachments', []):
+        for meta in ([] if image_reference is not None else row.get('attachments', [])):
             original_id = meta.get('id')
             if not isinstance(original_id, str) or not ID.fullmatch(original_id): raise ExportError(409, '消息附件关联无效，请刷新')
             ref = asset_reference(thread_id, original_id)
             add(ref, meta.get('name', '附件'), lambda remaining, aid=original_id: store.read(thread_id, aid, max_bytes=remaining))
-        for href, decoded in local_links(row.get('text', '')):
+        for href, decoded in local_links(row.get('text', ''), images_only=image_reference is not None):
+            if image_reference is not None and href != image_href: continue
             resource = re.fullmatch(r'/api/codex/threads/([0-9a-f-]{36})/attachments/([0-9a-f]{32})', urlsplit(decoded).path) if decoded.startswith('/api/codex/') else None
             if resource:
                 if resource[1] != thread_id:

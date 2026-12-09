@@ -33,6 +33,42 @@ class ForwardExportTests(unittest.TestCase):
         return export.build(TID, messages, {'message_ids': ids or [row['id'] for row in messages], 'omit_ids': omitted or []},
                             self.store, self.project, allowed_roots=kwargs.pop('allowed_roots', []), **kwargs)
 
+    def test_image_only_reference_parser_and_nonimage_content(self):
+        import hashlib
+        text = '![inline](photo.png) [file](report.pdf) ![ref][p] ![short]\n[p]: photo2.png\n[short]: photo3.png\n`![code](secret.png)`\n    ![indent](secret2.png)'
+        self.assertEqual(list(export.local_links(text, images_only=True)),
+                         [('photo.png', 'photo.png'), ('photo2.png', 'photo2.png'), ('photo3.png', 'photo3.png')])
+        href = self.pdf.name
+        payload = {'message_ids': ['assistant'], 'image_reference': hashlib.sha256(('assistant' + '\0' + href).encode()).hexdigest()}
+        packet = export.build(TID, [{'id': 'assistant', 'role': 'assistant', 'text': '![PDF](<' + href + '>)'}],
+                              payload, self.store, self.project, allowed_roots=[])
+        self.assertEqual(packet['assets'], [])
+        self.assertEqual(packet['package']['issues'][0]['status'], 415)
+
+    def test_native_image_reference_reads_only_assistant_image(self):
+        import hashlib
+        href = 'photo.png'
+        reference = hashlib.sha256(('assistant' + '\0' + href).encode()).hexdigest()
+        payload = {'message_ids': ['assistant'], 'image_reference': reference}
+        rows = [{'id': 'assistant', 'role': 'assistant',
+                 'text': '![photo](photo.png) [PDF](<报告 空格 (v2).pdf>)',
+                 'attachments': self.bundle['attachments']}]
+        with patch.object(export, 'read_link', wraps=export.read_link) as reader:
+            packet = export.build(TID, rows, payload, self.store, self.project, allowed_roots=[])
+        self.assertEqual(reader.call_count, 1)
+        self.assertEqual(len(packet['assets']), 1)
+        self.assertEqual(packet['assets'][0]['name'], 'photo.png')
+        for role, text in [('user', '![photo](photo.png)'),
+                           ('assistant', '[photo](photo.png)'),
+                           ('assistant', '`![photo](photo.png)`'),
+                           ('assistant', '![other](other.png)')]:
+            with self.subTest(role=role, text=text), patch.object(export, 'read_link') as reader:
+                with self.assertRaises(export.ExportError) as denied:
+                    export.build(TID, [{'id': 'assistant', 'role': role, 'text': text}],
+                                 payload, self.store, self.project, allowed_roots=[])
+                self.assertEqual(denied.exception.status, 409)
+                reader.assert_not_called()
+
     def test_authoritative_order_exact_bytes_names_roles_and_explicit_links(self):
         messages = [{'id': 'user', 'role': 'user', 'text': '  用户原话  ', 'attachments': self.bundle['attachments']},
                     {'id': 'assistant', 'role': 'assistant', 'text': '[PDF](<报告 空格 (v2).pdf>) ![photo](photo.png)'}]
