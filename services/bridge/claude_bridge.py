@@ -1,6 +1,7 @@
 """Single-project Claude Code bridge. Private loopback API, per-device token."""
 from collections import deque
 from contextlib import contextmanager
+import copy
 import hmac
 import json
 import os
@@ -16,6 +17,7 @@ import queue_edit
 import current_turn
 import goal_control
 import forward_export
+import forward_delivery
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -729,7 +731,7 @@ def account_monitor():
         time.sleep(10)
 
 
-def submit(thread_id, payload, project=None):
+def submit(thread_id, payload, project=None, *, delivery=None):
     if not isinstance(payload, dict) or payload.get('confirmed') is not True:
         raise ValueError('请确认任务内容')
     text = payload.get('text')
@@ -776,7 +778,7 @@ def submit(thread_id, payload, project=None):
         raise ValueError('当前 Gemini CLI 尚未启用原生图片输入，请选择支持图片的后端')
     if provider == 'codex' and (payload.get('images') or payload.get('files')) and not native_sessions.codex_attachment_ids_available():
         raise ValueError('当前 Codex 版本不支持附件历史关联，请升级 Codex 后重试；附件尚未发送')
-    prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'))
+    prepared = asset_store().prepare(text, payload.get('images'), payload.get('files'), forwarded=delivery is not None)
     original_text = text
     text, image_paths, attachments = prepared['input_text'], prepared['image_paths'], prepared['attachments']
     if busy and mode == 'steer':
@@ -811,7 +813,7 @@ def submit(thread_id, payload, project=None):
                                      **({'continued_from': source_id, 'native_import_source': source_id} if source_id is not None else {})}
     if STATE['threads'][thread_id].pop('untitled', False):
         STATE['threads'][thread_id]['title'] = original_text.strip().splitlines()[0][:80] if original_text.strip() else '附件消息'  # a new session left unnamed: its first message names it
-    job_id = uuid.uuid4().hex
+    job_id = delivery['id'] if delivery else uuid.uuid4().hex
     STATE['threads'][thread_id]['permission'] = permission  # the page shows the session's mode; the next turn keeps it
     sent_at = STATE['threads'][thread_id]['last_message_at'] = time.time()
     STATE['jobs'][job_id] = {'id': job_id, 'thread_id': thread_id, 'status': 'waiting',
@@ -819,7 +821,8 @@ def submit(thread_id, payload, project=None):
                              **({'speed': speed} if speed else {}),
                              **({'mentions': mentions} if mentions else {}),
                              **({'goal_mode': True} if payload.get('goal_mode') else {}),
-                             **({'draft_text': draft} if draft is not None else {})}
+                             **({'draft_text': draft} if draft is not None else {}),
+                             **({'_forward_delivery': delivery['fingerprint']} if delivery else {})}
     asset_store().bind(attachments, thread_id, job_id, job_id + ':user', text=original_text)
     if attachments:asset_store().bind_message(job_id, thread_id, str(uuid.UUID(job_id)))
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
@@ -2302,6 +2305,66 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 
+def forward_delivery_store():
+    return forward_delivery.DeliveryStore(STATE_FILE.parent / 'forward-deliveries')
+
+
+def forward_delivery_receipt(ident, intent):
+    # Memory alone is not proof: a failed state write must not turn into a
+    # confirmed receipt that disappears after a restart.
+    with LOCK:
+        try: saved = json.loads(STATE_FILE.read_text(encoding='utf-8'))
+        except FileNotFoundError: return None
+        except (ValueError, UnicodeError): raise RuntimeError('目标任务状态文件不可用') from None
+        if not isinstance(saved, dict) or not isinstance(saved.get('jobs'), dict) or not isinstance(saved.get('threads'), dict):
+            raise RuntimeError('目标任务状态文件不可用')
+        job = saved.get('jobs', {}).get(ident)
+        if not job or job.get('_forward_delivery') != intent or job.get('thread_id') not in saved.get('threads', {}): return None
+        return {'job_id': ident, 'thread_id': job['thread_id'], 'status': job['status'],
+                'attachments': job.get('attachments', []), 'attachment_schema': 1}
+
+
+def accept_forward_delivery(ident, intent, packet):
+    target = packet['target']
+    with LOCK:
+        if ident in STATE['jobs']:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, '任务身份已有记录，不能覆盖或重新提交', uncertain=True)
+        tid, project = None, None
+        if target['kind'] == 'thread':
+            tid = target['thread_id']
+            if tid not in STATE['threads']: raise forward_delivery.DeliveryError(404, '目标会话不存在')
+        elif target['kind'] == 'project':
+            project = catalog().get(target['project_id'])
+            if not project: raise forward_delivery.DeliveryError(404, '目标项目不存在')
+        else:
+            chat_root = Path.home() / '.workanywhere-chat'; chat_root.mkdir(parents=True, exist_ok=True)
+            project = {'root': str(chat_root.resolve()), 'provider': target['provider'], 'plain_chat': True}
+        original_threads, old_jobs = set(STATE['threads']), dict(STATE['jobs'])
+        original = copy.deepcopy(STATE['threads'].get(tid))
+        try:
+            return submit(tid, {**packet['turn'], 'confirmed': True, 'mode': 'queue'}, project,
+                          delivery={'id': ident, 'fingerprint': intent})
+        except BaseException as error:
+            try: durable = forward_delivery_receipt(ident, intent)
+            except (OSError, ValueError): durable = None
+            if durable: return durable
+            # Never expose an in-memory, unpersisted job to the worker after a
+            # failed save. A partially persisted result stays uncertain in the
+            # delivery journal and can only be recovered by its durable ID.
+            STATE['jobs'].pop(ident, None)
+            for job_id, job in old_jobs.items(): STATE['jobs'].setdefault(job_id, job)
+            for created in set(STATE['threads']) - original_threads: STATE['threads'].pop(created, None)
+            if original is not None: STATE['threads'][tid] = original
+            if isinstance(error, AttachmentError):
+                raise forward_delivery.DeliveryError(error.status, str(error)) from None
+            if isinstance(error, KeyError): raise forward_delivery.DeliveryError(404, '目标会话不存在') from None
+            if isinstance(error, ValueError): raise forward_delivery.DeliveryError(400, str(error)) from None
+            if isinstance(error, RuntimeError): raise forward_delivery.DeliveryError(409, str(error)) from None
+            raise
+
+
 def export_forward(thread_id, payload):
     wanted, _ = forward_export.selection(payload)
     with LOCK:
@@ -2424,6 +2487,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/relay/'):
             return RELAYS.proxy(self, 'GET')
         url = urlsplit(self.path)
+        if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt, method='GET'):
+            return
         if serve_asset(self,url.path,asset_store(),lambda tid:tid in STATE['threads']):return
         file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
         if file_match:
@@ -2629,6 +2694,8 @@ class Handler(BaseHTTPRequestHandler):
             return RELAYS.proxy(self, 'POST')
         if self.path == '/relays' or re.fullmatch(r'/relays/[a-z0-9-]{1,24}/remove', self.path):
             return self.relay_settings()
+        if forward_delivery.handle(self, urlsplit(self.path).path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt):
+            return
         if forward_export.handle(self, urlsplit(self.path).path, export_forward):
             return
         if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):

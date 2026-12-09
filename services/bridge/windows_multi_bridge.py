@@ -60,6 +60,20 @@ def projects():
     return data
 
 
+def accept_forward_delivery(ident, intent, packet):
+    target = packet['target']
+    with claude.LOCK:
+        use_claude = (target['thread_id'] in claude.STATE['threads'] if target['kind'] == 'thread'
+                      else target['project_id'] in claude.catalog() if target['kind'] == 'project'
+                      else target['provider'] == 'claude')
+    adapter = claude if use_claude else codex
+    return adapter.accept_forward_delivery(ident, intent, packet)
+
+
+def forward_delivery_receipt(ident, intent):
+    return claude.forward_delivery_receipt(ident, intent) or codex.forward_delivery_receipt(ident, intent)
+
+
 class Handler(codex.Handler):
     def delegate(self, target, method):
         original = self.__class__
@@ -83,6 +97,8 @@ class Handler(codex.Handler):
             return self.send_json(403, {'error': 'Forbidden'})
         path = urlsplit(self.path).path
         try:
+            if codex.forward_delivery.handle(self, path, codex.forward_delivery_store(), accept_forward_delivery,
+                    forward_delivery_receipt, method='GET', schedule=codex.schedule_forward_delivery): return
             if path == '/projects':
                 return self.send_json(200, projects())
             if path == '/models':
@@ -98,6 +114,8 @@ class Handler(codex.Handler):
     def do_POST(self):
         if not self.authorized():
             return self.send_json(403, {'error': 'Forbidden'})
+        if codex.forward_delivery.handle(self, urlsplit(self.path).path, codex.forward_delivery_store(), accept_forward_delivery,
+                forward_delivery_receipt, schedule=codex.schedule_forward_delivery): return
         if urlsplit(self.path).path == '/quick-chat':
             try:
                 length = int(self.headers.get('Content-Length', '0'))

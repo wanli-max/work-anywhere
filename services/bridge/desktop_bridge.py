@@ -28,6 +28,7 @@ from attachment_http import serve_asset
 import current_turn
 import goal_control
 import forward_export
+import forward_delivery
 import question_replies
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
@@ -47,7 +48,7 @@ SERVER = os.environ.get("VOICEIDE_BRIDGE_SERVER", "47.250.220.160")
 PORT = 18997
 UUID = re.compile(r"^[0-9a-f-]{36}$")
 JOBS: dict[str, dict] = {}
-JOBS_LOCK = threading.Lock()
+JOBS_LOCK = threading.RLock()
 QUEUE_DIR = HOME / '.config' / 'voice-ide' / 'pending'
 QUEUE_WORKERS = set()
 THREAD_CACHE: dict[str, dict] = {}
@@ -245,7 +246,15 @@ def restore_queue():
             JOBS[job['id']] = job
         except (OSError, ValueError, KeyError):
             continue
-    for thread_id in {j['thread_id'] for j in JOBS.values() if j['status'] == 'waiting'}:
+    for job in list(JOBS.values()):
+        if job.get('_forward_delivery') and job['status'] in ('forward_prepared', 'waiting'):
+            job['status'] = 'forward_prepared'
+            try:
+                forward_delivery_store()._accepted(job['id'], {'job_id': job['id'], 'thread_id': job['thread_id'],
+                    'status': 'waiting', 'attachments': job.get('attachments', []), 'attachment_schema': 1}, job['_forward_delivery'])
+            except (OSError, sqlite3.Error, forward_delivery.DeliveryError): continue
+            schedule_forward_delivery(job['id'])
+    for thread_id in {j['thread_id'] for j in JOBS.values() if j['status'] == 'waiting' and not j.get('_forward_delivery')}:
         threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
 
 
@@ -927,6 +936,129 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
 
 
 
+def queue_codex_task(thread_id, cwd, prompt, payload, model, mode, *, delivery=None):
+    if model:
+        try:
+            if model not in {m['id'] for m in model_catalog()['models']}:
+                return (400, {'error': '所选模型已不可用，请刷新模型列表后重试'})
+        except Exception:
+            return (503, {'error': '无法核对 Codex 模型，请稍后重试'})
+    with JOBS_LOCK:
+        if thread_id is None and any(job['thread_id'] is None and job["status"] in ("waiting", "queued", "running") for job in JOBS.values()):
+            return (409, {"error": "Another local Codex task is running"})
+        try:
+            original_prompt = prompt
+            bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'),forwarded=delivery is not None)
+            prompt = bundle['input_text']
+        except AttachmentError as exc:
+            return (exc.status, {'error': str(exc)})
+        except ValueError as exc:
+            return (400, {"error": str(exc)})
+        except (OSError,sqlite3.Error):
+            return (503, {"error": "图片保存失败，请稍后重试"})
+        job_id = delivery['id'] if delivery else uuid.uuid4().hex
+        JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
+                        "status": 'forward_prepared' if delivery else ('waiting' if mode == 'queue' and thread_id else 'queued'),
+                        "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model,
+                        'draft_text':original_prompt,'attachments':bundle['attachments'],'attachment_schema':1,
+                        **({'_forward_delivery': delivery['fingerprint']} if delivery else {})}
+        try:
+            asset_store().bind(bundle['attachments'],thread_id,job_id,job_id+':user',text=original_prompt)
+        except (OSError,sqlite3.Error,AttachmentError):
+            del JOBS[job_id]
+            return (503,{'error':'附件关联保存失败，请稍后重试'})
+        if delivery or JOBS[job_id]['status'] == 'waiting':
+            try:
+                QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+                target = QUEUE_DIR / (job_id + '.json')
+                temporary = target.with_suffix('.tmp')
+                temporary.write_text(json.dumps(JOBS[job_id], ensure_ascii=False), encoding='utf-8')
+                temporary.replace(target)
+            except OSError:
+                del JOBS[job_id]
+                return (503, {'error': '无法保存排队指令，请重试'})
+    if delivery:
+        return (202, {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting',
+                      'attachments': bundle['attachments'], 'attachment_schema': 1})
+    if mode == 'queue' and thread_id:
+        threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
+    else:
+        threading.Thread(target=run_turn, args=(job_id, thread_id, cwd, prompt), daemon=True).start()
+    return (202, {"job_id": job_id, "status": JOBS[job_id]['status'],
+                              'attachments':bundle['attachments'],'attachment_schema':1})
+
+
+
+def forward_delivery_store():
+    return forward_delivery.DeliveryStore(HOME / '.config' / 'voice-ide' / 'forward-deliveries')
+
+
+def forward_delivery_receipt(ident, intent):
+    with JOBS_LOCK:
+        for path in (QUEUE_DIR / (ident + '.json'), QUEUE_DIR / (ident + '.sending.json')):
+            try: job = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError: continue
+            except (ValueError, UnicodeError): raise RuntimeError('目标队列记录不可用') from None
+            if not isinstance(job, dict): raise RuntimeError('目标队列记录不可用')
+            if job.get('id') == ident and job.get('_forward_delivery') == intent:
+                return {'job_id': ident, 'thread_id': job.get('thread_id'), 'status': 'waiting',
+                        'attachments': job.get('attachments', []), 'attachment_schema': 1}
+    return None
+
+
+def schedule_forward_delivery(ident):
+    with JOBS_LOCK:
+        job = JOBS.get(ident)
+        if job is None:
+            try: job = json.loads((QUEUE_DIR / (ident + '.json')).read_text(encoding='utf-8'))
+            except FileNotFoundError: return
+            except (ValueError, UnicodeError): raise RuntimeError('目标队列记录不可用') from None
+            if not isinstance(job, dict): raise RuntimeError('目标队列记录不可用')
+            if job.get('id') != ident or not job.get('_forward_delivery'): return
+            JOBS[ident] = job
+        if not job.get('_forward_delivery') or job.get('status') not in ('forward_prepared', 'waiting'): return
+        if not forward_delivery_store().admitted(ident, job['_forward_delivery']): return
+        job['status'] = 'waiting'
+        tid = job.get('thread_id')
+        if tid is None:
+            if not claim_queued_job(ident, 'run'): return
+            worker, args = send_claimed_job, (ident,)
+        else: worker, args = queue_worker, (tid,)
+    threading.Thread(target=worker, args=args, daemon=True).start()
+
+
+def accept_forward_delivery(ident, intent, packet):
+    target, payload = packet['target'], packet['turn']
+    tid = None
+    if target['kind'] == 'thread':
+        tid = target['thread_id']
+        if GEMINI.has_thread(tid): raise forward_delivery.DeliveryError(501, '此Gemini桌面桥接尚未接通完整附件交付，未降级为文字')
+        thread = visible_thread(tid)
+        if not thread or not Path(thread.get('cwd') or '').is_dir(): raise forward_delivery.DeliveryError(404, '目标会话或项目不可用')
+        cwd = thread['cwd']
+    elif target['kind'] == 'project':
+        roots = project_roots()
+        if GEMINI.find_project(target['project_id'], roots): raise forward_delivery.DeliveryError(501, '此Gemini桌面桥接尚未接通完整附件交付')
+        project = next((item for item in roots if item['id'] == target['project_id']), None)
+        if not project or not Path(project['root']).is_dir(): raise forward_delivery.DeliveryError(404, '目标项目不可用')
+        cwd = project['root']
+    else:
+        if target['provider'] != 'codex': raise forward_delivery.DeliveryError(501, '此桥接不支持所选工具的完整附件交付')
+        CHAT_ROOT.mkdir(parents=True, exist_ok=True); cwd = str(CHAT_ROOT.resolve())
+    with JOBS_LOCK:
+        if ident in JOBS:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(409, '任务身份已有记录，不能覆盖或重新提交', uncertain=True)
+        code, result = queue_codex_task(tid, cwd, payload['text'], payload, payload.get('model'), 'queue',
+                                       delivery={'id': ident, 'fingerprint': intent})
+        if code != 202:
+            prior = forward_delivery_receipt(ident, intent)
+            if prior: return prior
+            raise forward_delivery.DeliveryError(code, result.get('error', '附件交付失败'), uncertain=code >= 500)
+        return result
+
+
 def export_forward(thread_id, payload):
     wanted, _ = forward_export.selection(payload)
     gemini = GEMINI.has_thread(thread_id)
@@ -1025,6 +1157,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "Forbidden"})
         url = urlsplit(self.path)
         try:
+            if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt,
+                                       method='GET', schedule=schedule_forward_delivery): return
             if url.path == '/events':
                 thread_id = parse_qs(url.query).get('thread', [''])[0]
                 if thread_id and (not UUID.fullmatch(thread_id) or (not visible_thread(thread_id) and not GEMINI.has_thread(thread_id))):
@@ -1176,6 +1310,8 @@ class Handler(BaseHTTPRequestHandler):
         global THREAD_CACHE_AT, PROJECTS_SNAPSHOT_AT
         if not self.authorized():
             return self.send_json(403, {"error": "Forbidden"})
+        if forward_delivery.handle(self, urlsplit(self.path).path, forward_delivery_store(), accept_forward_delivery,
+                                   forward_delivery_receipt, schedule=schedule_forward_delivery): return
         if forward_export.handle(self, urlsplit(self.path).path, export_forward):
             return
         rename_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/rename", self.path)
@@ -1422,51 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "Invalid task"})
         except OSError:
             return self.send_json(503, {"error": "附件或工作目录无法保存，请稍后重试"})
-        if model:
-            try:
-                if model not in {m['id'] for m in model_catalog()['models']}:
-                    return self.send_json(400, {'error': '所选模型已不可用，请刷新模型列表后重试'})
-            except Exception:
-                return self.send_json(503, {'error': '无法核对 Codex 模型，请稍后重试'})
-        with JOBS_LOCK:
-            if thread_id is None and any(job['thread_id'] is None and job["status"] in ("queued", "running") for job in JOBS.values()):
-                return self.send_json(409, {"error": "Another local Codex task is running"})
-            try:
-                original_prompt = prompt
-                bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'))
-                prompt = bundle['input_text']
-            except AttachmentError as exc:
-                return self.send_json(exc.status, {'error': str(exc)})
-            except ValueError as exc:
-                return self.send_json(400, {"error": str(exc)})
-            except (OSError,sqlite3.Error):
-                return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
-            job_id = uuid.uuid4().hex
-            JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
-                            "status": 'waiting' if mode == 'queue' and thread_id else 'queued',
-                            "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model,
-                            'draft_text':original_prompt,'attachments':bundle['attachments'],'attachment_schema':1}
-            try:
-                asset_store().bind(bundle['attachments'],thread_id,job_id,job_id+':user',text=original_prompt)
-            except (OSError,sqlite3.Error,AttachmentError):
-                del JOBS[job_id]
-                return self.send_json(503,{'error':'附件关联保存失败，请稍后重试'})
-            if JOBS[job_id]['status'] == 'waiting':
-                try:
-                    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
-                    target = QUEUE_DIR / (job_id + '.json')
-                    temporary = target.with_suffix('.tmp')
-                    temporary.write_text(json.dumps(JOBS[job_id], ensure_ascii=False), encoding='utf-8')
-                    temporary.replace(target)
-                except OSError:
-                    del JOBS[job_id]
-                    return self.send_json(503, {'error': '无法保存排队指令，请重试'})
-        if mode == 'queue' and thread_id:
-            threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
-        else:
-            threading.Thread(target=run_turn, args=(job_id, thread_id, cwd, prompt), daemon=True).start()
-        return self.send_json(202, {"job_id": job_id, "status": JOBS[job_id]['status'],
-                                  'attachments':bundle['attachments'],'attachment_schema':1})
+        return self.send_json(*queue_codex_task(thread_id, cwd, prompt, payload, model, mode))
 
     def log_message(self, format: str, *args: object) -> None:
         pass

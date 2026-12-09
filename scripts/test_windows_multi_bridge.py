@@ -69,6 +69,26 @@ class WindowsAdapterTests(unittest.TestCase):
         self.assertEqual(packet['package']['messages'][0]['text'], 'Codex original')
         self.assertEqual(self.post(path, {'message_ids': ['local:' + accepted['job_id']]}, token='wrong')[0], 403)
 
+    def test_delivery_journal_routes_claude_and_codex_and_rejects_changed_target(self):
+        import uuid
+        thread = self.fixture.submit()['thread_id']
+        first, second = uuid.uuid4().hex, uuid.uuid4().hex
+        file = {'id': 'c' * 32, **self.attachment(b'exact target bytes')}
+        packet = {'version': 1, 'target': {'kind': 'thread', 'thread_id': thread},
+                  'turn': {'text': 'forwarded body', 'files': [file]}}
+        code, accepted = self.post('/forward-deliveries/' + first, packet)
+        self.assertEqual(code, 202, accepted); self.assertIn(first, self.claude.STATE['jobs'])
+        self.assertNotIn(first, desktop.JOBS)
+        packet['target']['thread_id'] = CODEX
+        with patch.object(desktop.GEMINI, 'has_thread', return_value=False):
+            code, accepted = self.post('/forward-deliveries/' + second, packet)
+            self.assertEqual(code, 202, accepted); self.assertIn(second, desktop.JOBS)
+            self.assertEqual(self.post('/forward-deliveries/' + second, packet)[0], 202)
+        self.assertEqual(desktop.asset_store().read(CODEX, 'c' * 32)[1], b'exact target bytes')
+        self.assertEqual(self.claude.asset_store().read(thread, 'c' * 32)[1], b'exact target bytes')
+        self.assertEqual(self.post('/forward-deliveries/' + first, packet)[0], 409)
+        self.assertEqual(self.post('/forward-deliveries/' + second, packet, token='wrong')[0], 403)
+
     def test_quick_claude_twenty_mib_saved_without_model_or_old_proxy_limit(self):
         raw=bytes(range(256))*(20*1024*1024//256)
         from test_api_machines import MachineRoutingTests
