@@ -57,6 +57,37 @@ def _known_users() -> dict[str, dict]:
         return {}
 
 
+def deliver_inbox_message(
+    from_user: str,
+    to_user: str,
+    text: str,
+    *,
+    note: str = "",
+    source_title: str = "",
+    auto_reply: bool = False,
+    reply_to_msg_id: str = "",
+) -> dict:
+    """Persist a message into `to_user`'s inbox and return the created record."""
+    msg = {
+        "id": str(uuid.uuid4()),
+        "from": from_user,
+        "text": (text or "").strip()[:MAX_TEXT_LEN],
+        "note": (note or "").strip()[:MAX_NOTE_LEN],
+        "source_title": (source_title or "").strip()[:120],
+        "created_at": int(time.time()),
+        "read": False,
+    }
+    if auto_reply:
+        msg["auto_reply"] = True
+    if reply_to_msg_id:
+        msg["reply_to_msg_id"] = reply_to_msg_id
+    with STORE_LOCK:
+        msgs = _load_inbox(to_user)
+        msgs.insert(0, msg)
+        _save_inbox(to_user, msgs)
+    return msg
+
+
 class InboxMixin:
     def _inbox_post_json(self, max_len: int = 40000):
         if self.headers.get("Origin") not in (None, self.allowed_origin):
@@ -129,19 +160,13 @@ class InboxMixin:
                     self.send_json(429, {"error": "转发过于频繁，请稍后再试"})
                     return True
                 RATES[me] = (count + 1, expiry)
-            msg = {
-                "id": str(uuid.uuid4()),
-                "from": me,
-                "text": text.strip(),
-                "note": note.strip()[:MAX_NOTE_LEN],
-                "source_title": source_title.strip()[:120],
-                "created_at": int(time.time()),
-                "read": False,
-            }
-            with STORE_LOCK:
-                msgs = _load_inbox(to_user)
-                msgs.insert(0, msg)
-                _save_inbox(to_user, msgs)
+            msg = deliver_inbox_message(
+                me,
+                to_user,
+                text,
+                note=note,
+                source_title=source_title,
+            )
             hook = getattr(self, "on_inbox_received", None)
             if callable(hook):
                 try:

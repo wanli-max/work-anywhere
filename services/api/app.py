@@ -23,7 +23,7 @@ from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin
-from super_agent import SuperAgentMixin, SuperAgentStore
+from super_agent import SuperAgentMixin, SuperAgentStore, start_watch_loop
 from team_share import (
     SHARED_MACHINE_PREFIX,
     TeamShareMixin,
@@ -1324,4 +1324,11 @@ if __name__ == "__main__":
         threading.Thread(target=notifier.run, daemon=True).start()
     except OSError as error:  # the API works on without phone notifications
         print("push notifications off:", error, file=sys.stderr)
+    start_watch_loop(
+        store=Handler.super_agent_store,
+        lookup_workspace=Handler.lookup_workspace,
+        workspace_machines_fn=workspace_machines,
+        bridge_request_fn=bridge_request,
+        team_store=Handler.team_store,
+    )
     ApiHTTPServer((HOST, PORT), Handler).serve_forever()

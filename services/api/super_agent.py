@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from inbox import STORE_LOCK as INBOX_STORE_LOCK
-from inbox import UUID_RE, _load_inbox, _save_inbox
+from inbox import UUID_RE, _known_users, _load_inbox, _save_inbox, deliver_inbox_message
 from team_share import (
     display_guest_project_name,
     effective_project_name,
@@ -30,11 +30,15 @@ from team_share import (
 )
 
 ROUTER_SLOTS = threading.BoundedSemaphore(3)
+WATCH_WAKE = threading.Event()
 MAX_RULES_LEN = 600
 MAX_CANDIDATE_THREADS = 28
 MAX_CANDIDATE_PROJECTS = 16
+WATCH_TTL_SECONDS = 7200
+WATCH_POLL_INTERVAL = 3.0
+WATCH_IDLE_INTERVAL = 15.0
 
-ROUTER_PROMPT = """你是用户的个人 Super Agent（消息托管与任务路由助手）。
+ROUTER_PROMPT = """你是用户的个人 Super Agent（消息托管、任务路由与完成自动转发助手）。
 当队友通过站内协作给用户转发消息时，你需要根据消息内容、附言、来源标题以及用户自定义的路由偏好，从用户当前的活跃会话列表中选出最合适接收并继续执行这条消息的目标对话。
 
 决策规则：
@@ -45,10 +49,13 @@ ROUTER_PROMPT = """你是用户的个人 Super Agent（消息托管与任务路�
 2. 如果所有已有会话都明显不相关：
    - 当 `allow_new_thread` 为 true 时：如果有明确对应的项目，选择 `action: "new_thread"` 并返回「候选项目」的整数编号 `target_index`（1..M）；如果属于通用问题/无对应代码项目，可返回 `action: "new_thread"` 且 `target_index: 0`（新建普通对话）。
    - 当 `allow_new_thread` 为 false，或消息极度模糊/缺少上下文/存在高风险需用户亲自判断时，选择 `action: "hold"`，`target_index: 0`。
-3. 严禁编造不存在的编号。
+3. 完成后的自动转发对象 `reply_to`：
+   - 默认留空字符串 `""`（系统会自动回传给原发件人）。
+   - 仅当消息正文或用户的「自定义路由偏好」明确指定“完成后转发给某位队友”时，才填入【可转发队友列表】中完全匹配的用户名。
+4. 严禁编造不存在的编号或用户名。
 
 输出格式：只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何多余文字：
-{"action": "route_thread" | "new_thread" | "hold", "target_index": 整数, "reason": "不超过28字的简洁中文理由"}"""
+{"action": "route_thread" | "new_thread" | "hold", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
 
 
 class SuperAgentStore:
@@ -69,6 +76,7 @@ class SuperAgentStore:
                     CREATE TABLE IF NOT EXISTS agent_config (
                         user TEXT PRIMARY KEY,
                         enabled INTEGER NOT NULL DEFAULT 0,
+                        auto_reply INTEGER NOT NULL DEFAULT 1,
                         allow_new_thread INTEGER NOT NULL DEFAULT 1,
                         rules TEXT NOT NULL DEFAULT '',
                         updated_at INTEGER NOT NULL
@@ -91,8 +99,39 @@ class SuperAgentStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_agent_routes_user
                         ON agent_routes(user, created_at DESC);
+                    CREATE TABLE IF NOT EXISTS agent_watches (
+                        id TEXT PRIMARY KEY,
+                        user TEXT NOT NULL,
+                        msg_id TEXT NOT NULL,
+                        from_user TEXT NOT NULL,
+                        reply_to TEXT NOT NULL,
+                        machine_id TEXT NOT NULL,
+                        machine_label TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        project_name TEXT NOT NULL DEFAULT '',
+                        thread_id TEXT NOT NULL DEFAULT '',
+                        thread_title TEXT NOT NULL DEFAULT '',
+                        provider TEXT NOT NULL DEFAULT '',
+                        job_id TEXT NOT NULL DEFAULT '',
+                        sent_text_prefix TEXT NOT NULL DEFAULT '',
+                        prior_assistant_id TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'watching',
+                        retries INTEGER NOT NULL DEFAULT 0,
+                        error TEXT NOT NULL DEFAULT '',
+                        reply_msg_id TEXT NOT NULL DEFAULT '',
+                        reply_preview TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_agent_watches_status
+                        ON agent_watches(status, created_at ASC);
+                    CREATE INDEX IF NOT EXISTS idx_agent_watches_user_msg
+                        ON agent_watches(user, msg_id);
                     """
                 )
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_config)").fetchall()}
+                if "auto_reply" not in cols:
+                    conn.execute("ALTER TABLE agent_config ADD COLUMN auto_reply INTEGER NOT NULL DEFAULT 1")
                 try:
                     os.chmod(self.path, 0o600)
                 except OSError:
@@ -109,30 +148,42 @@ class SuperAgentStore:
             if not row:
                 return {
                     "enabled": False,
+                    "auto_reply": True,
                     "allow_new_thread": True,
                     "rules": "",
                     "updated_at": 0,
                 }
             return {
                 "enabled": bool(row["enabled"]),
+                "auto_reply": bool(row["auto_reply"]) if "auto_reply" in row.keys() else True,
                 "allow_new_thread": bool(row["allow_new_thread"]),
                 "rules": row["rules"] or "",
                 "updated_at": int(row["updated_at"] or 0),
             }
 
-    def set_config(self, user: str, *, enabled: bool, allow_new_thread: bool = True, rules: str = "") -> dict:
+    def set_config(
+        self,
+        user: str,
+        *,
+        enabled: bool,
+        auto_reply: bool = True,
+        allow_new_thread: bool = True,
+        rules: str = "",
+    ) -> dict:
         clean_rules = (rules or "").strip()[:MAX_RULES_LEN]
         now = int(time.time())
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO agent_config (user, enabled, allow_new_thread, rules, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO agent_config (user, enabled, auto_reply, allow_new_thread, rules, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(user) DO UPDATE SET enabled=excluded.enabled, "
-                "allow_new_thread=excluded.allow_new_thread, rules=excluded.rules, updated_at=excluded.updated_at",
-                (user, 1 if enabled else 0, 1 if allow_new_thread else 0, clean_rules, now),
+                "auto_reply=excluded.auto_reply, allow_new_thread=excluded.allow_new_thread, "
+                "rules=excluded.rules, updated_at=excluded.updated_at",
+                (user, 1 if enabled else 0, 1 if auto_reply else 0, 1 if allow_new_thread else 0, clean_rules, now),
             )
         return {
             "enabled": bool(enabled),
+            "auto_reply": bool(auto_reply),
             "allow_new_thread": bool(allow_new_thread),
             "rules": clean_rules,
             "updated_at": now,
@@ -196,6 +247,113 @@ class SuperAgentStore:
                 (user, max(1, min(int(limit), 50))),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def create_watch(
+        self,
+        *,
+        user: str,
+        msg_id: str,
+        from_user: str,
+        reply_to: str,
+        machine_id: str,
+        machine_label: str = "",
+        project_id: str = "",
+        project_name: str = "",
+        thread_id: str = "",
+        thread_title: str = "",
+        provider: str = "",
+        job_id: str = "",
+        sent_text_prefix: str = "",
+        prior_assistant_id: str = "",
+    ) -> dict:
+        now = int(time.time())
+        rec = {
+            "id": uuid.uuid4().hex[:12],
+            "user": user,
+            "msg_id": msg_id,
+            "from_user": from_user,
+            "reply_to": reply_to,
+            "machine_id": machine_id,
+            "machine_label": machine_label,
+            "project_id": project_id,
+            "project_name": project_name,
+            "thread_id": thread_id,
+            "thread_title": thread_title,
+            "provider": provider,
+            "job_id": job_id,
+            "sent_text_prefix": (sent_text_prefix or "")[:160],
+            "prior_assistant_id": prior_assistant_id or "",
+            "status": "watching",
+            "retries": 0,
+            "error": "",
+            "reply_msg_id": "",
+            "reply_preview": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self._lock, self._connect() as conn:
+            # Cancel any previous watching record for the same (user, msg_id)
+            conn.execute(
+                "UPDATE agent_watches SET status='superseded', updated_at=? "
+                "WHERE user=? AND msg_id=? AND status='watching'",
+                (now, user, msg_id),
+            )
+            conn.execute(
+                "INSERT INTO agent_watches (id, user, msg_id, from_user, reply_to, machine_id, machine_label, "
+                "project_id, project_name, thread_id, thread_title, provider, job_id, sent_text_prefix, "
+                "prior_assistant_id, status, retries, error, reply_msg_id, reply_preview, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    rec["id"], rec["user"], rec["msg_id"], rec["from_user"], rec["reply_to"],
+                    rec["machine_id"], rec["machine_label"], rec["project_id"], rec["project_name"],
+                    rec["thread_id"], rec["thread_title"], rec["provider"], rec["job_id"],
+                    rec["sent_text_prefix"], rec["prior_assistant_id"], rec["status"], rec["retries"],
+                    rec["error"], rec["reply_msg_id"], rec["reply_preview"], rec["created_at"], rec["updated_at"],
+                ),
+            )
+            # Prune old completed watches (keep last 200)
+            conn.execute(
+                "DELETE FROM agent_watches WHERE status!='watching' AND id NOT IN "
+                "(SELECT id FROM agent_watches WHERE status!='watching' ORDER BY updated_at DESC LIMIT 200)"
+            )
+        WATCH_WAKE.set()
+        return rec
+
+    def list_active_watches(self) -> list[dict]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_watches WHERE status='watching' ORDER BY created_at ASC LIMIT 50"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_watch(self, watch_id: str, **fields) -> None:
+        allowed = {"thread_id", "status", "retries", "error", "reply_msg_id", "reply_preview"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return
+        updates["updated_at"] = int(time.time())
+        cols = ", ".join(f"{k}=?" for k in updates)
+        vals = list(updates.values()) + [watch_id]
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE agent_watches SET {cols} WHERE id=?", vals)
+
+    def cancel_watch_by_msg(self, user: str, msg_id: str) -> bool:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE agent_watches SET status='cancelled', updated_at=? "
+                "WHERE user=? AND msg_id=? AND status='watching'",
+                (now, user, msg_id),
+            )
+            return cur.rowcount > 0
+
+    def get_latest_watch(self, user: str, msg_id: str) -> dict | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_watches WHERE user=? AND msg_id=? ORDER BY created_at DESC LIMIT 1",
+                (user, msg_id),
+            ).fetchone()
+            return dict(row) if row else None
 
 
 def _extract_json_obj(raw: str) -> dict:
@@ -267,15 +425,30 @@ def _thread_is_running(thread: dict) -> bool:
     return status in ("running", "in_progress", "queued", "busy") or phase in ("running", "working", "streaming")
 
 
-def _update_inbox_agent_state(user: str, msg_id: str, agent_info: dict, *, mark_read: bool = False) -> bool:
+def _update_inbox_agent_state(
+    user: str,
+    msg_id: str,
+    agent_info: dict,
+    *,
+    mark_read: bool = False,
+    mark_unread: bool = False,
+    merge: bool = False,
+) -> bool:
     with INBOX_STORE_LOCK:
         msgs = _load_inbox(user)
         changed = False
         for m in msgs:
             if m.get("id") == msg_id:
-                m["agent"] = agent_info
+                if merge and isinstance(m.get("agent"), dict):
+                    merged = dict(m["agent"])
+                    merged.update(agent_info)
+                    m["agent"] = merged
+                else:
+                    m["agent"] = agent_info
                 if mark_read:
                     m["read"] = True
+                elif mark_unread:
+                    m["read"] = False
                 changed = True
                 break
         if changed:
@@ -451,7 +624,13 @@ def collect_user_targets(
     return threads[:MAX_CANDIDATE_THREADS], dedup_projects[:MAX_CANDIDATE_PROJECTS]
 
 
-def _build_router_prompt(msg: dict, config: dict, threads: list[dict], projects: list[dict]) -> str:
+def _build_router_prompt(
+    msg: dict,
+    config: dict,
+    threads: list[dict],
+    projects: list[dict],
+    teammates: list[str] | None = None,
+) -> str:
     lines = [
         "【收到队友转发消息】",
         f"- 发送人：{msg.get('from', '')}",
@@ -466,8 +645,10 @@ def _build_router_prompt(msg: dict, config: dict, threads: list[dict], projects:
     lines.append(f"- 正文内容：\n{body}")
     lines.append("")
     lines.append(f"【allow_new_thread】{'true' if config.get('allow_new_thread', True) else 'false'}")
+    if teammates:
+        lines.append(f"【可转发队友列表】{', '.join(teammates)}")
     if config.get("rules"):
-        lines.append(f"【用户自定义路由偏好】\n{config['rules']}")
+        lines.append(f"【用户自定义路由与转发偏好】\n{config['rules']}")
     lines.append("")
     lines.append("【候选已有活跃会话（按最近活跃排序）】")
     if threads:
@@ -496,6 +677,379 @@ def _format_forwarded_text(msg: dict) -> str:
     return header + text
 
 
+def _resolve_machine_endpoint(
+    user: str,
+    machine_id: str,
+    *,
+    lookup_workspace,
+    workspace_machines_fn,
+    team_store,
+) -> dict | None:
+    entry = lookup_workspace(user)
+    if entry:
+        for m in workspace_machines_fn(entry):
+            if m["id"] == machine_id:
+                return m
+    if team_store:
+        for share in team_store.list_incoming(user):
+            if share["machine_id"] != machine_id:
+                continue
+            host_entry = lookup_workspace(share["host_user"])
+            if not host_entry:
+                continue
+            host_m = next((hm for hm in workspace_machines_fn(host_entry) if hm["id"] == share["host_machine"]), None)
+            if host_m:
+                return {**host_m, "id": share["machine_id"], "shared_share": share}
+    return None
+
+
+def _latest_assistant_id(messages: list[dict]) -> str:
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "assistant" and (m.get("text") or "").strip():
+            return str(m.get("id") or "")
+    return ""
+
+
+def _extract_completed_reply(
+    messages: list[dict],
+    *,
+    sent_text_prefix: str = "",
+    prior_assistant_id: str = "",
+    fallback_final_message: str = "",
+) -> str:
+    """Extract the final assistant reply produced after our forwarded user prompt."""
+    msgs = [m for m in (messages or []) if isinstance(m, dict)]
+    prefix = (sent_text_prefix or "").strip()
+
+    # 1. Try locating the exact forwarded user message in chronological history
+    anchor_idx = -1
+    if prefix:
+        probe = prefix[:80]
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "user" and probe in (msgs[i].get("text") or ""):
+                anchor_idx = i
+                break
+
+    slice_msgs = msgs[anchor_idx + 1:] if anchor_idx >= 0 else msgs
+    assistants = [
+        m for m in slice_msgs
+        if m.get("role") == "assistant" and (m.get("text") or "").strip()
+    ]
+
+    if anchor_idx >= 0 and assistants:
+        finals = [m for m in assistants if m.get("phase") == "final_answer"]
+        chosen = finals[-1] if finals else assistants[-1]
+        return (chosen.get("text") or "").strip()
+
+    # 2. If anchor wasn't found in history, check for a newer assistant message after prior_assistant_id
+    if prior_assistant_id:
+        prior_idx = -1
+        for i, m in enumerate(msgs):
+            if str(m.get("id") or "") == prior_assistant_id:
+                prior_idx = i
+        if prior_idx >= 0:
+            newer = [
+                m for m in msgs[prior_idx + 1:]
+                if m.get("role") == "assistant" and (m.get("text") or "").strip()
+            ]
+            if newer:
+                finals = [m for m in newer if m.get("phase") == "final_answer"]
+                chosen = finals[-1] if finals else newer[-1]
+                return (chosen.get("text") or "").strip()
+    elif anchor_idx < 0 and not prior_assistant_id and assistants:
+        # New thread (no prior assistant message): take latest assistant reply
+        finals = [m for m in assistants if m.get("phase") == "final_answer"]
+        chosen = finals[-1] if finals else assistants[-1]
+        return (chosen.get("text") or "").strip()
+
+    # 3. Fallback to bridge job's final_message
+    return (fallback_final_message or "").strip()
+
+
+def _deliver_auto_reply(watch: dict, reply_text: str) -> dict:
+    proj = watch.get("project_name") or ""
+    title = watch.get("thread_title") or ""
+    src = " · ".join(p for p in (proj, title) if p) or "Super Agent"
+    note = f"Super Agent 完成后自动转发（{src}）"
+    return deliver_inbox_message(
+        watch["user"],
+        watch["reply_to"],
+        reply_text,
+        note=note,
+        source_title=src,
+        auto_reply=True,
+        reply_to_msg_id=watch["msg_id"],
+    )
+
+
+def poll_watch_once(
+    watch: dict,
+    *,
+    store: SuperAgentStore,
+    lookup_workspace,
+    workspace_machines_fn,
+    bridge_request_fn,
+    team_store,
+) -> str:
+    """Poll one active watch once; forward completed reply to teammate if finished."""
+    watch_id = watch["id"]
+    user = watch["user"]
+    msg_id = watch["msg_id"]
+    now = int(time.time())
+
+    if now - int(watch.get("created_at") or now) > WATCH_TTL_SECONDS:
+        store.update_watch(watch_id, status="timeout", error="等待执行超时")
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {"reply_status": "timeout", "reply_error": "等待任务完成超时，可打开会话手动转发", "updated_at": now},
+            mark_unread=True,
+            merge=True,
+        )
+        return "timeout"
+
+    known = _known_users()
+    reply_to = watch.get("reply_to") or ""
+    if not reply_to or reply_to not in known or reply_to == user:
+        store.update_watch(watch_id, status="failed", error="目标转发用户无效")
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {"reply_status": "failed", "reply_error": "目标转发用户无效", "updated_at": now},
+            mark_unread=True,
+            merge=True,
+        )
+        return "failed"
+
+    m = _resolve_machine_endpoint(
+        user,
+        watch["machine_id"],
+        lookup_workspace=lookup_workspace,
+        workspace_machines_fn=workspace_machines_fn,
+        team_store=team_store,
+    )
+    if not m:
+        return "watching"
+
+    job_id = watch.get("job_id") or ""
+    thread_id = watch.get("thread_id") or ""
+    job_status = ""
+    fallback_final = ""
+    job_error = ""
+
+    if job_id:
+        code, jdata = bridge_request_fn(f"/jobs/{job_id}?after=0", base=m["base"], token_file=m["token_file"])
+        if code == 200 and isinstance(jdata, dict):
+            job_status = str(jdata.get("status") or "").lower()
+            fallback_final = str(jdata.get("final_message") or "")
+            job_error = str(jdata.get("error") or "")
+            jtid = str(jdata.get("thread_id") or "")
+            if jtid and jtid != thread_id:
+                thread_id = jtid
+                store.update_watch(watch_id, thread_id=thread_id)
+                _update_inbox_agent_state(user, msg_id, {"thread_id": thread_id, "updated_at": now}, merge=True)
+            if job_status in ("waiting", "queued", "running", ""):
+                return "watching"
+        elif code == 404:
+            # Bridge may have restarted; try reading thread history once
+            job_status = "missing"
+        else:
+            return "watching"
+    else:
+        job_status = "missing"
+
+    if job_status in ("failed", "cancelled"):
+        err_msg = job_error or ("任务已取消" if job_status == "cancelled" else "目标会话执行失败")
+        store.update_watch(watch_id, status="failed", error=err_msg[:200])
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {"reply_status": "failed", "reply_error": err_msg[:180], "updated_at": now},
+            mark_unread=True,
+            merge=True,
+        )
+        return "failed"
+
+    # Job completed/delivered or missing -> extract full reply from thread history
+    history_msgs: list[dict] = []
+    if thread_id:
+        hcode, hdata = bridge_request_fn(f"/threads/{thread_id}?limit=20", base=m["base"], token_file=m["token_file"])
+        if hcode == 200 and isinstance(hdata, dict) and isinstance(hdata.get("messages"), list):
+            history_msgs = hdata["messages"]
+
+    reply_text = _extract_completed_reply(
+        history_msgs,
+        sent_text_prefix=watch.get("sent_text_prefix") or "",
+        prior_assistant_id=watch.get("prior_assistant_id") or "",
+        fallback_final_message=fallback_final,
+    )
+
+    if not reply_text:
+        retries = int(watch.get("retries") or 0)
+        if job_status in ("completed", "delivered") and retries < 2:
+            store.update_watch(watch_id, retries=retries + 1)
+            return "watching"
+        err_msg = "未提取到回复内容，请打开会话确认后手动转发" if job_status != "missing" else "任务状态已失效，请打开会话确认后手动转发"
+        store.update_watch(watch_id, status="failed", error=err_msg)
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {"reply_status": "failed", "reply_error": err_msg, "updated_at": now},
+            mark_unread=True,
+            merge=True,
+        )
+        return "failed"
+
+    delivered = _deliver_auto_reply(watch, reply_text)
+    preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
+    store.update_watch(
+        watch_id,
+        thread_id=thread_id,
+        status="replied",
+        reply_msg_id=delivered["id"],
+        reply_preview=preview,
+    )
+    _update_inbox_agent_state(
+        user,
+        msg_id,
+        {
+            "thread_id": thread_id,
+            "reply_status": "sent",
+            "reply_to": reply_to,
+            "reply_msg_id": delivered["id"],
+            "reply_preview": preview,
+            "reply_at": now,
+            "reply_error": "",
+            "updated_at": now,
+        },
+        merge=True,
+    )
+    return "replied"
+
+
+_WATCHER_STARTED = False
+_WATCHER_LOCK = threading.Lock()
+
+
+def start_watch_loop(
+    *,
+    store: SuperAgentStore,
+    lookup_workspace,
+    workspace_machines_fn,
+    bridge_request_fn,
+    team_store,
+) -> None:
+    """Start the singleton background watcher daemon for pending Super Agent auto-forwards."""
+    global _WATCHER_STARTED
+    with _WATCHER_LOCK:
+        if _WATCHER_STARTED:
+            return
+        _WATCHER_STARTED = True
+
+    def _loop():
+        while True:
+            try:
+                watches = store.list_active_watches()
+                for w in watches:
+                    try:
+                        poll_watch_once(
+                            w,
+                            store=store,
+                            lookup_workspace=lookup_workspace,
+                            workspace_machines_fn=workspace_machines_fn,
+                            bridge_request_fn=bridge_request_fn,
+                            team_store=team_store,
+                        )
+                    except Exception:
+                        pass
+                wait_s = WATCH_POLL_INTERVAL if watches else WATCH_IDLE_INTERVAL
+            except Exception:
+                wait_s = WATCH_IDLE_INTERVAL
+            WATCH_WAKE.wait(timeout=wait_s)
+            WATCH_WAKE.clear()
+
+    threading.Thread(target=_loop, name="super-agent-watcher", daemon=True).start()
+
+
+def forward_latest_reply_for_msg(
+    user: str,
+    msg_id: str,
+    *,
+    to_user: str = "",
+    store: SuperAgentStore,
+    lookup_workspace,
+    workspace_machines_fn,
+    bridge_request_fn,
+    team_store,
+) -> tuple[int, dict]:
+    """Manually extract & forward the latest assistant reply from the routed thread for `msg_id`."""
+    with INBOX_STORE_LOCK:
+        msgs = _load_inbox(user)
+        msg = next((m for m in msgs if m.get("id") == msg_id), None)
+    if not msg:
+        return 404, {"error": "消息不存在"}
+    agent = msg.get("agent") if isinstance(msg.get("agent"), dict) else {}
+    machine_id = agent.get("machine_id") or ""
+    thread_id = agent.get("thread_id") or ""
+    if not machine_id or not thread_id:
+        return 400, {"error": "该消息尚未绑定目标会话，无法提取回复"}
+
+    target_user = (to_user or agent.get("reply_to") or msg.get("from") or "").strip()
+    known = _known_users()
+    if not target_user or target_user not in known or target_user == user:
+        return 400, {"error": "请选择有效的转发接收用户"}
+
+    m = _resolve_machine_endpoint(
+        user,
+        machine_id,
+        lookup_workspace=lookup_workspace,
+        workspace_machines_fn=workspace_machines_fn,
+        team_store=team_store,
+    )
+    if not m:
+        return 503, {"error": "目标设备当前不在线"}
+
+    hcode, hdata = bridge_request_fn(f"/threads/{thread_id}?limit=20", base=m["base"], token_file=m["token_file"])
+    if hcode != 200 or not isinstance(hdata, dict) or not isinstance(hdata.get("messages"), list):
+        return 502, {"error": "无法读取目标会话消息"}
+
+    watch = store.get_latest_watch(user, msg_id)
+    sent_prefix = (watch.get("sent_text_prefix") if watch else "") or _format_forwarded_text(msg)[:160]
+    reply_text = _extract_completed_reply(
+        hdata["messages"],
+        sent_text_prefix=sent_prefix,
+        prior_assistant_id="",
+        fallback_final_message="",
+    )
+    if not reply_text:
+        return 409, {"error": "目标会话尚未产生新的回复"}
+
+    fake_watch = {
+        "user": user,
+        "msg_id": msg_id,
+        "reply_to": target_user,
+        "project_name": agent.get("project_name") or "",
+        "thread_title": agent.get("thread_title") or "",
+    }
+    delivered = _deliver_auto_reply(fake_watch, reply_text)
+    now = int(time.time())
+    preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
+    store.cancel_watch_by_msg(user, msg_id)
+    patch = {
+        "reply_status": "sent",
+        "reply_to": target_user,
+        "reply_msg_id": delivered["id"],
+        "reply_preview": preview,
+        "reply_at": now,
+        "reply_error": "",
+        "updated_at": now,
+    }
+    _update_inbox_agent_state(user, msg_id, patch, merge=True)
+    updated_agent = dict(agent)
+    updated_agent.update(patch)
+    return 200, {"ok": True, "reply_msg_id": delivered["id"], "agent": updated_agent}
+
+
 def route_inbox_message(
     user: str,
     msg: dict,
@@ -517,20 +1071,67 @@ def route_inbox_message(
     now = int(time.time())
     _update_inbox_agent_state(user, msg_id, {"status": "routing", "updated_at": now})
 
-    def finish(action: str, reason: str, *, target: dict | None = None, tid: str = "", mark_read: bool = False) -> dict:
+    def finish(
+        action: str,
+        reason: str,
+        *,
+        target: dict | None = None,
+        tid: str = "",
+        job_id: str = "",
+        reply_to: str = "",
+        sent_text_prefix: str = "",
+        prior_assistant_id: str = "",
+        mark_read: bool = False,
+    ) -> dict:
         t = target or {}
+        final_tid = tid or t.get("thread_id", "")
+        final_title = t.get("title") or ("新会话" if action == "new_thread" else "")
         info = {
             "status": action,
             "machine_id": t.get("machine_id", ""),
             "machine_label": t.get("machine_label", ""),
             "project_id": t.get("project_id", ""),
             "project_name": t.get("project_name", ""),
-            "thread_id": tid or t.get("thread_id", ""),
-            "thread_title": t.get("title") or ("新会话" if action == "new_thread" else ""),
+            "thread_id": final_tid,
+            "thread_title": final_title,
             "provider": t.get("provider", ""),
             "reason": reason,
             "updated_at": int(time.time()),
         }
+        # Start completion watch to auto-forward the final reply back to teammate
+        should_watch = (
+            action in ("routed", "new_thread")
+            and bool(config.get("auto_reply", True))
+            and not msg.get("auto_reply")
+            and bool(reply_to)
+            and reply_to != user
+            and bool(info["machine_id"])
+            and bool(job_id or final_tid)
+        )
+        if should_watch:
+            watch = store.create_watch(
+                user=user,
+                msg_id=msg_id,
+                from_user=from_user,
+                reply_to=reply_to,
+                machine_id=info["machine_id"],
+                machine_label=info["machine_label"],
+                project_id=info["project_id"],
+                project_name=info["project_name"],
+                thread_id=final_tid,
+                thread_title=final_title,
+                provider=info["provider"],
+                job_id=job_id,
+                sent_text_prefix=sent_text_prefix,
+                prior_assistant_id=prior_assistant_id,
+            )
+            info["reply_status"] = "watching"
+            info["reply_to"] = reply_to
+            info["watch_id"] = watch["id"]
+        elif action in ("routed", "new_thread") and reply_to and reply_to != user:
+            info["reply_status"] = "off"
+            info["reply_to"] = reply_to
+
         _update_inbox_agent_state(user, msg_id, info, mark_read=mark_read)
         store.record_route(
             user,
@@ -563,13 +1164,14 @@ def route_inbox_message(
             archive_store=archive_store,
         )
         if not threads and not projects:
-            # Check if at least one own machine is online for quick-chat
             entry = lookup_workspace(user)
             own = workspace_machines_fn(entry) if entry else []
             if not own:
                 return finish("held", "当前无在线设备，已保留在收件箱")
 
-        prompt = _build_router_prompt(msg, config, threads, projects)
+        known_users = _known_users()
+        teammates = [u for u in sorted(known_users) if u != user]
+        prompt = _build_router_prompt(msg, config, threads, projects, teammates=teammates)
         try:
             decision = router(prompt)
         except Exception:
@@ -582,11 +1184,25 @@ def route_inbox_message(
         except (ValueError, TypeError):
             idx = 0
 
+        raw_reply_to = str(decision.get("reply_to") or "").strip()
+        if raw_reply_to and raw_reply_to in known_users and raw_reply_to != user:
+            reply_to = raw_reply_to
+        elif from_user in known_users and from_user != user:
+            reply_to = from_user
+        else:
+            reply_to = ""
+
         fwd_text = _format_forwarded_text(msg)
+        sent_prefix = fwd_text[:160]
 
         if action == "route_thread" and 1 <= idx <= len(threads):
             target = threads[idx - 1]
             m = target["machine"]
+            prior_aid = ""
+            if config.get("auto_reply", True) and not msg.get("auto_reply"):
+                hc, hd = bridge_request_fn(f"/threads/{target['thread_id']}?limit=10", base=m["base"], token_file=m["token_file"])
+                if hc == 200 and isinstance(hd, dict):
+                    prior_aid = _latest_assistant_id(hd.get("messages") or [])
             mode = "queue" if target.get("running") else "immediate"
             code, data = bridge_request_fn(
                 f"/threads/{target['thread_id']}/turns",
@@ -602,10 +1218,21 @@ def route_inbox_message(
                     token_file=m["token_file"],
                 )
             if code in (200, 202):
+                job_id = str(data.get("job_id") or "") if isinstance(data, dict) else ""
                 share = target.get("shared_share")
-                if share and team_store and isinstance(data, dict) and data.get("job_id"):
-                    team_store.record_job(data["job_id"], share, target["thread_id"], guest_user=user)
-                return finish("routed", reason, target=target, tid=target["thread_id"], mark_read=True)
+                if share and team_store and job_id:
+                    team_store.record_job(job_id, share, target["thread_id"], guest_user=user)
+                return finish(
+                    "routed",
+                    reason,
+                    target=target,
+                    tid=target["thread_id"],
+                    job_id=job_id,
+                    reply_to=reply_to,
+                    sent_text_prefix=sent_prefix,
+                    prior_assistant_id=prior_aid,
+                    mark_read=True,
+                )
             err = data.get("error") if isinstance(data, dict) else f"HTTP {code}"
             return finish("failed", f"转发失败（{err}），已保留在收件箱", target=target)
 
@@ -621,14 +1248,24 @@ def route_inbox_message(
                     b_payload = {"confirmed": True, "mode": "immediate", "text": fwd_text}
                 code, data = bridge_request_fn(b_path, b_payload, base=m["base"], token_file=m["token_file"])
                 if code in (200, 202):
-                    new_tid = data.get("thread_id", "") if isinstance(data, dict) else ""
+                    new_tid = str(data.get("thread_id") or "") if isinstance(data, dict) else ""
+                    job_id = str(data.get("job_id") or "") if isinstance(data, dict) else ""
                     share = target.get("shared_share")
                     if share and team_store and isinstance(data, dict):
                         if new_tid:
                             team_store.record_thread(new_tid, share, target["provider"], guest_user=user)
-                        if data.get("job_id"):
-                            team_store.record_job(data["job_id"], share, new_tid, guest_user=user)
-                    return finish("new_thread", reason, target=target, tid=new_tid, mark_read=True)
+                        if job_id:
+                            team_store.record_job(job_id, share, new_tid, guest_user=user)
+                    return finish(
+                        "new_thread",
+                        reason,
+                        target=target,
+                        tid=new_tid,
+                        job_id=job_id,
+                        reply_to=reply_to,
+                        sent_text_prefix=sent_prefix,
+                        mark_read=True,
+                    )
                 err = data.get("error") if isinstance(data, dict) else f"HTTP {code}"
                 return finish("failed", f"新建会话失败（{err}），已保留在收件箱", target=target)
 
@@ -644,7 +1281,8 @@ def route_inbox_message(
                     token_file=m["token_file"],
                 )
                 if code in (200, 202):
-                    new_tid = data.get("thread_id", "") if isinstance(data, dict) else ""
+                    new_tid = str(data.get("thread_id") or "") if isinstance(data, dict) else ""
+                    job_id = str(data.get("job_id") or "") if isinstance(data, dict) else ""
                     custom = machine_names.get(user) if machine_names else {}
                     q_target = {
                         "machine_id": m["id"],
@@ -653,7 +1291,16 @@ def route_inbox_message(
                         "project_name": "普通对话",
                         "provider": "codex",
                     }
-                    return finish("new_thread", reason, target=q_target, tid=new_tid, mark_read=True)
+                    return finish(
+                        "new_thread",
+                        reason,
+                        target=q_target,
+                        tid=new_tid,
+                        job_id=job_id,
+                        reply_to=reply_to,
+                        sent_text_prefix=sent_prefix,
+                        mark_read=True,
+                    )
 
         return finish("held", reason or "未找到明确匹配会话，已保留在收件箱待确认")
     finally:
@@ -703,6 +1350,9 @@ class SuperAgentMixin:
         threading.Thread(target=_worker, daemon=True).start()
 
     def on_inbox_received(self, target_user: str, msg: dict) -> None:
+        # Prevent ping-pong loops: Super Agent auto-replies land cleanly unread in inbox
+        if msg.get("auto_reply"):
+            return
         cfg = self.super_agent_store.get_config(target_user)
         if cfg.get("enabled"):
             self._spawn_super_agent_route(target_user, msg)
@@ -725,9 +1375,16 @@ class SuperAgentMixin:
             me = self.workspace()[0]
             cur = self.super_agent_store.get_config(me)
             enabled = body.get("enabled") if isinstance(body.get("enabled"), bool) else cur["enabled"]
+            auto_reply = body.get("auto_reply") if isinstance(body.get("auto_reply"), bool) else cur.get("auto_reply", True)
             allow_new = body.get("allow_new_thread") if isinstance(body.get("allow_new_thread"), bool) else cur["allow_new_thread"]
             rules = body.get("rules") if isinstance(body.get("rules"), str) else cur["rules"]
-            cfg = self.super_agent_store.set_config(me, enabled=enabled, allow_new_thread=allow_new, rules=rules)
+            cfg = self.super_agent_store.set_config(
+                me,
+                enabled=enabled,
+                auto_reply=auto_reply,
+                allow_new_thread=allow_new,
+                rules=rules,
+            )
             self.send_json(200, {
                 "config": cfg,
                 "routes": self.super_agent_store.list_routes(me, limit=25),
@@ -766,6 +1423,50 @@ class SuperAgentMixin:
                 "agent": info,
                 "routes": self.super_agent_store.list_routes(me, limit=25),
             })
+            return True
+
+        cancel_match = re.fullmatch(r"/api/super-agent/watch/([0-9a-f-]{36})/cancel", path)
+        if cancel_match:
+            msg_id = cancel_match.group(1)
+            if not UUID_RE.fullmatch(msg_id):
+                self.send_json(400, {"error": "Invalid message id"})
+                return True
+            body = self._agent_post_json(max_len=1024)
+            if body is None:
+                return True
+            me = self.workspace()[0]
+            self.super_agent_store.cancel_watch_by_msg(me, msg_id)
+            _update_inbox_agent_state(
+                me,
+                msg_id,
+                {"reply_status": "cancelled", "reply_error": "", "updated_at": int(time.time())},
+                merge=True,
+            )
+            self.send_json(200, {"ok": True})
+            return True
+
+        reply_match = re.fullmatch(r"/api/super-agent/reply/([0-9a-f-]{36})", path)
+        if reply_match:
+            msg_id = reply_match.group(1)
+            if not UUID_RE.fullmatch(msg_id):
+                self.send_json(400, {"error": "Invalid message id"})
+                return True
+            body = self._agent_post_json(max_len=1024)
+            if body is None:
+                return True
+            me = self.workspace()[0]
+            to_user = body.get("to") if isinstance(body.get("to"), str) else ""
+            code, payload = forward_latest_reply_for_msg(
+                me,
+                msg_id,
+                to_user=to_user,
+                store=self.super_agent_store,
+                lookup_workspace=self.lookup_workspace,
+                workspace_machines_fn=self.super_agent_workspace_machines,
+                bridge_request_fn=self.super_agent_bridge_request,
+                team_store=self.team_store,
+            )
+            self.send_json(code, payload)
             return True
 
         return False

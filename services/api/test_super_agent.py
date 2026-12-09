@@ -43,6 +43,11 @@ class SuperAgentTests(unittest.TestCase):
         p_guest_sb = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         received_turns = []
         seen_prompts = []
+        job_state = {"status": "running", "final_message": ""}
+        thread_history = [
+            {"id": "u-old", "role": "user", "text": "旧问题"},
+            {"id": "a-old", "role": "assistant", "phase": "final_answer", "text": "旧回复"},
+        ]
 
         class MockBridge(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -81,6 +86,15 @@ class SuperAgentTests(unittest.TestCase):
                                 "threads": [{"id": t_hidden_guest, "title": "yuhao secret guest thread", "updated_at": 999}],
                             },
                         ],
+                    })
+                if self.path.startswith(f"/threads/{t_work}"):
+                    return self._send(200, {"messages": list(thread_history)})
+                if self.path.startswith(f"/jobs/{'a' * 32}"):
+                    return self._send(200, {
+                        "id": "a" * 32,
+                        "thread_id": t_work,
+                        "status": job_state["status"],
+                        "final_message": job_state["final_message"],
                     })
                 return self._send(404, {"error": "Not found"})
 
@@ -170,11 +184,74 @@ class SuperAgentTests(unittest.TestCase):
                     self.assertIsNotNone(routed_msg)
                     self.assertEqual(routed_msg["agent"]["status"], "routed")
                     self.assertEqual(routed_msg["agent"]["thread_id"], t_work)
+                    self.assertEqual(routed_msg["agent"]["reply_status"], "watching")
+                    self.assertEqual(routed_msg["agent"]["reply_to"], "yuhao")
                     self.assertTrue(routed_msg["read"])
                     # Verified 409 -> automatic retry with mode="queue"
                     self.assertEqual([r[0] for r in received_turns], ["409", "202"])
                     self.assertEqual(received_turns[1][1]["mode"], "queue")
                     self.assertIn("【来自 yuhao 的转发】急，手机端有点歪", received_turns[1][1]["text"])
+
+                    # 2b. Enable Super Agent on yuhao too (to verify auto-reply does NOT trigger ping-pong loop!)
+                    req_json("yuhao", "/api/super-agent/config", {"enabled": True})
+                    prompts_before_reply = len(seen_prompts)
+
+                    # Simulate target thread completing its turn with a new assistant answer
+                    watches = sa_store.list_active_watches()
+                    self.assertEqual(len(watches), 1)
+                    # While still running, poll keeps watching
+                    st_w0 = super_agent.poll_watch_once(
+                        watches[0],
+                        store=sa_store,
+                        lookup_workspace=api_app.Handler.lookup_workspace,
+                        workspace_machines_fn=api_app.workspace_machines,
+                        bridge_request_fn=api_app.bridge_request,
+                        team_store=t_store,
+                    )
+                    self.assertEqual(st_w0, "watching")
+
+                    thread_history.append({"id": "u-new", "role": "user", "text": received_turns[1][1]["text"]})
+                    thread_history.append({"id": "a-new", "role": "assistant", "phase": "final_answer", "text": "猫头鹰按钮已居中修复并部署完成！"})
+                    job_state["status"] = "completed"
+                    job_state["final_message"] = "简短摘要"
+
+                    st_w1 = super_agent.poll_watch_once(
+                        watches[0],
+                        store=sa_store,
+                        lookup_workspace=api_app.Handler.lookup_workspace,
+                        workspace_machines_fn=api_app.workspace_machines,
+                        bridge_request_fn=api_app.bridge_request,
+                        team_store=t_store,
+                    )
+                    self.assertEqual(st_w1, "replied")
+                    self.assertEqual(len(sa_store.list_active_watches()), 0)
+
+                    # Verify yuhao received the full assistant reply automatically with auto_reply=True
+                    _, yuhao_ib = req_json("yuhao", "/api/inbox")
+                    self.assertEqual(len(yuhao_ib["messages"]), 1)
+                    reply_msg = yuhao_ib["messages"][0]
+                    self.assertEqual(reply_msg["from"], "wanli")
+                    self.assertEqual(reply_msg["text"], "猫头鹰按钮已居中修复并部署完成！")
+                    self.assertTrue(reply_msg.get("auto_reply"))
+                    self.assertFalse(reply_msg["read"])
+                    # Ensure yuhao's Super Agent did NOT loop on the auto_reply
+                    time.sleep(0.1)
+                    self.assertEqual(len(seen_prompts), prompts_before_reply)
+
+                    # Verify wanli's original inbox message now shows reply_status == 'sent'
+                    _, wanli_ib_after = req_json("wanli", "/api/inbox")
+                    updated_orig = next(m for m in wanli_ib_after["messages"] if m["id"] == msg_id)
+                    self.assertEqual(updated_orig["agent"]["reply_status"], "sent")
+                    self.assertIn("猫头鹰按钮已居中修复", updated_orig["agent"]["reply_preview"])
+
+                    # 2c. Manual one-click reply forward endpoint works too
+                    thread_history.append({"id": "a-new-2", "role": "assistant", "phase": "final_answer", "text": "补充：手机端也已验证通过"})
+                    st_man, man_res = req_json("wanli", f"/api/super-agent/reply/{msg_id}", {"to": "yuhao"})
+                    self.assertEqual(st_man, 200)
+                    self.assertTrue(man_res["ok"])
+                    _, yuhao_ib2 = req_json("yuhao", "/api/inbox")
+                    self.assertEqual(len(yuhao_ib2["messages"]), 2)
+                    self.assertEqual(yuhao_ib2["messages"][0]["text"], "补充：手机端也已验证通过")
 
                     # 3. Ambiguous message -> held unread in inbox
                     _, sent2 = req_json("yuhao", "/api/inbox/send", {"to": "wanli", "text": "在吗"})
@@ -196,6 +273,50 @@ class SuperAgentTests(unittest.TestCase):
                     api_srv.server_close()
         bridge.shutdown()
         bridge.server_close()
+
+    def test_watch_failure_marks_unread_and_no_reply_sent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ws_file = tmp_path / "ws.json"
+            ws_file.write_text(json.dumps({
+                "wanli": {"machines": [{"id": "default", "label": "我的电脑", "bridge_port": 19999, "bridge_token_file": str(tmp_path / "t")}]},
+                "yuhao": {"machines": []},
+            }), encoding="utf-8")
+            inbox_dir = tmp_path / "inbox"
+            sa_store = super_agent.SuperAgentStore(tmp_path / "sa.sqlite3")
+            with patch.object(inbox_mod, "WORKSPACES_FILE", ws_file), \
+                 patch.object(inbox_mod, "INBOX_DIR", inbox_dir):
+                orig = inbox_mod.deliver_inbox_message("yuhao", "wanli", "请跑一下单测")
+                super_agent._update_inbox_agent_state("wanli", orig["id"], {"status": "routed", "reply_status": "watching"}, mark_read=True)
+                watch = sa_store.create_watch(
+                    user="wanli",
+                    msg_id=orig["id"],
+                    from_user="yuhao",
+                    reply_to="yuhao",
+                    machine_id="default",
+                    thread_id="11111111-1111-4111-8111-111111111111",
+                    job_id="b" * 32,
+                )
+                def fake_bridge(path, payload=None, base=None, token_file=None):
+                    if path.startswith("/jobs/"):
+                        return 200, {"status": "failed", "error": "命令执行异常"}
+                    return 404, {}
+                res = super_agent.poll_watch_once(
+                    watch,
+                    store=sa_store,
+                    lookup_workspace=lambda u: {"machines": [{"id": "default", "label": "我的电脑", "bridge_port": 19999, "bridge_token_file": str(tmp_path / "t")}]} if u == "wanli" else None,
+                    workspace_machines_fn=api_app.workspace_machines,
+                    bridge_request_fn=fake_bridge,
+                    team_store=None,
+                )
+                self.assertEqual(res, "failed")
+                # yuhao must NOT receive any broken auto-reply
+                self.assertEqual(inbox_mod._load_inbox("yuhao"), [])
+                # wanli's message must be flipped back to unread with error
+                wanli_msg = inbox_mod._load_inbox("wanli")[0]
+                self.assertFalse(wanli_msg["read"])
+                self.assertEqual(wanli_msg["agent"]["reply_status"], "failed")
+                self.assertIn("命令执行异常", wanli_msg["agent"]["reply_error"])
 
 
 if __name__ == "__main__":
