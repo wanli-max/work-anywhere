@@ -37,6 +37,30 @@ WATCH_POLL_INTERVAL = 3.0
 WATCH_IDLE_INTERVAL = 15.0
 SUMMARY_BATCH_SIZE = 12
 REPO_DOC_CANDIDATES = ("README.md", "AGENTS.md", "CLAUDE.md", "pyproject.toml", "package.json")
+MAX_ROLE_LEN = 240
+
+DEFAULT_TEAM_ROLES: dict[str, dict[str, str]] = {
+    "lipengwan267": {
+        "display_name": "万里",
+        "role": "Work Anywhere 项目管理者（负责整体需求统筹、架构决策、线上发布与任务协调；承接宇豪和黄提出的 Work Anywhere 需求）",
+    },
+    "yuhao": {
+        "display_name": "宇豪",
+        "role": "Work Anywhere 联合开发者（与黄联合开发 Work Anywhere；有 Work Anywhere 需求、方案确认或跨人协调时，由其 Super Agent 联系 lipengwan267 万里的 Super Agent）",
+    },
+    "jontyhuang": {
+        "display_name": "黄",
+        "role": "Work Anywhere 联合开发者（与宇豪联合开发 Work Anywhere；有 Work Anywhere 需求、方案确认或跨人协调时，由其 Super Agent 联系 lipengwan267 万里的 Super Agent）",
+    },
+}
+
+
+def default_role_for(user: str) -> str:
+    return DEFAULT_TEAM_ROLES.get(user, {}).get("role", "")
+
+
+def display_name_for(user: str) -> str:
+    return DEFAULT_TEAM_ROLES.get(user, {}).get("display_name", "")
 
 _ACK_WORD = (
     r"(?:收到|好的|好滴|好哒|好嘞|好|行|可以|没问题|明白|明白了|了解|知道了|知道啦|"
@@ -49,7 +73,7 @@ TRIVIAL_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责托管团队协作消息、驱动 Agent 之间持续多轮迭代解决问题，并在得出结论或遇到无法自主解决的情况时自动停止并通知人类。
+ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责根据【当前用户自身角色】和【团队角色分工】托管协作消息、承接或转交团队需求、驱动 Agent 之间持续多轮迭代解决问题，并在得出结论或遇到无法自主解决的情况时自动停止并通知人类。
 
 决策规则（按优先级严格判断）：
 1. 判断是否【已得出最终结论 / 无需继续迭代】（`concluded`）：
@@ -59,22 +83,27 @@ ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管�
    - 如“收到”、“好的”、“OK”、“没问题”、“已确认”、“辛苦了”、“这个方案可以，先这样”、“已部署同步一声”等，没有要求新的操作或回答：
    - 必须选择 `action: "no_action"`，`target_index: 0`，切勿派发。
    - 注意：如果“好的/收到”后还附带了具体任务（如“好的，顺便帮我改下登录页”），则属于可执行指令。
-3. 判断是否【遇到无法自主解决的问题，需要人类介入】（`need_human`）：
-   - 仅当确实无法由代码仓库 Agent 自行推进时才选 `need_human`：例如对方明确要求人类审批/拍板、需要缺失的账号密码/API Key/外部权限、涉及不可逆高风险操作、双方反复报错陷入无法解决的僵局、或需要线下人工操作。
+3. 判断是否需要【跨人转交给对应负责人的 Super Agent】（`delegate_peer`）：
+   - 结合【当前用户自身角色】与【团队角色分工】判断：
+     - 当本用户自己主动向自己的 Super Agent 提出需求（`is_self_request=true`），且该需求按照团队分工应当交给另一位负责人协调/统筹/处理时（例如：联合开发者宇豪或黄提出 Work Anywhere 新需求、产品/架构调整、上线发布或需要项目管理者处理/拍板的事项 → 应转交给项目管理者 `lipengwan267` 的 Super Agent；或项目管理者万里明确要求某位联合开发者协助排查/开发 → 转交给对应联合开发者的 Super Agent）：
+     - 选择 `action: "delegate_peer"`，在 `delegate_to` 中填入【可转发队友列表】中完全匹配的用户名（严禁填自己），`target_index: 0`。
+     - 注意：如果是对方已经发来请你本地仓库直接协助排查/执行的协作消息，不要无故再踢回给原发件人；只有确实需要转交给第三方负责人时才用 `delegate_peer`。
+4. 判断是否【遇到无法自主解决的问题，需要人类介入】（`need_human`）：
+   - 仅当确实无法由代码仓库 Agent 自行推进、也无法通过转交团队负责人解决时才选 `need_human`：例如对方明确要求人类审批/拍板、需要缺失的账号密码/API Key/外部权限、涉及不可逆高风险操作、双方反复报错陷入无法解决的僵局、或需要线下人工操作。
    - 只要我方项目仓库里的 Agent 还能继续查代码、修 bug、跑测试、补分析、提出修正方案来推进问题，就**不要**选 `need_human`，应当继续路由执行！
-4. 如果可以继续自主解决，优先匹配用户自己仓库下的【已有活跃会话】（`route_thread`）：
+5. 如果可以在本用户自己的仓库继续自主解决，优先匹配本用户仓库下的【已有活跃会话】（`route_thread`）：
    - 如果提供了【优先续接的原会话编号】且仍与当前协作主题相关，**强烈优先**选择该原会话编号以保持多轮上下文连贯！
    - 否则结合【用户项目仓库摘要】和【候选已有活跃会话】选择最匹配的会话编号 `target_index`（1..N）。
-5. 如果没有合适的已有会话，匹配【用户项目仓库列表】（`new_thread`）：
+6. 如果没有合适的已有会话，匹配【用户项目仓库列表】（`new_thread`）：
    - 当 `allow_new_thread` 为 true 时：根据仓库摘要与关键词匹配最对应的项目仓库，返回仓库编号 `target_index`（1..M）；仅当指令明显不属于任何项目仓库且适合普通问答时才返回 `target_index: 0`。
    - 当 `allow_new_thread` 为 false 且无匹配已有会话时，选择 `action: "need_human"`，`target_index: 0`。
-6. 完成后的自动转发对象 `reply_to`：
+7. 完成后的自动转发对象 `reply_to`：
    - 默认留空字符串 `""`（系统会在任务完成后自动回传给发件人继续下一轮协作）。
    - 仅当消息或用户自定义偏好明确要求“完成后转发给某位其他队友”时，才填入【可转发队友列表】中完全匹配的用户名。
-7. 严禁编造不存在的编号或用户名。
+8. 严禁编造不存在的编号或用户名。
 
 输出格式：只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何多余文字：
-{"action": "concluded" | "no_action" | "need_human" | "route_thread" | "new_thread", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
+{"action": "concluded" | "no_action" | "delegate_peer" | "need_human" | "route_thread" | "new_thread", "target_index": 整数, "delegate_to": "", "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
 
 SUMMARY_PROMPT = """你是代码仓库与项目整理秘书。下面给出同一位用户自己拥有的若干个项目仓库的名称、路径、文档片段以及最近会话标题。
 请为每个编号的项目生成一句精炼、准确的中文摘要（说明该仓库是做什么的、核心领域/技术/用途，不超过 60 字），并提取 3~6 个检索关键词（用顿号 `、` 分隔）。
@@ -104,6 +133,7 @@ class SuperAgentStore:
                         enabled INTEGER NOT NULL DEFAULT 1,
                         auto_reply INTEGER NOT NULL DEFAULT 1,
                         allow_new_thread INTEGER NOT NULL DEFAULT 1,
+                        role TEXT NOT NULL DEFAULT '',
                         rules TEXT NOT NULL DEFAULT '',
                         updated_at INTEGER NOT NULL
                     );
@@ -184,6 +214,8 @@ class SuperAgentStore:
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_config)").fetchall()}
                 if "auto_reply" not in cols:
                     conn.execute("ALTER TABLE agent_config ADD COLUMN auto_reply INTEGER NOT NULL DEFAULT 1")
+                if "role" not in cols:
+                    conn.execute("ALTER TABLE agent_config ADD COLUMN role TEXT NOT NULL DEFAULT ''")
                 wcols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_watches)").fetchall()}
                 for cname, cdef in (
                     ("collab_id", "TEXT NOT NULL DEFAULT ''"),
@@ -211,13 +243,18 @@ class SuperAgentStore:
                     "enabled": True,
                     "auto_reply": True,
                     "allow_new_thread": True,
+                    "role": default_role_for(user),
+                    "display_name": display_name_for(user),
                     "rules": "",
                     "updated_at": 0,
                 }
+            saved_role = (row["role"] if "role" in row.keys() else "") or ""
             return {
                 "enabled": bool(row["enabled"]),
                 "auto_reply": bool(row["auto_reply"]) if "auto_reply" in row.keys() else True,
                 "allow_new_thread": bool(row["allow_new_thread"]),
+                "role": saved_role or default_role_for(user),
+                "display_name": display_name_for(user),
                 "rules": row["rules"] or "",
                 "updated_at": int(row["updated_at"] or 0),
             }
@@ -229,26 +266,48 @@ class SuperAgentStore:
         enabled: bool,
         auto_reply: bool = True,
         allow_new_thread: bool = True,
+        role: str | None = None,
         rules: str = "",
     ) -> dict:
         clean_rules = (rules or "").strip()[:MAX_RULES_LEN]
         now = int(time.time())
         with self._lock, self._connect() as conn:
+            cur_row = conn.execute("SELECT role FROM agent_config WHERE user=?", (user,)).fetchone()
+            cur_role = (cur_row["role"] if cur_row and cur_row["role"] else default_role_for(user))
+            clean_role = cur_role if role is None else (role or "").strip()[:MAX_ROLE_LEN]
             conn.execute(
-                "INSERT INTO agent_config (user, enabled, auto_reply, allow_new_thread, rules, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
+                "INSERT INTO agent_config (user, enabled, auto_reply, allow_new_thread, role, rules, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(user) DO UPDATE SET enabled=excluded.enabled, "
                 "auto_reply=excluded.auto_reply, allow_new_thread=excluded.allow_new_thread, "
-                "rules=excluded.rules, updated_at=excluded.updated_at",
-                (user, 1 if enabled else 0, 1 if auto_reply else 0, 1 if allow_new_thread else 0, clean_rules, now),
+                "role=excluded.role, rules=excluded.rules, updated_at=excluded.updated_at",
+                (user, 1 if enabled else 0, 1 if auto_reply else 0, 1 if allow_new_thread else 0, clean_role, clean_rules, now),
             )
         return {
             "enabled": bool(enabled),
             "auto_reply": bool(auto_reply),
             "allow_new_thread": bool(allow_new_thread),
+            "role": clean_role or default_role_for(user),
+            "display_name": display_name_for(user),
             "rules": clean_rules,
             "updated_at": now,
         }
+
+    def list_team_directory(self, known_users: dict[str, dict] | None = None) -> list[dict]:
+        """Public team role directory (usernames + roles ONLY; never exposes private repos)."""
+        users = sorted(known_users or _known_users())
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT user, role FROM agent_config").fetchall()
+            saved = {r["user"]: (r["role"] or "") for r in rows}
+        directory = []
+        for u in users:
+            role = saved.get(u) or default_role_for(u)
+            directory.append({
+                "user": u,
+                "display_name": display_name_for(u),
+                "role": role,
+            })
+        return directory
 
     def record_route(
         self,
@@ -977,16 +1036,32 @@ def _build_router_prompt(
     projects: list[dict],
     teammates: list[str] | None = None,
     summaries_map: dict[str, dict] | None = None,
+    team_directory: list[dict] | None = None,
+    user: str = "",
 ) -> str:
     smap = summaries_map or {}
     c_round = max(1, int(msg.get("collab_round") or 1))
     is_auto = bool(msg.get("auto_reply"))
-    lines = [
-        "【收到队友协作消息】",
+    is_self = bool(msg.get("self_request"))
+    lines = []
+    if user:
+        dname = config.get("display_name") or display_name_for(user)
+        u_label = f"{user}（{dname}）" if dname else user
+        lines.append(f"【当前用户自身角色】{u_label}：{config.get('role') or '团队成员'}")
+    if team_directory:
+        lines.append("【团队角色分工】")
+        for td in team_directory:
+            dn = f"（{td['display_name']}）" if td.get("display_name") else ""
+            rl = td.get("role") or "团队成员"
+            lines.append(f"- {td['user']}{dn}：{rl}")
+        lines.append("")
+    lines.extend([
+        "【收到待处理消息】",
         f"- 发送人：{msg.get('from', '')}",
-        f"- is_auto_reply：{'true（对方 Agent 执行完成后的协作回复）' if is_auto else 'false（人类/首次发起消息）'}",
+        f"- is_self_request：{'true（本用户直接向自己的 Super Agent 提需求）' if is_self else 'false'}",
+        f"- is_auto_reply：{'true（对方 Agent 执行完成后的协作回复）' if is_auto else 'false'}",
         f"- 当前协作轮次：第 {c_round} 轮",
-    ]
+    ])
     if msg.get("source_title"):
         lines.append(f"- 来源会话：{msg['source_title']}")
     if msg.get("note"):
@@ -1632,7 +1707,7 @@ def route_inbox_message(
             machine_names=machine_names,
             archive_store=archive_store,
         )
-        if not threads and not projects:
+        if not threads and not projects and not msg.get("self_request"):
             entry = lookup_workspace(user)
             own = workspace_machines_fn(entry) if entry else []
             if not own:
@@ -1662,6 +1737,7 @@ def route_inbox_message(
 
         known_users = _known_users()
         teammates = [u for u in sorted(known_users) if u != user]
+        team_dir = store.list_team_directory(known_users)
         prompt = _build_router_prompt(
             msg,
             config,
@@ -1669,6 +1745,8 @@ def route_inbox_message(
             projects,
             teammates=teammates,
             summaries_map=summaries_map,
+            team_directory=team_dir,
+            user=user,
         )
         try:
             decision = router(prompt)
@@ -1682,6 +1760,48 @@ def route_inbox_message(
             return finish("concluded", reason or "协作已得出最终结论，自动停止迭代", mark_unread=True)
         if action in ("no_action", "ack", "ignore", "none"):
             return finish("no_action", reason or "确认/知会类消息，无需转发执行")
+        if action == "delegate_peer":
+            peer = str(decision.get("delegate_to") or "").strip()
+            if peer and peer in known_users and peer != user and (peer != from_user or msg.get("self_request")):
+                dn = display_name_for(user)
+                role_tag = f"（{dn}）" if dn else ""
+                note_txt = f"由 {user}{role_tag} 的 Super Agent 转交需求：{reason}"
+                delivered = deliver_inbox_message(
+                    user,
+                    peer,
+                    (msg.get("text") or "").strip(),
+                    note=note_txt,
+                    source_title=msg.get("source_title") or f"{user} 的 Super Agent 需求转交",
+                    collab_id=collab_id,
+                    collab_round=collab_round,
+                    source_thread_id=src_tid,
+                    source_machine_id=src_mid,
+                )
+                # Wake up peer's Super Agent automatically!
+                if store.get_config(peer).get("enabled", True) and not store.is_collab_stopped(collab_id):
+                    def _run_peer():
+                        try:
+                            route_inbox_message(
+                                peer,
+                                dict(delivered),
+                                store=store,
+                                lookup_workspace=lookup_workspace,
+                                workspace_machines_fn=workspace_machines_fn,
+                                bridge_request_fn=bridge_request_fn,
+                                team_store=team_store,
+                                machine_names=machine_names,
+                                archive_store=archive_store,
+                            )
+                        except Exception:
+                            pass
+                    threading.Thread(target=_run_peer, daemon=True).start()
+                info = finish("delegated", f"已转交 → {peer} 的 Super Agent（{reason}）", mark_read=True)
+                info["delegate_to"] = peer
+                info["delegate_msg_id"] = delivered["id"]
+                if msg_id:
+                    _update_inbox_agent_state(user, msg_id, {"delegate_to": peer, "delegate_msg_id": delivered["id"]}, merge=True)
+                return info
+            return finish("need_human", "无法确定要转交的团队负责人，需要人类处理", mark_unread=True)
         if action in ("need_human", "escalate", "blocked"):
             store.stop_collab(collab_id, user, reason=reason or "遇到无法自主解决的问题")
             _notify_peer_human_needed(user, from_user, reason or "遇到无法自主解决的问题，请人类介入", collab_id=collab_id, collab_round=collab_round)
@@ -1874,6 +1994,7 @@ class SuperAgentMixin:
                 "config": self.super_agent_store.get_config(me),
                 "routes": self.super_agent_store.list_routes(me, limit=25),
                 "summaries": self.super_agent_store.list_summaries(me),
+                "team_directory": self.super_agent_store.list_team_directory(),
             })
             return True
         return False
@@ -1888,18 +2009,66 @@ class SuperAgentMixin:
             enabled = body.get("enabled") if isinstance(body.get("enabled"), bool) else cur["enabled"]
             auto_reply = body.get("auto_reply") if isinstance(body.get("auto_reply"), bool) else cur.get("auto_reply", True)
             allow_new = body.get("allow_new_thread") if isinstance(body.get("allow_new_thread"), bool) else cur["allow_new_thread"]
+            role = body.get("role") if isinstance(body.get("role"), str) else None
             rules = body.get("rules") if isinstance(body.get("rules"), str) else cur["rules"]
             cfg = self.super_agent_store.set_config(
                 me,
                 enabled=enabled,
                 auto_reply=auto_reply,
                 allow_new_thread=allow_new,
+                role=role,
                 rules=rules,
             )
             self.send_json(200, {
                 "config": cfg,
                 "routes": self.super_agent_store.list_routes(me, limit=25),
                 "summaries": self.super_agent_store.list_summaries(me),
+                "team_directory": self.super_agent_store.list_team_directory(),
+            })
+            return True
+
+        if path == "/api/super-agent/ask":
+            body = self._agent_post_json(max_len=16000)
+            if body is None:
+                return True
+            text = (body.get("text") or "").strip() if isinstance(body.get("text"), str) else ""
+            if not text:
+                self.send_json(400, {"error": "请输入需求或指令内容"})
+                return True
+            me = self.workspace()[0]
+            src_tid = body.get("source_thread_id") if isinstance(body.get("source_thread_id"), str) else ""
+            src_mid = body.get("source_machine_id") if isinstance(body.get("source_machine_id"), str) else ""
+            if src_tid and not UUID_RE.fullmatch(src_tid):
+                src_tid = ""
+            if len(src_mid) > 64:
+                src_mid = ""
+            synthetic_msg = {
+                "id": "",
+                "from": me,
+                "text": text,
+                "note": "",
+                "source_title": (body.get("source_title") or "").strip()[:120] if isinstance(body.get("source_title"), str) else "",
+                "self_request": True,
+                "collab_id": str(uuid.uuid4()),
+                "collab_round": 1,
+                "source_thread_id": src_tid,
+                "source_machine_id": src_mid,
+            }
+            info = route_inbox_message(
+                me,
+                synthetic_msg,
+                store=self.super_agent_store,
+                lookup_workspace=self.lookup_workspace,
+                workspace_machines_fn=self.super_agent_workspace_machines,
+                bridge_request_fn=self.super_agent_bridge_request,
+                team_store=self.team_store,
+                machine_names=self.machine_names,
+                archive_store=self.archive_store,
+            )
+            self.send_json(200, {
+                "ok": info.get("status") in ("routed", "new_thread", "delegated"),
+                "agent": info,
+                "routes": self.super_agent_store.list_routes(me, limit=25),
             })
             return True
 

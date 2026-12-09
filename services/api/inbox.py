@@ -130,12 +130,22 @@ class InboxMixin:
     def inbox_get(self, path: str) -> bool:
         if path == "/api/inbox/users":
             me = self.workspace()[0]
+            known = _known_users()
+            sa_store = getattr(self, "super_agent_store", None)
+            roles = {d["user"]: d for d in sa_store.list_team_directory(known)} if sa_store else {}
             users = []
-            for name, entry in sorted(_known_users().items()):
+            for name, entry in sorted(known.items()):
                 if name == me:
                     continue
                 device = entry.get("device") if isinstance(entry.get("device"), str) else ""
-                users.append({"id": name, "label": name, "device": device})
+                rinfo = roles.get(name) or {}
+                dname = rinfo.get("display_name") or ""
+                role_txt = rinfo.get("role") or ""
+                short_role = role_txt.split("（")[0].strip() if role_txt else ""
+                label = f"{name}（{dname}）" if dname else name
+                if short_role:
+                    label = f"{label} · {short_role}"
+                users.append({"id": name, "label": label, "device": device, "role": short_role})
             self.send_json(200, {"users": users})
             return True
         if path == "/api/inbox":

@@ -499,6 +499,94 @@ class SuperAgentTests(unittest.TestCase):
                 self.assertTrue(yuhao_notice.get("human_notice"))
                 self.assertIn("缺少生产环境密钥", yuhao_notice["text"])
 
+    def test_team_roles_and_developer_delegates_to_project_manager(self):
+        t_mgr = "55555555-5555-4555-8555-555555555555"
+        p_mgr = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        dispatched = []
+        seen_prompts = []
+
+        def fake_bridge(path, payload=None, base=None, token_file=None):
+            if path == "/projects":
+                if base == "mgr-b":
+                    return 200, {"online": True, "provider": "codex", "projects": [{"id": p_mgr, "name": "work-anywhere", "provider": "codex", "threads": [{"id": t_mgr, "title": "Work Anywhere 需求池", "updated_at": 500}]}]}
+                return 200, {"online": True, "provider": "codex", "projects": []}
+            if path == f"/threads/{t_mgr}/turns":
+                dispatched.append(payload["text"])
+                return 202, {"job_id": "e" * 32, "thread_id": t_mgr, "status": "running"}
+            if path.startswith("/threads/"):
+                return 200, {"messages": []}
+            return 404, {}
+
+        def fake_router(prompt: str) -> dict:
+            seen_prompts.append(prompt)
+            if "【当前用户自身角色】yuhao" in prompt:
+                self.assertIn("Work Anywhere 项目管理者", prompt)
+                return {"action": "delegate_peer", "target_index": 0, "delegate_to": "lipengwan267", "reason": "Work Anywhere 需求转交项目管理者万里"}
+            if "【当前用户自身角色】lipengwan267" in prompt:
+                return {"action": "route_thread", "target_index": 1, "reason": "由项目管理者在 work-anywhere 仓库处理"}
+            return {"action": "hold", "target_index": 0, "reason": "other"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ws_file = tmp_path / "ws.json"
+            ws_data = {
+                "lipengwan267": {"machines": [{"id": "default", "label": "W", "base": "mgr-b", "token_file": "t"}]},
+                "yuhao": {"machines": []},
+                "jontyhuang": {"machines": []},
+            }
+            ws_file.write_text(json.dumps(ws_data), encoding="utf-8")
+            inbox_dir = tmp_path / "inbox"
+            sa_store = super_agent.SuperAgentStore(tmp_path / "sa.sqlite3")
+            sa_store.upsert_summary("lipengwan267", "default:name:work-anywhere", project_name="work-anywhere", summary="Work Anywhere 远程协作工作台")
+
+            with patch.object(api_app, "WORKSPACES", ws_file), \
+                 patch.object(inbox_mod, "WORKSPACES_FILE", ws_file), \
+                 patch.object(inbox_mod, "INBOX_DIR", inbox_dir), \
+                 patch.object(api_app.Handler, "super_agent_store", sa_store), \
+                 patch.object(api_app.Handler, "super_agent_bridge_request", staticmethod(fake_bridge)), \
+                 patch.object(api_app.Handler, "super_agent_workspace_machines", staticmethod(lambda e: e["machines"])), \
+                 patch.object(super_agent, "call_router_llm", side_effect=fake_router):
+                api_srv = api_app.ApiHTTPServer(("127.0.0.1", 0), api_app.Handler)
+                a_port = api_srv.server_address[1]
+                threading.Thread(target=api_srv.serve_forever, daemon=True).start()
+                try:
+                    def req_json(user, path, body=None):
+                        data = json.dumps(body).encode("utf-8") if body is not None else None
+                        headers = {"X-WorkAnywhere-User": user}
+                        if data is not None:
+                            headers["Content-Type"] = "application/json"
+                        req = urllib.request.Request(f"http://127.0.0.1:{a_port}{path}", data=data, headers=headers)
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            return r.status, json.loads(r.read())
+
+                    # Verify team directory & inbox user labels expose role positioning
+                    _, st_y = req_json("yuhao", "/api/super-agent")
+                    self.assertIn("联合开发者", st_y["config"]["role"])
+                    self.assertEqual(len(st_y["team_directory"]), 3)
+                    _, ulist = req_json("yuhao", "/api/inbox/users")
+                    mgr_u = next(u for u in ulist["users"] if u["id"] == "lipengwan267")
+                    self.assertIn("项目管理者", mgr_u["label"])
+
+                    # yuhao asks yuhao's Super Agent about a Work Anywhere feature -> delegates to lipengwan267 -> dispatched to work-anywhere!
+                    code, ask_res = req_json("yuhao", "/api/super-agent/ask", {
+                        "text": "Work Anywhere 手机端希望加一个导出对话按钮，帮忙推进一下",
+                    })
+                    self.assertEqual(code, 200)
+                    self.assertTrue(ask_res["ok"])
+                    self.assertEqual(ask_res["agent"]["status"], "delegated")
+                    self.assertEqual(ask_res["agent"]["delegate_to"], "lipengwan267")
+
+                    # Wait briefly for lipengwan267's Super Agent to automatically route to work-anywhere
+                    for _ in range(40):
+                        if dispatched:
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(len(dispatched), 1)
+                    self.assertIn("导出对话按钮", dispatched[0])
+                finally:
+                    api_srv.shutdown()
+                    api_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
