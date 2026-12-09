@@ -42,15 +42,15 @@ MAX_ROLE_LEN = 240
 DEFAULT_TEAM_ROLES: dict[str, dict[str, str]] = {
     "lipengwan267": {
         "display_name": "万里",
-        "role": "Work Anywhere 项目管理者（负责整体需求统筹、架构决策、线上发布与任务协调；承接宇豪和黄提出的 Work Anywhere 需求）",
+        "role": "管理员用户 · Work Anywhere 项目管理者（拥有平台最高管理与配置权限；承接所有成员的权限申请、账号配置与 Work Anywhere 需求，需要对方补充信息时主动多轮追问让对方提供）",
     },
     "yuhao": {
         "display_name": "宇豪",
-        "role": "Work Anywhere 联合开发者（与黄联合开发 Work Anywhere；有 Work Anywhere 需求、方案确认或跨人协调时，由其 Super Agent 联系 lipengwan267 万里的 Super Agent）",
+        "role": "Work Anywhere 联合开发者（与黄联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 Super Agent 联系管理员 lipengwan267 的 Super Agent）",
     },
     "jontyhuang": {
         "display_name": "黄",
-        "role": "Work Anywhere 联合开发者（与宇豪联合开发 Work Anywhere；有 Work Anywhere 需求、方案确认或跨人协调时，由其 Super Agent 联系 lipengwan267 万里的 Super Agent）",
+        "role": "Work Anywhere 联合开发者（与宇豪联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 Super Agent 联系管理员 lipengwan267 的 Super Agent）",
     },
 }
 
@@ -85,9 +85,9 @@ ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管�
    - 注意：如果“好的/收到”后还附带了具体任务（如“好的，顺便帮我改下登录页”），则属于可执行指令。
 3. 判断是否需要【跨人转交给对应负责人的 Super Agent】（`delegate_peer`）：
    - 结合【当前用户自身角色】与【团队角色分工】判断：
-     - 当本用户自己主动向自己的 Super Agent 提出需求（`is_self_request=true`），且该需求按照团队分工应当交给另一位负责人协调/统筹/处理时（例如：联合开发者宇豪或黄提出 Work Anywhere 新需求、产品/架构调整、上线发布或需要项目管理者处理/拍板的事项 → 应转交给项目管理者 `lipengwan267` 的 Super Agent；或项目管理者万里明确要求某位联合开发者协助排查/开发 → 转交给对应联合开发者的 Super Agent）：
-     - 选择 `action: "delegate_peer"`，在 `delegate_to` 中填入【可转发队友列表】中完全匹配的用户名（严禁填自己），`target_index: 0`。
-     - 注意：如果是对方已经发来请你本地仓库直接协助排查/执行的协作消息，不要无故再踢回给原发件人；只有确实需要转交给第三方负责人时才用 `delegate_peer`。
+     - 当非管理员成员遇到**任何权限申请、账号/服务器/API 配置权限问题**，或提出应当由管理员/项目管理者统筹处理的 Work Anywhere 需求（如联合开发者宇豪、黄或其他成员提出需求/申请权限）→ 应选择 `action: "delegate_peer"`，转交给管理员用户 `lipengwan267` 的 Super Agent 处理（`delegate_to: "lipengwan267"`）。
+     - 当管理员用户 `lipengwan267` 明确要求某位成员协助排查或开发时 → 转交给对应成员的 Super Agent。
+     - 注意：在 `delegate_to` 中必须填入【可转发队友列表】中完全匹配的用户名（严禁填自己），`target_index: 0`；如果是对方已经发来请你本地仓库直接处理或补充信息的协作消息，不要无故再踢回给原发件人。
 4. 判断是否【遇到无法自主解决的问题，需要人类介入】（`need_human`）：
    - 仅当确实无法由代码仓库 Agent 自行推进、也无法通过转交团队负责人解决时才选 `need_human`：例如对方明确要求人类审批/拍板、需要缺失的账号密码/API Key/外部权限、涉及不可逆高风险操作、双方反复报错陷入无法解决的僵局、或需要线下人工操作。
    - 只要我方项目仓库里的 Agent 还能继续查代码、修 bug、跑测试、补分析、提出修正方案来推进问题，就**不要**选 `need_human`，应当继续路由执行！
