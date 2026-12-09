@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import url2pathname
 from file_preview import PreviewError, preview_file, normalize_message_links
 from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from image_http import serve_image
 
 HOME = Path.home()
 CFG_DIR = HOME / ".config" / "voice-ide"
@@ -686,6 +687,11 @@ class Handler(BaseHTTPRequestHandler):
                             BRIDGE.subscribers.remove(entry)
                     self.close_connection = True
                 return
+            def image_context(tid):
+                with BRIDGE.lock:
+                    item = BRIDGE.state['threads'].get(tid)
+                    return {'cwd': item.get('cwd')} if item else None
+            if serve_image(self, url, image_context): return
             if url.path == "/projects":
                 return self.send_json(200, {**BRIDGE.projects_snapshot(), "image_paste": True, "file_attachments": True})
             if url.path == "/models":

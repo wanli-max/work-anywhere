@@ -777,6 +777,22 @@ class Handler(PreferenceMixin, SuperAgentMixin, TeamShareMixin, PushMixin, Rewri
             if disposition:
                 headers.append(("Content-Disposition", disposition))
             return self._write_body(status, mime, body, "no-store", headers)
+        image_match = re.fullmatch(r'/api/codex/threads/([0-9a-f-]{36})/image', path)
+        if image_match:
+            machine, _, error = self.machine_target()
+            if error: return self.send_json(*error)
+            if machine.get('shared_share'):
+                return self.send_json(403, {'error': '团队共享设备仅支持已关联的图片附件，不直接读取宿主机图片路径'})
+            target = parse_qs(url.query).get('path', [''])[0]
+            if not target or len(target) > 4096: return self.send_json(400, {'error': '无效图片路径'})
+            code, body, resource = bridge_attachment('/threads/' + image_match[1] + '/image?' + urlencode({'path': target}),
+                base=machine['base'], token_file=machine['token_file'])
+            if resource is None: return self.send_json(code, body)
+            mime, disposition = resource
+            if mime not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
+                return self.send_json(502, {'error': '图片服务未返回可显示的栅格图片'})
+            return self._write_body(code, mime, body, 'no-store', [('X-Content-Type-Options', 'nosniff'),
+                ('Content-Disposition', disposition or 'inline')])
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
             m_chk, _, m_err = self.machine_target()

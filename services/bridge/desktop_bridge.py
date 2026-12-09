@@ -28,6 +28,7 @@ from attachment_http import serve_asset
 import current_turn
 import goal_control
 import forward_export
+from image_http import serve_image
 from reply_identity import ReplyIdentityStore
 import forward_delivery
 import question_replies
@@ -1290,6 +1291,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, model_catalog())
             if serve_asset(self,url.path,asset_store(),lambda tid:bool(visible_thread(tid))):
                 return
+            def image_context(tid):
+                if GEMINI.has_thread(tid):
+                    item = GEMINI.get_thread(tid)
+                    return {'cwd': item.get('cwd')} if item else None
+                item = visible_thread(tid)
+                if not item: return None
+                cwd = item.get('cwd') or ''
+                if not cwd or not Path(cwd).is_dir(): raise PreviewError(409, '会话缺少有效的项目工作目录')
+                project = match_project(cwd, project_roots())
+                if not project: raise PreviewError(403, '会话目录不可用')
+                return {'cwd': cwd, 'root': project['root']}
+            if serve_image(self, url, image_context): return
             file_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/file", url.path)
             if file_match:
                 if GEMINI.has_thread(file_match.group(1)):

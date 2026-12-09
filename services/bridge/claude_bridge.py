@@ -17,6 +17,7 @@ import queue_edit
 import current_turn
 import goal_control
 import forward_export
+from image_http import serve_image
 import forward_delivery
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
@@ -2532,6 +2533,11 @@ class Handler(BaseHTTPRequestHandler):
         if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt, method='GET'):
             return
         if serve_asset(self,url.path,asset_store(),lambda tid:tid in STATE['threads']):return
+        def image_context(tid):
+            with LOCK:
+                item = STATE['threads'].get(tid)
+                return {'cwd': item.get('cwd')} if item else None
+        if serve_image(self, url, image_context): return
         file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
         if file_match:
             with LOCK:

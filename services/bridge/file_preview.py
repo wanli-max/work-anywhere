@@ -24,8 +24,9 @@ def normalize_markdown_links(text):
             return match[0]
         return match[1] + '(' + quote(path.replace('\\', '/'), safe='/:#%._~-') + ')'
 
+    image_pattern = re.compile(r'(!\[[^\]\r\n]*\])\(([^<\r\n]*?\.(?:png|jpe?g|gif|webp))\)', re.I)
     parts = re.split(r'(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)', text)
-    return ''.join(part if index % 2 else pattern.sub(replace, part) for index, part in enumerate(parts))
+    return ''.join(part if index % 2 else image_pattern.sub(replace, pattern.sub(replace, part)) for index, part in enumerate(parts))
 
 
 def normalize_message_links(value):

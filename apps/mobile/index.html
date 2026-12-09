@@ -1429,6 +1429,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     markdown.renderer.rules.table_open=()=>'<div class="table-scroll" tabindex="0" role="region" aria-label="表格，可左右滑动"><table>\n';
     markdown.renderer.rules.table_close=()=>'</table></div>\n';
     const linkOpen=markdown.renderer.rules.link_open||((tokens,index,options,env,self)=>self.renderToken(tokens,index,options));
+    const imageRender=markdown.renderer.rules.image;
+    markdown.renderer.rules.image=(tokens,index,options,env,self)=>{
+      const token=tokens[index],source=token.attrGet('src')||'',path=localTextPath(source);
+      if(path!==null){token.attrs=(token.attrs||[]).filter(([key])=>key!=='src');token.attrSet('data-local-image-path',path)}
+      else if(!/^https?:\/\//i.test(source)){token.attrs=(token.attrs||[]).filter(([key])=>key!=='src');token.attrSet('data-local-image-path','')}
+      return imageRender(tokens,index,options,env,self);
+    };
     const originalValidate=markdown.validateLink.bind(markdown);
     markdown.validateLink=url=>localTextPath(url)!==null||originalValidate(url);
     markdown.renderer.rules.link_open=(tokens,index,options,env,self)=>{const token=tokens[index],path=localTextPath(token.attrGet('href')||'');if(path!==null){token.attrSet('data-preview-path',path);token.attrSet('href','#file-preview')}else{token.attrSet('target','_blank');token.attrSet('rel','noopener noreferrer')}return linkOpen(tokens,index,options,env,self)};
@@ -2061,8 +2068,44 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function messageAssets(assets){
     return (Array.isArray(assets)?assets:[]).filter(a=>a&&/^[0-9a-f]{32}$/.test(a.id)&&['image','file'].includes(a.kind)).map(a=>({id:a.id,kind:a.kind,name:String(a.name||'附件'),mime_type:String(a.mime_type||''),size:Number(a.size)||0,sha256:String(a.sha256||''),...(a.delivery==='file_tool'?{delivery:'file_tool'}:{})}));
   }
+  function hydrateLocalImages(node){
+    if(node.dataset.role!=='assistant'||!node._assetThread)return;
+    const thread=node._assetThread,machine=node._assetMachine;
+    for(const img of node.querySelectorAll('img[data-local-image-path]')){
+      const identity=JSON.stringify([thread,machine,img.dataset.localImagePath]);
+      if(img._localIdentity===identity)continue;
+      img._localIdentity=identity;img._imageState?.remove();
+      const status=document.createElement('span'),retry=document.createElement('button'),state=document.createElement('span');
+      state.className='message-asset-state';state.append(status,retry);img.after(state);img._imageState=state;
+      img.style.maxWidth='100%';img.style.height='auto';img.loading='lazy';img.decoding='async';
+      retry.type='button';retry.textContent='重试图片';
+      const path=img.dataset.localImagePath;
+      if(!path||/^\/\/(?![a-z]:)/i.test(path)||/^\/(?:api|assets)(?:\/|$)/i.test(path)){
+        img.hidden=true;status.textContent='此图片链接不可直接读取';retry.hidden=true;continue;
+      }
+      const url=machineUrl('/api/codex/threads/'+encodeURIComponent(thread)+'/image?path='+encodeURIComponent(path),machine);
+      let attempt=0;
+      const current=version=>img.isConnected&&img._localIdentity===identity&&attempt===version;
+      function load(){
+        const version=++attempt;status.textContent='图片加载中…';retry.hidden=true;img.hidden=false;
+        img.onload=()=>{if(!current(version))return;status.textContent='';if(stickToBottom)scrollToBottom(false)};
+        img.onerror=async()=>{
+          if(!current(version))return;img.hidden=true;status.textContent='图片暂不可用';retry.hidden=false;
+          try{const response=await fetch(url,{credentials:'same-origin',cache:'no-store'});
+            let reason='图片无法解码，请检查文件';
+            if(!response.ok){const type=response.headers.get('content-type')||'';const data=type.includes('application/json')?await response.json():null;reason=data?.error||({401:'请登录后重试',403:'没有权限读取此图片',404:'图片不存在或已移动',503:'设备离线或图片暂不可读取'})[response.status]||'图片暂不可用'}
+            else await response.body?.cancel();
+            if(current(version))status.textContent=reason;
+          }catch{if(current(version))status.textContent='网络不可用，请重试'}
+        };
+        img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now();
+      }
+      retry.onclick=load;load();
+    }
+  }
   function setBubbleAttachments(node,assets,threadId=selectedThread?.id||jobThreadId,machine=currentMachine){
     const clean=messageAssets(assets),signature=JSON.stringify([machine,threadId,clean]);
+    node._assetThread=threadId;node._assetMachine=machine;hydrateLocalImages(node);
     if(node._assetSignature===signature)return false;
     node._assetSignature=signature;node._attachments=clean;node._assetThread=threadId;node._assetMachine=machine;
     node.querySelector('.message-attachments')?.remove();
@@ -2100,6 +2143,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     item._rawText=text;
     const shown=displayText===null?text:displayText;
     if(body){if(role==='assistant'&&markdown)renderMarkdownBody(body,shown,streaming);else body.textContent=shown}
+    hydrateLocalImages(item);
     if(role==='command'){if(streaming)item.scrollTop=item.scrollHeight;scheduleFoldCommands()}
     scheduleCopyGroups();
     return item;

@@ -201,6 +201,17 @@ class Relays:
         except (OSError, http.client.HTTPException):
             return handler.send_json(503, {'error': item['label'] + ' 未连接', 'online': False})
         if response.status == 403:
+            # File/asset scope denials are not rejected bridge credentials.
+            try:
+                denied = response.read(65537)
+                data = json.loads(denied) if len(denied) <= 65536 else None
+                scoped = isinstance(data, dict) and isinstance(data.get('error'), str) and data['error'] != 'Forbidden'
+            except (ValueError, OSError, http.client.HTTPException):
+                scoped = False
+            if scoped:
+                conn.close()
+                handler.close_connection = True
+                return handler.send_json(403, data)
             # Its bridge turns down the token kept here: the device was set up again and has a new one.
             conn.close()
             handler.close_connection = True
