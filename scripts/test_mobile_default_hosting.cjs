@@ -2,7 +2,9 @@
 const {spawn}=require('child_process'),readline=require('readline'),assert=require('node:assert/strict'),fs=require('fs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const child=spawn(process.env.PYTHON||'python',['-u','scripts/test_forward_hosting.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
+ const mode=process.env.GEMINI_ROUND_BACKEND,gemini=['desktop','standalone'].includes(mode);
+ const shots=gemini?'artifacts/gemini-'+mode+'-rounds':'artifacts';fs.mkdirSync(shots,{recursive:true});
+ const child=spawn(process.env.PYTHON||'python',['-u',gemini?'scripts/test_gemini_forward_rounds.py':'scripts/test_forward_hosting.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='',browser;child.stderr.on('data',data=>stderr+=data);
  const pending=[];readline.createInterface({input:child.stdout}).on('line',line=>pending.shift()?.(JSON.parse(line)));
  const next=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr||'fixture timeout')),30000);pending.push(data=>{clearTimeout(timer);resolve(data)})});
@@ -25,7 +27,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#inboxDetailBody a').filter({hasText:'下载 回复 报告.pdf'}).click()]);
    assert.deepEqual(fs.readFileSync(await download.path()),Buffer.from('%PDF exact default reply'));
    await page.locator('#inboxDetailBody').evaluate(element=>element.scrollTop=0);
-   fs.mkdirSync('artifacts',{recursive:true});await page.screenshot({path:'artifacts/default-hosting-inbox-'+width+'.png',animations:'disabled'});
+   fs.mkdirSync('artifacts',{recursive:true});await page.screenshot({path:shots+'/default-hosting-inbox-'+width+'.png',animations:'disabled'});
    await page.reload();await open();
    await page.waitForFunction(()=>[...document.querySelectorAll('#inboxDetailBody img')].every(image=>image.complete&&image.naturalWidth===320));
    assert.equal(await page.locator('#inboxDetailBody .forward-package-asset').count(),2);
