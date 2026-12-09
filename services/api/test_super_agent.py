@@ -215,8 +215,8 @@ class SuperAgentTests(unittest.TestCase):
                     self.assertEqual(received_turns[1][1]["mode"], "queue")
                     self.assertIn("【来自 yuhao 的转发】急，手机端有点歪", received_turns[1][1]["text"])
 
-                    # 2b. Enable Super Agent on yuhao too (to verify auto-reply does NOT trigger ping-pong loop!)
-                    req_json("yuhao", "/api/super-agent/config", {"enabled": True})
+                    # 2b. Disable Super Agent on yuhao for this single-hop test so we inspect raw auto-reply cleanly
+                    req_json("yuhao", "/api/super-agent/config", {"enabled": False})
                     prompts_before_reply = len(seen_prompts)
 
                     # Simulate target thread completing its turn with a new assistant answer
@@ -249,16 +249,16 @@ class SuperAgentTests(unittest.TestCase):
                     self.assertEqual(st_w1, "replied")
                     self.assertEqual(len(sa_store.list_active_watches()), 0)
 
-                    # Verify yuhao received the full assistant reply automatically with auto_reply=True
+                    # Verify yuhao received the full assistant reply automatically with auto_reply=True & round=2
                     _, yuhao_ib = req_json("yuhao", "/api/inbox")
                     self.assertEqual(len(yuhao_ib["messages"]), 1)
                     reply_msg = yuhao_ib["messages"][0]
                     self.assertEqual(reply_msg["from"], "wanli")
                     self.assertEqual(reply_msg["text"], "猫头鹰按钮已居中修复并部署完成！")
                     self.assertTrue(reply_msg.get("auto_reply"))
+                    self.assertEqual(reply_msg.get("collab_round"), 2)
                     self.assertFalse(reply_msg["read"])
-                    # Ensure yuhao's Super Agent did NOT loop on the auto_reply
-                    time.sleep(0.1)
+                    time.sleep(0.05)
                     self.assertEqual(len(seen_prompts), prompts_before_reply)
 
                     # Verify wanli's original inbox message now shows reply_status == 'sent'
@@ -370,13 +370,134 @@ class SuperAgentTests(unittest.TestCase):
                     team_store=None,
                 )
                 self.assertEqual(res, "failed")
-                # yuhao must NOT receive any broken auto-reply
-                self.assertEqual(inbox_mod._load_inbox("yuhao"), [])
-                # wanli's message must be flipped back to unread with error
+                # yuhao gets a human_notice alert (NOT a broken auto-reply turn)
+                yuhao_msgs = inbox_mod._load_inbox("yuhao")
+                self.assertEqual(len(yuhao_msgs), 1)
+                self.assertTrue(yuhao_msgs[0].get("human_notice"))
+                self.assertIn("需要人类处理", yuhao_msgs[0]["text"])
+                # wanli's message must be flipped back to unread with need_human + error
                 wanli_msg = inbox_mod._load_inbox("wanli")[0]
                 self.assertFalse(wanli_msg["read"])
+                self.assertEqual(wanli_msg["agent"]["status"], "need_human")
                 self.assertEqual(wanli_msg["agent"]["reply_status"], "failed")
                 self.assertIn("命令执行异常", wanli_msg["agent"]["reply_error"])
+
+    def test_multi_round_autonomous_iteration_until_concluded_and_need_human(self):
+        t_wanli = "11111111-1111-4111-8111-111111111111"
+        t_yuhao = "22222222-2222-4222-8222-222222222222"
+        p_wanli = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        p_yuhao = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        histories = {t_wanli: [], t_yuhao: []}
+        jobs = {}
+        prompts = []
+
+        def fake_bridge(path, payload=None, base=None, token_file=None):
+            if path == "/projects":
+                if base == "wanli-b":
+                    return 200, {"online": True, "provider": "codex", "projects": [{"id": p_wanli, "name": "backend", "provider": "codex", "threads": [{"id": t_wanli, "title": "修复后端接口", "updated_at": 100}]}]}
+                return 200, {"online": True, "provider": "codex", "projects": [{"id": p_yuhao, "name": "frontend", "provider": "codex", "threads": [{"id": t_yuhao, "title": "联调登录页", "updated_at": 100}]}]}
+            if path.startswith("/threads/") and path.endswith("/turns"):
+                tid = path.split("/")[2]
+                jid = ("c" if tid == t_wanli else "d") + f"{len(jobs):031d}"
+                histories[tid].append({"id": f"u-{jid}", "role": "user", "text": payload["text"]})
+                if tid == t_wanli:
+                    histories[tid].append({"id": f"a-{jid}", "role": "assistant", "phase": "final_answer", "text": "后端已查到 500 原因，请前端把 token 放进 Authorization 头后复测"})
+                else:
+                    histories[tid].append({"id": f"a-{jid}", "role": "assistant", "phase": "final_answer", "text": "前端已改用 Authorization 头并复测通过，问题已彻底解决！"})
+                jobs[jid] = {"id": jid, "thread_id": tid, "status": "completed", "final_message": ""}
+                return 202, {"job_id": jid, "thread_id": tid, "status": "running"}
+            if path.startswith("/jobs/"):
+                jid = path.split("/")[2].split("?")[0]
+                return 200, jobs[jid]
+            if path.startswith("/threads/"):
+                tid = path.split("/")[2].split("?")[0]
+                if "/file" in path:
+                    return 404, {}
+                return 200, {"messages": list(histories.get(tid, []))}
+            return 404, {}
+
+        def fake_router(prompt: str) -> dict:
+            prompts.append(prompt)
+            if "彻底解决" in prompt:
+                return {"action": "concluded", "target_index": 0, "reason": "双方联调验证通过，已得出最终结论"}
+            if "需要人类提供生产密码" in prompt:
+                return {"action": "need_human", "target_index": 0, "reason": "缺少生产环境密钥，需人类提供"}
+            return {"action": "route_thread", "target_index": 1, "reason": "继续在对应仓库推进"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ws_file = tmp_path / "ws.json"
+            ws_data = {
+                "wanli": {"machines": [{"id": "m-w", "label": "W", "base": "wanli-b", "token_file": "t"}]},
+                "yuhao": {"machines": [{"id": "m-y", "label": "Y", "base": "yuhao-b", "token_file": "t"}]},
+            }
+            ws_file.write_text(json.dumps(ws_data), encoding="utf-8")
+            inbox_dir = tmp_path / "inbox"
+            sa_store = super_agent.SuperAgentStore(tmp_path / "sa.sqlite3")
+            sa_store.upsert_summary("wanli", "m-w:name:backend", project_name="backend", summary="后端API")
+            sa_store.upsert_summary("yuhao", "m-y:name:frontend", project_name="frontend", summary="前端Web")
+
+            def lookup(u):
+                return ws_data.get(u)
+
+            def wm(entry):
+                return entry["machines"]
+
+            with patch.object(inbox_mod, "WORKSPACES_FILE", ws_file), \
+                 patch.object(inbox_mod, "INBOX_DIR", inbox_dir), \
+                 patch.object(super_agent, "call_router_llm", side_effect=fake_router):
+                # Round 1: yuhao (from t_yuhao) sends bug report to wanli
+                m1 = inbox_mod.deliver_inbox_message(
+                    "yuhao", "wanli", "登录接口返回 500，帮忙排查一下",
+                    source_thread_id=t_yuhao, source_machine_id="m-y",
+                )
+                cid = m1["collab_id"]
+                r1 = super_agent.route_inbox_message(
+                    "wanli", m1, store=sa_store, lookup_workspace=lookup, workspace_machines_fn=wm,
+                    bridge_request_fn=fake_bridge, team_store=None, machine_names=None, archive_store=None,
+                )
+                self.assertEqual(r1["status"], "routed")
+                self.assertEqual(r1["reply_status"], "watching")
+
+                # Poll synchronously until no active watches remain (Round 1 -> Round 2 -> Round 3 concluded!)
+                def sync_spawn(peer, delivered_msg):
+                    super_agent.route_inbox_message(
+                        peer, delivered_msg, store=sa_store, lookup_workspace=lookup, workspace_machines_fn=wm,
+                        bridge_request_fn=fake_bridge, team_store=None, machine_names=None, archive_store=None,
+                    )
+
+                steps = 0
+                while sa_store.list_active_watches() and steps < 5:
+                    for w in sa_store.list_active_watches():
+                        super_agent.poll_watch_once(
+                            w, store=sa_store, lookup_workspace=lookup, workspace_machines_fn=wm,
+                            bridge_request_fn=fake_bridge, team_store=None, spawn_route_fn=sync_spawn,
+                        )
+                    steps += 1
+
+                # Verify Round 2 prompt on yuhao highlighted ★原协作会话 (t_yuhao)!
+                self.assertTrue(any("★原协作会话" in p for p in prompts))
+                # Verify collaboration converged & stopped automatically on Round 3!
+                self.assertEqual(len(sa_store.list_active_watches()), 0)
+                self.assertTrue(sa_store.is_collab_stopped(cid))
+                wanli_latest = inbox_mod._load_inbox("wanli")[0]
+                self.assertEqual(wanli_latest["collab_round"], 3)
+                self.assertEqual(wanli_latest["agent"]["status"], "concluded")
+                self.assertFalse(wanli_latest["read"])
+
+                # Scenario B: need_human stops iteration & notifies BOTH humans
+                m_blk = inbox_mod.deliver_inbox_message("yuhao", "wanli", "这里卡住了，需要人类提供生产密码")
+                r_blk = super_agent.route_inbox_message(
+                    "wanli", m_blk, store=sa_store, lookup_workspace=lookup, workspace_machines_fn=wm,
+                    bridge_request_fn=fake_bridge, team_store=None, machine_names=None, archive_store=None,
+                )
+                self.assertEqual(r_blk["status"], "need_human")
+                self.assertTrue(sa_store.is_collab_stopped(m_blk["collab_id"]))
+                wanli_blk = next(m for m in inbox_mod._load_inbox("wanli") if m["id"] == m_blk["id"])
+                self.assertFalse(wanli_blk["read"])
+                yuhao_notice = inbox_mod._load_inbox("yuhao")[0]
+                self.assertTrue(yuhao_notice.get("human_notice"))
+                self.assertIn("缺少生产环境密钥", yuhao_notice["text"])
 
 
 if __name__ == "__main__":

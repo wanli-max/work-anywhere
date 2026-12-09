@@ -31,6 +31,7 @@ SUMMARY_USER_LOCKS: dict[str, threading.Lock] = {}
 MAX_RULES_LEN = 600
 MAX_CANDIDATE_THREADS = 28
 MAX_CANDIDATE_PROJECTS = 36
+MAX_COLLAB_ROUNDS = 50
 WATCH_TTL_SECONDS = 7200
 WATCH_POLL_INTERVAL = 3.0
 WATCH_IDLE_INTERVAL = 15.0
@@ -48,26 +49,32 @@ TRIVIAL_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责托管收到的协作消息、自动派发给对应仓库执行，并在完成后自动转发回复。
+ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责托管团队协作消息、驱动 Agent 之间持续多轮迭代解决问题，并在得出结论或遇到无法自主解决的情况时自动停止并通知人类。
 
 决策规则（按优先级严格判断）：
-1. 先判断是否为【确认/知会类消息（无需执行）】：
-   - 如果消息只是简单的确认、收到、致谢、赞同、寒暄或纯状态同步（如“收到”、“好的”、“没问题”、“已确认”、“辛苦了”、“这个方案可以，先这样”、“我已经部署好了同步一声”等），**没有**要求进一步写代码、查 bug、跑实验、分析或回答需要仓库上下文的问题：
-   - 必须选择 `action: "no_action"`，`target_index: 0`，切勿派发到任何仓库或会话。
-   - 注意：如果消息在“好的/收到”之后还附带了具体任务（如“好的，顺便帮我改下登录按钮”），则属于可执行指令，不能选 `no_action`。
-2. 如果是【可执行的 Agent 指令】，优先匹配用户自己仓库下的【已有活跃会话】：
-   - 结合【用户项目仓库摘要】和【候选已有活跃会话】中的仓库名、摘要、关键词、会话标题与用户自定义偏好。
-   - 如果已有活跃会话与该指令属于同一项目且主题高度匹配，选择 `action: "route_thread"` 并返回该会话编号 `target_index`（1..N）。
-3. 如果没有合适的已有会话，匹配【用户项目仓库列表】：
-   - 当 `allow_new_thread` 为 true 时：根据仓库摘要与关键词匹配最对应的项目仓库，选择 `action: "new_thread"` 并返回仓库编号 `target_index`（1..M）；仅当指令明显不属于任何代码/项目仓库且适合普通问答时才返回 `target_index: 0`。
-   - 当 `allow_new_thread` 为 false，或指令存在跨仓库严重歧义、缺少必要信息或涉及高风险破坏性操作需用户亲自确认时，选择 `action: "hold"`，`target_index: 0`。
-4. 完成后的自动转发对象 `reply_to`：
-   - 默认留空字符串 `""`（系统会在任务完成后自动回传给原发件人）。
-   - 仅当消息或用户自定义偏好明确要求“完成后转发给某位队友”时，才填入【可转发队友列表】中完全匹配的用户名。
-5. 严禁编造不存在的编号或用户名。
+1. 判断是否【已得出最终结论 / 无需继续迭代】（`concluded`）：
+   - 当消息是对方的协作回复（`is_auto_reply=true`）且问题已彻底解决、任务已全部完成、双方已达成明确结论，不需要我方仓库再做任何修改、验证、实验或追问：
+   - 必须选择 `action: "concluded"`，`target_index: 0`，停止迭代并让人类查看最终结论。
+2. 判断是否为【纯确认/知会类消息（无需执行）】（`no_action`）：
+   - 如“收到”、“好的”、“OK”、“没问题”、“已确认”、“辛苦了”、“这个方案可以，先这样”、“已部署同步一声”等，没有要求新的操作或回答：
+   - 必须选择 `action: "no_action"`，`target_index: 0`，切勿派发。
+   - 注意：如果“好的/收到”后还附带了具体任务（如“好的，顺便帮我改下登录页”），则属于可执行指令。
+3. 判断是否【遇到无法自主解决的问题，需要人类介入】（`need_human`）：
+   - 仅当确实无法由代码仓库 Agent 自行推进时才选 `need_human`：例如对方明确要求人类审批/拍板、需要缺失的账号密码/API Key/外部权限、涉及不可逆高风险操作、双方反复报错陷入无法解决的僵局、或需要线下人工操作。
+   - 只要我方项目仓库里的 Agent 还能继续查代码、修 bug、跑测试、补分析、提出修正方案来推进问题，就**不要**选 `need_human`，应当继续路由执行！
+4. 如果可以继续自主解决，优先匹配用户自己仓库下的【已有活跃会话】（`route_thread`）：
+   - 如果提供了【优先续接的原会话编号】且仍与当前协作主题相关，**强烈优先**选择该原会话编号以保持多轮上下文连贯！
+   - 否则结合【用户项目仓库摘要】和【候选已有活跃会话】选择最匹配的会话编号 `target_index`（1..N）。
+5. 如果没有合适的已有会话，匹配【用户项目仓库列表】（`new_thread`）：
+   - 当 `allow_new_thread` 为 true 时：根据仓库摘要与关键词匹配最对应的项目仓库，返回仓库编号 `target_index`（1..M）；仅当指令明显不属于任何项目仓库且适合普通问答时才返回 `target_index: 0`。
+   - 当 `allow_new_thread` 为 false 且无匹配已有会话时，选择 `action: "need_human"`，`target_index: 0`。
+6. 完成后的自动转发对象 `reply_to`：
+   - 默认留空字符串 `""`（系统会在任务完成后自动回传给发件人继续下一轮协作）。
+   - 仅当消息或用户自定义偏好明确要求“完成后转发给某位其他队友”时，才填入【可转发队友列表】中完全匹配的用户名。
+7. 严禁编造不存在的编号或用户名。
 
 输出格式：只输出一个合法 JSON 对象，不要包含 Markdown 代码块或任何多余文字：
-{"action": "no_action" | "route_thread" | "new_thread" | "hold", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
+{"action": "concluded" | "no_action" | "need_human" | "route_thread" | "new_thread", "target_index": 整数, "reply_to": "", "reason": "不超过28字的简洁中文理由"}"""
 
 SUMMARY_PROMPT = """你是代码仓库与项目整理秘书。下面给出同一位用户自己拥有的若干个项目仓库的名称、路径、文档片段以及最近会话标题。
 请为每个编号的项目生成一句精炼、准确的中文摘要（说明该仓库是做什么的、核心领域/技术/用途，不超过 60 字），并提取 3~6 个检索关键词（用顿号 `、` 分隔）。
@@ -134,6 +141,10 @@ class SuperAgentStore:
                         job_id TEXT NOT NULL DEFAULT '',
                         sent_text_prefix TEXT NOT NULL DEFAULT '',
                         prior_assistant_id TEXT NOT NULL DEFAULT '',
+                        collab_id TEXT NOT NULL DEFAULT '',
+                        collab_round INTEGER NOT NULL DEFAULT 1,
+                        source_thread_id TEXT NOT NULL DEFAULT '',
+                        source_machine_id TEXT NOT NULL DEFAULT '',
                         status TEXT NOT NULL DEFAULT 'watching',
                         retries INTEGER NOT NULL DEFAULT 0,
                         error TEXT NOT NULL DEFAULT '',
@@ -146,6 +157,12 @@ class SuperAgentStore:
                         ON agent_watches(status, created_at ASC);
                     CREATE INDEX IF NOT EXISTS idx_agent_watches_user_msg
                         ON agent_watches(user, msg_id);
+                    CREATE TABLE IF NOT EXISTS stopped_collabs (
+                        collab_id TEXT PRIMARY KEY,
+                        stopped_by TEXT NOT NULL,
+                        reason TEXT NOT NULL DEFAULT '',
+                        stopped_at INTEGER NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS project_summaries (
                         user TEXT NOT NULL,
                         repo_key TEXT NOT NULL,
@@ -167,6 +184,15 @@ class SuperAgentStore:
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_config)").fetchall()}
                 if "auto_reply" not in cols:
                     conn.execute("ALTER TABLE agent_config ADD COLUMN auto_reply INTEGER NOT NULL DEFAULT 1")
+                wcols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_watches)").fetchall()}
+                for cname, cdef in (
+                    ("collab_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("collab_round", "INTEGER NOT NULL DEFAULT 1"),
+                    ("source_thread_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("source_machine_id", "TEXT NOT NULL DEFAULT ''"),
+                ):
+                    if cname not in wcols:
+                        conn.execute(f"ALTER TABLE agent_watches ADD COLUMN {cname} {cdef}")
                 try:
                     os.chmod(self.path, 0o600)
                 except OSError:
@@ -300,6 +326,10 @@ class SuperAgentStore:
         job_id: str = "",
         sent_text_prefix: str = "",
         prior_assistant_id: str = "",
+        collab_id: str = "",
+        collab_round: int = 1,
+        source_thread_id: str = "",
+        source_machine_id: str = "",
     ) -> dict:
         now = int(time.time())
         rec = {
@@ -318,6 +348,10 @@ class SuperAgentStore:
             "job_id": job_id,
             "sent_text_prefix": (sent_text_prefix or "")[:160],
             "prior_assistant_id": prior_assistant_id or "",
+            "collab_id": collab_id or str(uuid.uuid4()),
+            "collab_round": max(1, int(collab_round or 1)),
+            "source_thread_id": source_thread_id or "",
+            "source_machine_id": source_machine_id or "",
             "status": "watching",
             "retries": 0,
             "error": "",
@@ -327,7 +361,6 @@ class SuperAgentStore:
             "updated_at": now,
         }
         with self._lock, self._connect() as conn:
-            # Cancel any previous watching record for the same (user, msg_id)
             conn.execute(
                 "UPDATE agent_watches SET status='superseded', updated_at=? "
                 "WHERE user=? AND msg_id=? AND status='watching'",
@@ -336,23 +369,57 @@ class SuperAgentStore:
             conn.execute(
                 "INSERT INTO agent_watches (id, user, msg_id, from_user, reply_to, machine_id, machine_label, "
                 "project_id, project_name, thread_id, thread_title, provider, job_id, sent_text_prefix, "
-                "prior_assistant_id, status, retries, error, reply_msg_id, reply_preview, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "prior_assistant_id, collab_id, collab_round, source_thread_id, source_machine_id, "
+                "status, retries, error, reply_msg_id, reply_preview, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     rec["id"], rec["user"], rec["msg_id"], rec["from_user"], rec["reply_to"],
                     rec["machine_id"], rec["machine_label"], rec["project_id"], rec["project_name"],
                     rec["thread_id"], rec["thread_title"], rec["provider"], rec["job_id"],
-                    rec["sent_text_prefix"], rec["prior_assistant_id"], rec["status"], rec["retries"],
-                    rec["error"], rec["reply_msg_id"], rec["reply_preview"], rec["created_at"], rec["updated_at"],
+                    rec["sent_text_prefix"], rec["prior_assistant_id"],
+                    rec["collab_id"], rec["collab_round"], rec["source_thread_id"], rec["source_machine_id"],
+                    rec["status"], rec["retries"], rec["error"], rec["reply_msg_id"], rec["reply_preview"],
+                    rec["created_at"], rec["updated_at"],
                 ),
             )
-            # Prune old completed watches (keep last 200)
             conn.execute(
                 "DELETE FROM agent_watches WHERE status!='watching' AND id NOT IN "
                 "(SELECT id FROM agent_watches WHERE status!='watching' ORDER BY updated_at DESC LIMIT 200)"
             )
         WATCH_WAKE.set()
         return rec
+
+    def stop_collab(self, collab_id: str, stopped_by: str, reason: str = "") -> None:
+        if not collab_id:
+            return
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO stopped_collabs (collab_id, stopped_by, reason, stopped_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(collab_id) DO UPDATE SET stopped_by=excluded.stopped_by, "
+                "reason=excluded.reason, stopped_at=excluded.stopped_at",
+                (collab_id, stopped_by, (reason or "")[:200], now),
+            )
+            conn.execute(
+                "UPDATE agent_watches SET status='stopped', updated_at=? "
+                "WHERE collab_id=? AND status='watching'",
+                (now, collab_id),
+            )
+            conn.execute(
+                "DELETE FROM stopped_collabs WHERE collab_id NOT IN "
+                "(SELECT collab_id FROM stopped_collabs ORDER BY stopped_at DESC LIMIT 500)"
+            )
+
+    def is_collab_stopped(self, collab_id: str) -> bool:
+        if not collab_id:
+            return False
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM stopped_collabs WHERE collab_id=?",
+                (collab_id,),
+            ).fetchone()
+            return row is not None
 
     def list_active_watches(self) -> list[dict]:
         with self._lock, self._connect() as conn:
@@ -912,17 +979,21 @@ def _build_router_prompt(
     summaries_map: dict[str, dict] | None = None,
 ) -> str:
     smap = summaries_map or {}
+    c_round = max(1, int(msg.get("collab_round") or 1))
+    is_auto = bool(msg.get("auto_reply"))
     lines = [
-        "【收到队友转发消息】",
+        "【收到队友协作消息】",
         f"- 发送人：{msg.get('from', '')}",
+        f"- is_auto_reply：{'true（对方 Agent 执行完成后的协作回复）' if is_auto else 'false（人类/首次发起消息）'}",
+        f"- 当前协作轮次：第 {c_round} 轮",
     ]
     if msg.get("source_title"):
         lines.append(f"- 来源会话：{msg['source_title']}")
     if msg.get("note"):
         lines.append(f"- 附言：{msg['note']}")
     body = (msg.get("text") or "").strip()
-    if len(body) > 2500:
-        body = body[:2500] + "\n…（已截断）"
+    if len(body) > 3000:
+        body = body[:3000] + "\n…（已截断）"
     lines.append(f"- 正文内容：\n{body}")
     lines.append("")
     lines.append(f"【allow_new_thread】{'true' if config.get('allow_new_thread', True) else 'false'}")
@@ -930,6 +1001,16 @@ def _build_router_prompt(
         lines.append(f"【可转发队友列表】{', '.join(teammates)}")
     if config.get("rules"):
         lines.append(f"【用户自定义路由与转发偏好】\n{config['rules']}")
+
+    # Highlight the original thread that initiated/participated in this collab chain
+    ret_tid = (msg.get("return_thread_id") or "").strip()
+    preferred_idx = next((i for i, t in enumerate(threads, 1) if t.get("thread_id") == ret_tid), 0) if ret_tid else 0
+    if preferred_idx:
+        lines.append(
+            f"【优先续接的原会话编号】第 {preferred_idx} 号会话"
+            "（本协作链原先在我方该会话中讨论；若还需继续迭代同一问题，强烈优先路由回该会话）"
+        )
+
     lines.append("")
     lines.append("【用户自己的项目仓库摘要与新建候选（1..M；0 仅用于非项目通用问答）】")
     if projects:
@@ -950,8 +1031,9 @@ def _build_router_prompt(
     if threads:
         for i, t in enumerate(threads, 1):
             st = "运行中" if t.get("running") else "空闲"
+            pref = " ★原协作会话" if i == preferred_idx else ""
             lines.append(
-                f"{i}. [{t['provider']}] 仓库={t['project_name']} | 会话={t['title']} | 设备={t['machine_label']} | 状态={st}"
+                f"{i}. [{t['provider']}] 仓库={t['project_name']} | 会话={t['title']} | 设备={t['machine_label']} | 状态={st}{pref}"
             )
     else:
         lines.append("（暂无在线已有会话）")
@@ -962,6 +1044,12 @@ def _format_forwarded_text(msg: dict) -> str:
     from_user = msg.get("from") or "队友"
     note = (msg.get("note") or "").strip()
     text = (msg.get("text") or "").strip()
+    c_round = max(1, int(msg.get("collab_round") or 1))
+    if msg.get("auto_reply") or c_round > 1:
+        tag = f"【来自 {from_user} 的协作回复 · 第 {c_round} 轮】"
+        header = f"{tag}{note}\n\n" if note else f"{tag}\n"
+        footer = "\n\n（注：此消息由 Super Agent 自动跨仓协作流转。如果你能自主解决请直接完成并给出清晰结果；若已彻底解决请明确写出最终结论；若遇到必须由人类拍板或补充权限/凭据的阻塞项，请明确说明需要人类处理什么。）"
+        return header + text + footer
     header = f"【来自 {from_user} 的转发】{note}\n\n" if note else f"【来自 {from_user} 的转发】\n"
     return header + text
 
@@ -1045,11 +1133,12 @@ def _extract_completed_reply(
     return (fallback_final_message or "").strip()
 
 
-def _deliver_auto_reply(watch: dict, reply_text: str) -> dict:
+def _deliver_auto_reply(watch: dict, reply_text: str, *, thread_id: str = "") -> dict:
     proj = watch.get("project_name") or ""
     title = watch.get("thread_title") or ""
     src = " · ".join(p for p in (proj, title) if p) or "Super Agent"
-    note = f"Super Agent 完成后自动转发（{src}）"
+    next_round = max(1, int(watch.get("collab_round") or 1)) + 1
+    note = f"Super Agent 完成后自动转发 · 第 {next_round} 轮（{src}）"
     return deliver_inbox_message(
         watch["user"],
         watch["reply_to"],
@@ -1058,6 +1147,28 @@ def _deliver_auto_reply(watch: dict, reply_text: str) -> dict:
         source_title=src,
         auto_reply=True,
         reply_to_msg_id=watch["msg_id"],
+        collab_id=watch.get("collab_id") or "",
+        collab_round=next_round,
+        source_thread_id=thread_id or watch.get("thread_id") or "",
+        source_machine_id=watch.get("machine_id") or "",
+        return_thread_id=watch.get("source_thread_id") or "",
+        return_machine_id=watch.get("source_machine_id") or "",
+    )
+
+
+def _notify_peer_human_needed(from_user: str, to_user: str, reason: str, *, collab_id: str = "", collab_round: int = 1) -> None:
+    if not to_user or to_user == from_user or to_user not in _known_users():
+        return
+    deliver_inbox_message(
+        from_user,
+        to_user,
+        f"⚠️ {from_user} 的 Super Agent 已暂停自动协作（第 {collab_round} 轮），遇到无法自主解决的情况，需要人类处理：\n\n{reason}",
+        note="需要人类介入处理 · 已停止自动迭代",
+        source_title="Super Agent 人工介入提醒",
+        auto_reply=True,
+        human_notice=True,
+        collab_id=collab_id,
+        collab_round=collab_round,
     )
 
 
@@ -1069,22 +1180,38 @@ def poll_watch_once(
     workspace_machines_fn,
     bridge_request_fn,
     team_store,
+    machine_names=None,
+    archive_store=None,
+    spawn_route_fn=None,
 ) -> str:
-    """Poll one active watch once; forward completed reply to teammate if finished."""
+    """Poll one active watch once; forward completed reply to teammate and continue autonomous loop if enabled."""
     watch_id = watch["id"]
     user = watch["user"]
     msg_id = watch["msg_id"]
+    collab_id = watch.get("collab_id") or ""
+    collab_round = max(1, int(watch.get("collab_round") or 1))
     now = int(time.time())
+
+    if collab_id and store.is_collab_stopped(collab_id):
+        store.update_watch(watch_id, status="stopped")
+        _update_inbox_agent_state(
+            user,
+            msg_id,
+            {"reply_status": "cancelled", "reply_error": "", "updated_at": now},
+            merge=True,
+        )
+        return "stopped"
 
     if now - int(watch.get("created_at") or now) > WATCH_TTL_SECONDS:
         store.update_watch(watch_id, status="timeout", error="等待执行超时")
         _update_inbox_agent_state(
             user,
             msg_id,
-            {"reply_status": "timeout", "reply_error": "等待任务完成超时，可打开会话手动转发", "updated_at": now},
+            {"status": "need_human", "reply_status": "timeout", "reply_error": "等待任务完成超时，需要人类介入查看", "updated_at": now},
             mark_unread=True,
             merge=True,
         )
+        _notify_peer_human_needed(user, watch.get("reply_to") or "", "目标会话等待完成超时", collab_id=collab_id, collab_round=collab_round)
         return "timeout"
 
     known = _known_users()
@@ -1130,7 +1257,6 @@ def poll_watch_once(
             if job_status in ("waiting", "queued", "running", ""):
                 return "watching"
         elif code == 404:
-            # Bridge may have restarted; try reading thread history once
             job_status = "missing"
         else:
             return "watching"
@@ -1143,13 +1269,13 @@ def poll_watch_once(
         _update_inbox_agent_state(
             user,
             msg_id,
-            {"reply_status": "failed", "reply_error": err_msg[:180], "updated_at": now},
+            {"status": "need_human", "reply_status": "failed", "reply_error": err_msg[:180], "updated_at": now},
             mark_unread=True,
             merge=True,
         )
+        _notify_peer_human_needed(user, reply_to, f"目标会话执行失败：{err_msg[:140]}", collab_id=collab_id, collab_round=collab_round)
         return "failed"
 
-    # Job completed/delivered or missing -> extract full reply from thread history
     history_msgs: list[dict] = []
     if thread_id:
         hcode, hdata = bridge_request_fn(f"/threads/{thread_id}?limit=20", base=m["base"], token_file=m["token_file"])
@@ -1173,13 +1299,14 @@ def poll_watch_once(
         _update_inbox_agent_state(
             user,
             msg_id,
-            {"reply_status": "failed", "reply_error": err_msg, "updated_at": now},
+            {"status": "need_human", "reply_status": "failed", "reply_error": err_msg, "updated_at": now},
             mark_unread=True,
             merge=True,
         )
+        _notify_peer_human_needed(user, reply_to, err_msg, collab_id=collab_id, collab_round=collab_round)
         return "failed"
 
-    delivered = _deliver_auto_reply(watch, reply_text)
+    delivered = _deliver_auto_reply(watch, reply_text, thread_id=thread_id)
     preview = re.sub(r"\s+", " ", reply_text).strip()[:160]
     store.update_watch(
         watch_id,
@@ -1203,6 +1330,34 @@ def poll_watch_once(
         },
         merge=True,
     )
+
+    # Trigger peer's Super Agent so both Agents can autonomously iterate until concluded or need_human!
+    peer_cfg = store.get_config(reply_to)
+    if (
+        peer_cfg.get("enabled", True)
+        and not (collab_id and store.is_collab_stopped(collab_id))
+        and delivered.get("collab_round", 1) <= MAX_COLLAB_ROUNDS
+    ):
+        if callable(spawn_route_fn):
+            spawn_route_fn(reply_to, dict(delivered))
+        else:
+            def _continue_peer():
+                try:
+                    route_inbox_message(
+                        reply_to,
+                        dict(delivered),
+                        store=store,
+                        lookup_workspace=lookup_workspace,
+                        workspace_machines_fn=workspace_machines_fn,
+                        bridge_request_fn=bridge_request_fn,
+                        team_store=team_store,
+                        machine_names=machine_names,
+                        archive_store=archive_store,
+                    )
+                except Exception:
+                    pass
+            threading.Thread(target=_continue_peer, daemon=True).start()
+
     return "replied"
 
 
@@ -1217,6 +1372,8 @@ def start_watch_loop(
     workspace_machines_fn,
     bridge_request_fn,
     team_store,
+    machine_names=None,
+    archive_store=None,
 ) -> None:
     """Start the singleton background watcher daemon for pending Super Agent auto-forwards."""
     global _WATCHER_STARTED
@@ -1238,6 +1395,8 @@ def start_watch_loop(
                             workspace_machines_fn=workspace_machines_fn,
                             bridge_request_fn=bridge_request_fn,
                             team_store=team_store,
+                            machine_names=machine_names,
+                            archive_store=archive_store,
                         )
                     except Exception:
                         pass
@@ -1346,9 +1505,17 @@ def route_inbox_message(
     router = router_fn or call_router_llm
     msg_id = msg.get("id") or ""
     from_user = msg.get("from") or ""
+    collab_id = str(msg.get("collab_id") or "") or str(uuid.uuid4())
+    collab_round = max(1, int(msg.get("collab_round") or 1))
+    src_tid = str(msg.get("source_thread_id") or "")
+    src_mid = str(msg.get("source_machine_id") or "")
     config = store.get_config(user)
     now = int(time.time())
-    _update_inbox_agent_state(user, msg_id, {"status": "routing", "updated_at": now})
+    _update_inbox_agent_state(
+        user,
+        msg_id,
+        {"status": "routing", "collab_id": collab_id, "collab_round": collab_round, "updated_at": now},
+    )
 
     def finish(
         action: str,
@@ -1361,12 +1528,15 @@ def route_inbox_message(
         sent_text_prefix: str = "",
         prior_assistant_id: str = "",
         mark_read: bool = False,
+        mark_unread: bool = False,
     ) -> dict:
         t = target or {}
         final_tid = tid or t.get("thread_id", "")
         final_title = t.get("title") or ("新会话" if action == "new_thread" else "")
         info = {
             "status": action,
+            "collab_id": collab_id,
+            "collab_round": collab_round,
             "machine_id": t.get("machine_id", ""),
             "machine_label": t.get("machine_label", ""),
             "project_id": t.get("project_id", ""),
@@ -1377,11 +1547,13 @@ def route_inbox_message(
             "reason": reason,
             "updated_at": int(time.time()),
         }
-        # Start completion watch to auto-forward the final reply back to teammate
+        # Start completion watch to auto-forward the final reply back to teammate (and continue multi-round collab)
         should_watch = (
             action in ("routed", "new_thread")
             and bool(config.get("auto_reply", True))
-            and not msg.get("auto_reply")
+            and not msg.get("human_notice")
+            and not store.is_collab_stopped(collab_id)
+            and collab_round < MAX_COLLAB_ROUNDS
             and bool(reply_to)
             and reply_to != user
             and bool(info["machine_id"])
@@ -1403,6 +1575,10 @@ def route_inbox_message(
                 job_id=job_id,
                 sent_text_prefix=sent_text_prefix,
                 prior_assistant_id=prior_assistant_id,
+                collab_id=collab_id,
+                collab_round=collab_round,
+                source_thread_id=src_tid,
+                source_machine_id=src_mid,
             )
             info["reply_status"] = "watching"
             info["reply_to"] = reply_to
@@ -1411,7 +1587,7 @@ def route_inbox_message(
             info["reply_status"] = "off"
             info["reply_to"] = reply_to
 
-        _update_inbox_agent_state(user, msg_id, info, mark_read=mark_read)
+        _update_inbox_agent_state(user, msg_id, info, mark_read=mark_read, mark_unread=mark_unread)
         store.record_route(
             user,
             msg_id,
@@ -1433,7 +1609,17 @@ def route_inbox_message(
         return finish("held", "托管队列繁忙，已保留在收件箱待手动处理")
 
     try:
-        # 0. Zero-token fast path for pure confirmation / acknowledgement messages
+        # 0. Stop immediately if collaboration was manually halted or pure notice
+        if msg.get("human_notice"):
+            return finish("need_human", "对方协作已暂停，需要人类介入处理", mark_unread=True)
+        if store.is_collab_stopped(collab_id):
+            return finish("no_action", "该协作已手动停止迭代")
+        if collab_round > MAX_COLLAB_ROUNDS:
+            store.stop_collab(collab_id, user, reason="达到安全轮次上限")
+            _notify_peer_human_needed(user, from_user, f"已连续迭代 {MAX_COLLAB_ROUNDS} 轮仍未收敛，请人类介入查看", collab_id=collab_id, collab_round=collab_round)
+            return finish("need_human", f"已迭代 {MAX_COLLAB_ROUNDS} 轮未收敛，需要人类介入处理", mark_unread=True)
+
+        # 0b. Zero-token fast path for pure confirmation / acknowledgement messages
         if _is_trivial_confirmation(msg):
             return finish("no_action", "确认/知会类消息，无需转发执行")
 
@@ -1450,7 +1636,9 @@ def route_inbox_message(
             entry = lookup_workspace(user)
             own = workspace_machines_fn(entry) if entry else []
             if not own:
-                return finish("held", "当前无在线设备，已保留在收件箱")
+                if collab_round > 1:
+                    _notify_peer_human_needed(user, from_user, f"{user} 当前无在线设备，无法继续自动迭代", collab_id=collab_id, collab_round=collab_round)
+                return finish("need_human", "当前无在线设备，需要人类介入处理", mark_unread=True)
 
         # Ensure every online own repository has a cached summary for this user
         summaries_map = store.get_summaries_map(user)
@@ -1485,12 +1673,19 @@ def route_inbox_message(
         try:
             decision = router(prompt)
         except Exception:
-            return finish("failed", "Super Agent 模型暂不可用，已保留在收件箱")
+            return finish("failed", "Super Agent 模型暂不可用，已保留在收件箱", mark_unread=True)
 
         action = str(decision.get("action") or "hold").strip().lower()
         reason = str(decision.get("reason") or "").strip()[:120] or "智能匹配目标会话"
+        if action in ("concluded", "resolved", "done", "complete", "completed"):
+            store.stop_collab(collab_id, user, reason=reason or "已得出最终结论")
+            return finish("concluded", reason or "协作已得出最终结论，自动停止迭代", mark_unread=True)
         if action in ("no_action", "ack", "ignore", "none"):
             return finish("no_action", reason or "确认/知会类消息，无需转发执行")
+        if action in ("need_human", "escalate", "blocked"):
+            store.stop_collab(collab_id, user, reason=reason or "遇到无法自主解决的问题")
+            _notify_peer_human_needed(user, from_user, reason or "遇到无法自主解决的问题，请人类介入", collab_id=collab_id, collab_round=collab_round)
+            return finish("need_human", reason or "遇到无法自主解决的情况，需要人类处理", mark_unread=True)
         try:
             idx = int(decision.get("target_index") or 0)
         except (ValueError, TypeError):
@@ -1511,7 +1706,7 @@ def route_inbox_message(
             target = threads[idx - 1]
             m = target["machine"]
             prior_aid = ""
-            if config.get("auto_reply", True) and not msg.get("auto_reply"):
+            if config.get("auto_reply", True) and not msg.get("human_notice"):
                 hc, hd = bridge_request_fn(f"/threads/{target['thread_id']}?limit=10", base=m["base"], token_file=m["token_file"])
                 if hc == 200 and isinstance(hd, dict):
                     prior_aid = _latest_assistant_id(hd.get("messages") or [])
@@ -1662,11 +1857,14 @@ class SuperAgentMixin:
         threading.Thread(target=_worker, daemon=True).start()
 
     def on_inbox_received(self, target_user: str, msg: dict) -> None:
-        # Prevent ping-pong loops: Super Agent auto-replies land cleanly unread in inbox
-        if msg.get("auto_reply"):
+        # Pure human-escalation notices land cleanly unread without triggering an agent turn
+        if msg.get("human_notice"):
+            return
+        cid = msg.get("collab_id") or ""
+        if cid and self.super_agent_store.is_collab_stopped(cid):
             return
         cfg = self.super_agent_store.get_config(target_user)
-        if cfg.get("enabled"):
+        if cfg.get("enabled", True):
             self._spawn_super_agent_route(target_user, msg)
 
     def super_agent_get(self, path: str) -> bool:
@@ -1807,6 +2005,28 @@ class SuperAgentMixin:
                 {"reply_status": "cancelled", "reply_error": "", "updated_at": int(time.time())},
                 merge=True,
             )
+            self.send_json(200, {"ok": True})
+            return True
+
+        stop_collab_match = re.fullmatch(r"/api/super-agent/collab/([0-9a-f-]{36})/stop", path)
+        if stop_collab_match:
+            cid = stop_collab_match.group(1)
+            if not UUID_RE.fullmatch(cid):
+                self.send_json(400, {"error": "Invalid collab id"})
+                return True
+            body = self._agent_post_json(max_len=1024)
+            if body is None:
+                return True
+            me = self.workspace()[0]
+            self.super_agent_store.stop_collab(cid, me, reason="用户手动停止协作迭代")
+            msg_id = body.get("msg_id") if isinstance(body.get("msg_id"), str) else ""
+            if msg_id and UUID_RE.fullmatch(msg_id):
+                _update_inbox_agent_state(
+                    me,
+                    msg_id,
+                    {"reply_status": "cancelled", "reply_error": "", "updated_at": int(time.time())},
+                    merge=True,
+                )
             self.send_json(200, {"ok": True})
             return True
 

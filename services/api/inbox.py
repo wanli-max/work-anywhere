@@ -66,6 +66,13 @@ def deliver_inbox_message(
     source_title: str = "",
     auto_reply: bool = False,
     reply_to_msg_id: str = "",
+    collab_id: str = "",
+    collab_round: int = 1,
+    source_thread_id: str = "",
+    source_machine_id: str = "",
+    return_thread_id: str = "",
+    return_machine_id: str = "",
+    human_notice: bool = False,
 ) -> dict:
     """Persist a message into `to_user`'s inbox and return the created record."""
     msg = {
@@ -76,11 +83,23 @@ def deliver_inbox_message(
         "source_title": (source_title or "").strip()[:120],
         "created_at": int(time.time()),
         "read": False,
+        "collab_id": collab_id or str(uuid.uuid4()),
+        "collab_round": max(1, int(collab_round or 1)),
     }
     if auto_reply:
         msg["auto_reply"] = True
+    if human_notice:
+        msg["human_notice"] = True
     if reply_to_msg_id:
         msg["reply_to_msg_id"] = reply_to_msg_id
+    if source_thread_id:
+        msg["source_thread_id"] = source_thread_id
+    if source_machine_id:
+        msg["source_machine_id"] = source_machine_id
+    if return_thread_id:
+        msg["return_thread_id"] = return_thread_id
+    if return_machine_id:
+        msg["return_machine_id"] = return_machine_id
     with STORE_LOCK:
         msgs = _load_inbox(to_user)
         msgs.insert(0, msg)
@@ -160,12 +179,20 @@ class InboxMixin:
                     self.send_json(429, {"error": "转发过于频繁，请稍后再试"})
                     return True
                 RATES[me] = (count + 1, expiry)
+            source_thread_id = body.get("source_thread_id") if isinstance(body.get("source_thread_id"), str) else ""
+            source_machine_id = body.get("source_machine_id") if isinstance(body.get("source_machine_id"), str) else ""
+            if source_thread_id and not UUID_RE.fullmatch(source_thread_id):
+                source_thread_id = ""
+            if len(source_machine_id) > 64:
+                source_machine_id = ""
             msg = deliver_inbox_message(
                 me,
                 to_user,
                 text,
                 note=note,
                 source_title=source_title,
+                source_thread_id=source_thread_id,
+                source_machine_id=source_machine_id,
             )
             hook = getattr(self, "on_inbox_received", None)
             if callable(hook):

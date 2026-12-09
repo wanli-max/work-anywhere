@@ -1330,6 +1330,8 @@ if __name__ == "__main__":
         workspace_machines_fn=workspace_machines,
         bridge_request_fn=bridge_request,
         team_store=Handler.team_store,
+        machine_names=Handler.machine_names,
+        archive_store=Handler.archive_store,
     )
     prewarm_all_user_summaries(
         store=Handler.super_agent_store,
