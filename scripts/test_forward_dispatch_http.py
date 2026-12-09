@@ -57,6 +57,43 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
     def dispatch(self, mid, body=None, user='bob'):
         return self.call('/api/inbox/' + mid + '/dispatch', body or self.body(), user=user)
 
+    def test_recent_attempts_are_owned_read_only_and_preserve_model_after_packet_clear(self):
+        mid = self.received(); path = '/api/inbox/' + mid + '/dispatches'
+        self.assertEqual(self.call(path), (200, {'attempts': []}))
+        body = self.body(model='default')
+        code, accepted = self.dispatch(mid, body); self.assertEqual(code, 202, accepted)
+        stored = self.store.dispatch_attempt('bob', body['request_id'], packet=True)
+        self.assertIsNone(stored['packet'])
+        with patch.object(forward_dispatch.Route, 'request', side_effect=AssertionError('history must be local')):
+            code, history = self.call(path)
+            self.assertEqual(code, 200, history)
+            self.assertEqual(self.call(path, user='alice')[0], 404)
+            self.assertEqual(self.call(path, user='carol')[0], 404)
+        row, = history['attempts']
+        self.assertEqual(row['request_id'], body['request_id'])
+        self.assertEqual(row['target_machine_id'], 'receiver')
+        self.assertEqual(row['target'], body['target']); self.assertEqual(row['model'], 'default')
+        self.assertEqual(row['result']['job_id'], accepted['job_id'])
+        self.assertEqual(row['delivery_state'], 'accepted')
+        self.assertEqual(set(row), {'request_id', 'target_machine_id', 'target', 'model', 'delivery_state',
+                                    'created_at', 'code', 'error', 'result'})
+        second = self.body(model='default'); original = ForwardStore.finish_dispatch
+        def lost_receipt(store, recipient, operation, state, **kwargs):
+            if state == 'accepted': raise OSError('synthetic missing cloud acknowledgement')
+            return original(store, recipient, operation, state, **kwargs)
+        with patch.object(ForwardStore, 'finish_dispatch', lost_receipt):
+            self.assertEqual(self.dispatch(mid, second)[0], 503)
+        self.store.finish_dispatch('bob', second['request_id'], 'uncertain', error='/private/token/config', code=503)
+        before = len(self.target.STATE['jobs'])
+        with patch.object(forward_dispatch.Route, 'request', side_effect=AssertionError('history must not retry')):
+            code, recovered = self.call(path)
+        self.assertEqual(code, 200); self.assertEqual(recovered['attempts'][0]['request_id'], second['request_id'])
+        self.assertEqual(recovered['attempts'][0]['delivery_state'], 'uncertain')
+        self.assertNotIn('/private/token/config', json.dumps(recovered))
+        self.assertEqual(len(self.target.STATE['jobs']), before)
+        self.assertEqual(self.call('/api/inbox/' + mid + '/delete', {}, user='bob')[0], 200)
+        self.assertEqual(self.call(path)[0], 404)
+
     def test_actual_cross_machine_bytes_names_message_groups_and_receipt_survive_source_offline(self):
         mid = self.received(); self.fx.case.relays.items['device']['local_port'] = 1
         before = set(self.target.STATE['jobs']); body = self.body()
@@ -147,7 +184,8 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
     def test_unsupported_bridge_expiry_and_deleted_pending_copy_never_send_text_only(self):
         mid = self.received(); before = len(self.target.STATE['jobs'])
         with patch.object(forward_dispatch.Route, 'request', return_value=(404, {'error': 'Not found'})):
-            self.assertEqual(self.dispatch(mid)[0], 501)
+            code, unsupported = self.dispatch(mid)
+            self.assertEqual(code, 501); self.assertIs(unsupported['uncertain'], False)
         body = self.body(); real = forward_dispatch.Route.request
         def offline(route, path, packet=None, **kwargs):
             if packet is not None: raise forward_dispatch.DispatchError(503, 'synthetic offline before acceptance', uncertain=True)
@@ -358,4 +396,34 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
         self.assertEqual(len(row['attachments']), 3)
 
 
-if __name__ == '__main__': unittest.main()
+def browser_fixture():
+    import sys
+    case = ForwardDispatchHTTPTests()
+    try:
+        case.setUp(); mid = case.received(); target = case.target
+        for active in (
+            patch.object(target.native_sessions, 'HOME', case.target.STATE_FILE.parent),
+            patch.object(target.native_sessions, 'discover', return_value=[]),
+            patch.object(target, 'managed_project_paths', return_value=[]),
+            patch.object(target.codex_native, 'probe_capabilities', return_value={}),
+            patch.object(target.codex_native, 'get_goal', return_value={'goal': None})):
+            active.start(); case.addCleanup(active.stop)
+        users = json.loads(case.workspaces.read_text())
+        users['bob']['machines'].append({**users['bob']['machines'][0], 'id': 'mirror'})
+        case.workspaces.write_text(json.dumps(users))
+        before = len(target.STATE['jobs'])
+        print(json.dumps({'port': case.fx.case.api.server_port, 'mid': mid, 'thread': case.target_tid,
+            'session': case.fx.case.api_module.Handler.session_store.create('bob', False)}), flush=True)
+        for line in sys.stdin:
+            command = json.loads(line)
+            if command['op'] == 'stop': break
+            if command['op'] == 'new': mid = case.received()
+            print(json.dumps({'mid': mid, 'new_jobs': len(target.STATE['jobs'])-before,
+                'attachments': [len(job.get('attachments', [])) for job in target.STATE['jobs'].values() if job.get('forward_delivery_id') or job.get('attachments')]}), flush=True)
+    finally: case.doCleanups()
+
+
+if __name__ == '__main__':
+    import sys
+    if '--browser-fixture' in sys.argv: browser_fixture()
+    else: unittest.main()

@@ -339,6 +339,18 @@ class ForwardStore:
             return self._dispatch_result(db.execute('SELECT ' + columns + ' FROM dispatches WHERE recipient=? AND request_id=?',
                                                    (recipient, request_id)).fetchone())
 
+    def message_dispatches(self, recipient, message_id):
+        # Read-only recovery must not contact a bridge or load pending packet bytes.
+        if not self.database.is_file(): raise ForwardError(404, 'Message not found')
+        with self._db() as db:
+            if not db.execute('SELECT 1 FROM messages WHERE recipient=? AND id=?', (recipient, message_id)).fetchone():
+                raise ForwardError(404, 'Message not found')
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone(): return []
+            rows = db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches '
+                              'WHERE recipient=? AND message_id=? ORDER BY created DESC,request_id DESC LIMIT 10',
+                              (recipient, message_id)).fetchall()
+            return [self._dispatch_result(row) for row in rows]
+
     def begin_dispatch(self, recipient, request_id, message_id, selection, target, route_binding, builder, now=None):
         identifier(request_id); intent = fingerprint(selection)
         with self._db(write=True) as db:

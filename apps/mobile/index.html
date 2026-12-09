@@ -1104,6 +1104,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .inbox-item-preview{font-size:13px;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .inbox-detail-meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:8px}
 .inbox-detail-note{padding:8px 12px;border-radius:12px;background:var(--accent-soft);color:var(--on-accent-soft);font-size:13px;margin-bottom:10px}
+#inboxDialog[open]{display:flex;flex-direction:column;overflow:hidden}
+#inboxDialog>.settings-head{flex:none}
+#inboxListView,#inboxDetailView{min-height:0;overflow:auto}
+#inboxTargetModel{box-sizing:border-box;width:100%;min-height:44px;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--field-bg);color:var(--text)}
 .inbox-detail-body{max-height:34dvh;overflow:auto;padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--field-bg);font-size:14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
 .inbox-detail-body.markdown{white-space:normal}
 .inbox-dispatch{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
@@ -1384,7 +1388,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <dialog id="deleteConfirmDialog" tabindex="-1" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmDescription"><h2 id="deleteConfirmTitle">删除会话？</h2><p id="deleteConfirmDescription"></p><div class="dialog-actions"><button id="deleteCancel" class="secondary" type="button">取消</button><button id="deleteConfirm" class="primary" type="button">确认删除</button></div></dialog>
 <dialog id="filePreviewDialog" aria-labelledby="filePreviewTitle" style="width:min(92vw,850px);max-height:85dvh;padding:20px;box-sizing:border-box"><header style="display:flex;align-items:center;gap:12px"><strong id="filePreviewTitle" style="flex:1;overflow-wrap:anywhere">文件预览</strong><button type="button" id="filePreviewClose" aria-label="关闭文件预览">✕</button></header><div id="filePreviewBody" class="markdown" style="overflow:auto;max-height:65dvh;margin-top:16px;overflow-wrap:anywhere"></div></dialog>
 <dialog id="forwardDialog" tabindex="-1" aria-labelledby="forwardTitle"><div class="settings-head"><h2 id="forwardTitle">转发给其他用户</h2><button id="forwardClose" type="button" aria-label="关闭转发"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="forwardContent"><label class="field" for="forwardTo">接收用户</label><select id="forwardTo"></select><p id="forwardHistoryNote" class="goal-cap-note" role="status"></p><label class="field" for="forwardNote">附言（可选）</label><input id="forwardNote" type="text" maxlength="500" placeholder="可以补充一句说明…" autocomplete="off"><label class="field" for="forwardPreview">转发内容</label><textarea id="forwardPreview" rows="5" readonly aria-label="源消息只读预览"></textarea><p id="forwardPrepareStatus" class="goal-cap-note" role="status"></p><div id="forwardPackage" aria-label="转发附件清单"></div><button id="forwardPrepare" class="secondary" type="button">重新准备附件</button><div id="forwardError" class="compose-error" role="alert"></div></div><div class="dialog-actions"><button id="forwardCancel" class="secondary" type="button">取消</button><button id="forwardSend" class="primary" type="button">确认转发</button></div></dialog>
-<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
+<dialog id="inboxDialog" tabindex="-1" aria-labelledby="inboxTitle"><div class="settings-head"><h2 id="inboxTitle">收到的消息</h2><button id="inboxClose" type="button" aria-label="关闭消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div id="inboxListView"><section id="superAgentPanel" class="super-agent-card" aria-label="我的专属 Super Agent"><label class="super-agent-head"><input id="superAgentEnabled" type="checkbox" checked><span class="super-agent-head-text"><span class="super-agent-head-title">我的专属 Super Agent<span id="superAgentPill" class="super-agent-pill" data-on="1">托管中</span></span><span class="super-agent-sub">仅管理你自己的项目仓库：Agent 间自动多轮迭代直到得出结论，遇阻塞自动停止并提醒人类处理</span></span></label><div id="superAgentOpts" class="super-agent-opts"><label class="super-agent-check"><input id="superAgentAutoReply" type="checkbox" checked><span>执行完成后自动把结果转发给对方</span></label><label class="super-agent-check"><input id="superAgentAllowNew" type="checkbox" checked><span>无匹配已有会话时自动在对应仓库新建会话</span></label><div class="super-agent-rules-row"><input id="superAgentRules" type="text" maxlength="600" placeholder="私人秘书偏好（可选），如：前端任务优先给 work-anywhere" autocomplete="off"><button id="superAgentSave" class="secondary" type="button">保存</button></div><p id="superAgentStatus" class="super-agent-status" role="status"></p><details id="superAgentRepos" class="super-agent-repos"><summary class="super-agent-repos-head"><span id="superAgentReposTitle">我的项目仓库摘要 (0)</span><button id="superAgentRefreshSum" class="secondary" type="button">刷新摘要</button></summary><div id="superAgentRepoList" class="super-agent-repo-list"></div></details></div></section><div id="inboxList" class="inbox-list"></div></div><div id="inboxDetailView" class="hidden"><div class="inbox-detail-meta"><strong id="inboxDetailFrom"></strong><span id="inboxDetailTime"></span></div><div id="inboxAgentBanner" class="inbox-agent-banner hidden"></div><div id="inboxDetailNote" class="inbox-detail-note hidden"></div><div id="inboxDetailBody" class="inbox-detail-body markdown"></div><div class="inbox-dispatch"><label class="field" for="inboxTargetMachine">目标机器</label><select id="inboxTargetMachine"></select><label class="field" for="inboxTargetThread">转发到会话执行</label><select id="inboxTargetThread"></select><label class="field" for="inboxTargetModel">模型（留空使用目标默认）</label><input id="inboxTargetModel" type="text" maxlength="100" autocomplete="off"><p id="inboxDeliveryStatus" role="status"></p><button id="inboxDeliveryCheck" class="secondary" type="button" hidden>核对回执</button><button id="inboxDeliveryAgain" class="secondary" type="button" hidden>另发一次</button><a id="inboxDeliveryOpen" target="_blank" rel="noopener noreferrer" hidden>打开目标会话</a><div id="inboxError" class="compose-error" role="alert"></div><div class="inbox-dispatch-actions"><button id="inboxBack" class="secondary" type="button">‹ 返回列表</button><button id="inboxCopy" class="secondary" type="button">复制</button><button id="inboxDelete" class="secondary" type="button">删除</button><button id="inboxAutoRoute" class="secondary" type="button">AI 自动分派</button><button id="inboxDispatch" class="primary" type="button">发送到会话执行</button></div></div></div></dialog>
 <dialog id="goalDialog" tabindex="-1" aria-labelledby="goalDialogTitle">
   <form id="goalForm">
     <div class="settings-head"><h2 id="goalDialogTitle">设置原生 Codex 目标 (/goal)</h2><button id="goalClose" type="button" aria-label="关闭目标窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -5232,6 +5236,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('quickReply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('quickReply').value.trim())void sendQuickChat()}});
   // Cross-user forwarding & homepage inbox.
   let inboxMessages=[],inboxUnread=0,activeInboxMsg=null,inboxUsersCache=null;
+  const inboxDeliveries=new Map(),inboxMachineProjects=new Map();let inboxDeliveryBusy=false,inboxDeliveryEpoch=0,inboxTargetChoices=new Map(),inboxTargetsLoading=false,inboxTargetsEpoch=0;
   let superAgentCfg={enabled:true,auto_reply:true,allow_new_thread:true,rules:''},superAgentSummaries=[],inboxPollTimer=null;
   function renderInboxBadge(){
     $('inboxBadge').textContent=inboxUnread>99?'99+':String(inboxUnread);
@@ -5564,17 +5569,96 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       list.append(card);
     }
   }
-  function fillInboxTargets(){
-    const select=$('inboxTargetThread');select.replaceChildren();
-    select.add(new Option('新建普通会话（不走项目）','__quick_chat__'));
-    const all=[...new Map(projects.flatMap(p=>(p.threads||[]).map(t=>[t.id,{project:p,thread:t}]))).values()].sort((a,b)=>lastMessageTime(b.thread)-lastMessageTime(a.thread));
-    for(const {project,thread} of all.slice(0,50)){
-      const tag=thread.plain_chat||project.plain_chat?'普通对话':project.name;
-      const tool=providerNames[thread.provider||project.provider]||'';
-      select.add(new Option((tool?'['+tool+'] ':'')+tag+' · '+(thread.title||'未命名会话'),thread.id));
+  function inboxDeliveryState(){return activeInboxMsg&&inboxDeliveries.get(activeInboxMsg.id)}
+  function fillInboxTargets(wanted){
+    const machineSelect=$('inboxTargetMachine'),select=$('inboxTargetThread');
+    const previous=machineSelect.value;machineSelect.replaceChildren();
+    for(const machine of machines)machineSelect.add(new Option(machine.name||machine.label||machine.id,machine.id));
+    const machine=wanted?.target_machine_id||previous||selectedThread?._machine||currentMachine||machines[0]?.id||'';
+    if([...machineSelect.options].some(option=>option.value===machine))machineSelect.value=machine;
+    else if(wanted)machineSelect.add(new Option('已记录目标 · '+machine,machine,true,true));
+    const id=machineSelect.value;
+    const source=inboxMachineProjects.get(id)?.projects||machinePayloads.get(id)?.projects||projects.filter(project=>sourceMachineId(project,null)===normalizeSourceMachine(id));
+    select.replaceChildren();inboxTargetChoices=new Map();
+    const add=(label,target,model)=>{const key=JSON.stringify(target);if(inboxTargetChoices.has(key))return;
+      inboxTargetChoices.set(key,{machine:id,target,model:model||''});select.add(new Option(label,key))};
+    const targetData=inboxMachineProjects.get(id)?.data||machinePayloads.get(id)?.data||{},providers=new Set();
+    for(const project of source){
+      const provider=project.provider||targetData.provider;
+      if(provider&&provider!=='multi')providers.add(provider);
+      for(const thread of project.threads||[])if(thread.provider)providers.add(thread.provider);
     }
-    if(selectedThread&&[...select.options].some(o=>o.value===selectedThread.id))select.value=selectedThread.id;
+    if(!providers.size){const provider=targetData.provider;if(provider&&provider!=='multi')providers.add(provider)}
+    for(const provider of providers)add('新建普通会话 · '+(providerNames[provider]||provider),{kind:'quick',provider});
+    for(const project of source){
+      if(!project.plain_chat)add('新建项目会话 · '+project.name,{kind:'project',project_id:project.id});
+      for(const thread of [...(project.threads||[])].sort((a,b)=>lastMessageTime(b)-lastMessageTime(a)).slice(0,50))
+        add('['+(providerNames[thread.provider||project.provider]||'会话')+'] '+project.name+' · '+(thread.title||'未命名会话'),{kind:'thread',thread_id:thread.id},thread.model);
+    }
+    const chosen=wanted?.target||((selectedThread&&sourceMachineId(selectedProject,selectedThread)===normalizeSourceMachine(id))?{kind:'thread',thread_id:selectedThread.id}:null);
+    if(chosen){const key=JSON.stringify(chosen);if(!inboxTargetChoices.has(key)&&wanted)add('已记录目标 · '+(chosen.thread_id||chosen.project_id||chosen.provider),chosen,wanted.model);select.value=key}
+    $('inboxTargetModel').value=wanted?.model??inboxTargetChoices.get(select.value)?.model??'';
   }
+  function renderInboxDelivery(){
+    const state=inboxDeliveryState(),structured=activeInboxMsg?.forward_package?.version===1;
+    const loading=inboxTargetsLoading||structured&&(!state||state.loading),attempt=state?.attempt,locked=loading||inboxDeliveryBusy||!!attempt&&attempt.delivery_state!=='rejected';
+    for(const id of ['inboxTargetMachine','inboxTargetThread','inboxTargetModel'])$(id).disabled=locked;
+    for(const id of ['inboxClose','inboxBack','inboxDelete','inboxAutoRoute'])$(id).disabled=inboxDeliveryBusy;
+    $('inboxDispatch').disabled=loading||inboxDeliveryBusy||attempt?.delivery_state==='accepted'||!$('inboxTargetThread').value;
+    $('inboxDispatch').textContent=inboxDeliveryBusy?'正在交付…':attempt?.delivery_state==='accepted'?'已交付':attempt&&attempt.delivery_state!=='rejected'?'核对后重试同一操作':'发送到会话执行';
+    $('inboxDeliveryCheck').hidden=!attempt||inboxDeliveryBusy||attempt.delivery_state==='accepted';
+    const open=$('inboxDeliveryOpen');open.hidden=!attempt?.result?.thread_id;if(!open.hidden)open.href='/?thread='+encodeURIComponent(attempt.result.thread_id)+'&machine='+encodeURIComponent(attempt.target_machine_id);else open.removeAttribute('href');
+    $('inboxDeliveryAgain').hidden=!attempt||!['accepted','rejected'].includes(attempt.delivery_state)||inboxDeliveryBusy;
+    $('inboxDeliveryStatus').textContent=loading?'正在恢复账号上的交付记录…':attempt?.delivery_state==='accepted'?'目标已接收完整消息包，执行状态以目标会话为准。':attempt?.delivery_state==='rejected'?'目标未接收，可修改目标或重试。':attempt?'尚未确认交付。重试沿用同一操作和目标，不会另建任务。':'';
+  }
+  async function restoreInboxDelivery(msg,epoch){
+    const state=inboxDeliveries.get(msg.id)||{};state.loading=true;inboxDeliveries.set(msg.id,state);renderInboxDelivery();
+    try{
+      const data=await api('/api/inbox/'+msg.id+'/dispatches',{machine:''});
+      state.attempt=data.attempts?.[0]||state.attempt;state.loading=false;state.failed=false;
+      if(activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch){fillInboxTargets(state.attempt);void loadInboxTargetProjects(state.attempt);renderInboxDelivery()}
+    }catch(error){state.failed=true;state.loading=true;if(activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch){$('inboxError').textContent='无法恢复交付记录，请重新进入详情后再发送：'+error.message;renderInboxDelivery()}}
+  }
+  async function loadInboxTargetProjects(wanted){
+    const id=$('inboxTargetMachine').value,epoch=++inboxTargetsEpoch,msg=activeInboxMsg?.id;
+    inboxTargetsLoading=true;renderInboxDelivery();
+    try{
+      const data=await api('/api/codex/projects',{machine:id});
+      inboxMachineProjects.set(id,{data,projects:data.projects||[]});
+      if(epoch===inboxTargetsEpoch&&activeInboxMsg?.id===msg&&$('inboxTargetMachine').value===id)fillInboxTargets(wanted);
+    }catch(error){if(epoch===inboxTargetsEpoch&&activeInboxMsg?.id===msg)$('inboxError').textContent='目标会话列表暂不可用：'+error.message}
+    finally{if(epoch===inboxTargetsEpoch){inboxTargetsLoading=false;renderInboxDelivery()}}
+  }
+  $('inboxTargetMachine').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null;fillInboxTargets();void loadInboxTargetProjects()};
+  $('inboxTargetThread').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null;$('inboxTargetModel').value=inboxTargetChoices.get($('inboxTargetThread').value)?.model||'';renderInboxDelivery()};
+  $('inboxTargetModel').oninput=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null};
+  $('inboxDeliveryAgain').onclick=()=>{
+    const state=inboxDeliveryState();if(inboxDeliveryBusy||!state?.attempt||!['accepted','rejected'].includes(state.attempt.delivery_state))return;
+    if(!confirm('另发一次会创建新的执行任务，确定继续？'))return;
+    state.attempt=null;renderInboxDelivery();
+  };
+  async function sendInboxPackage(checkOnly=false){
+    const msg=activeInboxMsg,state=inboxDeliveryState();if(inboxDeliveryBusy||inboxTargetsLoading||!msg||state?.loading)return;
+    const epoch=inboxDeliveryEpoch,choice=inboxTargetChoices.get($('inboxTargetThread').value);if(!choice)return;
+    let attempt=state?.attempt;
+    if(!attempt){if(checkOnly)return;attempt={request_id:crypto.randomUUID().replaceAll('-',''),target_machine_id:choice.machine,target:choice.target,model:$('inboxTargetModel').value.trim()||null,delivery_state:'prepared'};state.attempt=attempt}
+    if(attempt.delivery_state==='accepted'){renderInboxDelivery();return}
+    inboxDeliveryBusy=true;renderInboxDelivery();$('inboxError').textContent='';
+    const visible=()=>activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch&&$('inboxDialog').open;
+    try{
+      const data=await api(checkOnly?'/api/inbox/dispatches/'+attempt.request_id:'/api/inbox/'+msg.id+'/dispatch',
+        {machine:'',...(checkOnly?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:attempt.request_id,target_machine_id:attempt.target_machine_id,target:attempt.target,...(attempt.model?{model:attempt.model}:{})})})});
+      attempt.delivery_state='accepted';attempt.result=data;
+    }catch(error){
+      attempt.delivery_state=error.data?.uncertain===false?'rejected':'uncertain';
+      // A response can be lost after acceptance. Only query the same operation;
+      // neither this query nor opening/refreshing the dialog submits another task.
+      if(!checkOnly)try{const data=await api('/api/inbox/dispatches/'+attempt.request_id,{machine:''});attempt.delivery_state='accepted';attempt.result=data}catch{}
+      if(visible()&&attempt.delivery_state!=='accepted')$('inboxError').textContent=error.message;
+    }finally{inboxDeliveryBusy=false;if(visible()){fillInboxTargets(attempt);renderInboxDelivery()}}
+  }
+  $('inboxDeliveryCheck').onclick=()=>sendInboxPackage(true);
+  $('inboxDialog').addEventListener('cancel',event=>{if(inboxDeliveryBusy)event.preventDefault()});
   function renderReceivedPackage(box,msg){
     box.replaceChildren();box.className='inbox-detail-body';
     const pkg=msg.forward_package,assets=messageAssets(pkg.assets),expired=msg.attachments_expired===true;
@@ -5628,6 +5712,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renderInboxAgentBanner(msg);
     $('inboxError').textContent='';
     fillInboxTargets();
+    const deliveryEpoch=++inboxDeliveryEpoch;
+    if(msg.forward_package?.version===1)void restoreInboxDelivery(msg,deliveryEpoch);else renderInboxDelivery();
     if(!msg.read){
       msg.read=true;inboxUnread=Math.max(0,inboxUnread-1);renderInboxBadge();
       void api('/api/inbox/'+msg.id+'/read',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(d=>{if(typeof d.unread==='number'){inboxUnread=d.unread;renderInboxBadge()}}).catch(()=>{});
@@ -5640,7 +5726,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     box.classList.remove('hidden');box.dataset.st=ag.status||'';
     const row=document.createElement('div');row.className='inbox-agent-banner-row';
     const info=document.createElement('span');
-    let line=txt;
+    let line=msg.forward_package?.version===1&&ag.status==='need_human'?'自动分派尚未支持完整附件；可在下方手动选择目标交付。':txt;
     if(ag.reason&&(ag.status==='routed'||ag.status==='new_thread'))line+='（'+ag.reason+'）';
     if(ag.reply_error&&(ag.reply_status==='failed'||ag.reply_status==='timeout'))line+='：'+ag.reply_error;
     info.textContent=line;
@@ -5705,8 +5791,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     finally{btn.disabled=false;btn.textContent='AI 自动分派'}
   };
   $('inboxButton').onclick=()=>{renderSuperAgentPanel();renderInboxList();$('inboxDialog').showModal();$('inboxDialog').focus({preventScroll:true});void loadInbox();void loadSuperAgent()};
-  $('inboxClose').onclick=()=>$('inboxDialog').close();
-  $('inboxBack').onclick=()=>renderInboxList();
+  $('inboxClose').onclick=()=>{if(!inboxDeliveryBusy){inboxDeliveryEpoch++;$('inboxDialog').close()}};
+  $('inboxBack').onclick=()=>{if(!inboxDeliveryBusy){inboxDeliveryEpoch++;renderInboxList()}};
   $('inboxCopy').onclick=async()=>{if(!activeInboxMsg)return;try{await copyReply(activeInboxMsg.text);$('inboxCopy').textContent='已复制';setTimeout(()=>$('inboxCopy').textContent='复制',1500)}catch{$('inboxError').textContent='复制失败'}};
   $('inboxDelete').onclick=async()=>{
     if(!activeInboxMsg)return;const id=activeInboxMsg.id;
@@ -5717,19 +5803,22 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }catch(error){$('inboxError').textContent='删除失败：'+error.message}
   };
   $('inboxDispatch').onclick=async()=>{
-    if(!activeInboxMsg)return;
-    const targetId=$('inboxTargetThread').value,msg=activeInboxMsg;
+    if(!activeInboxMsg||inboxDeliveryBusy)return;
+    if(activeInboxMsg.forward_package?.version===1){await sendInboxPackage();return}
+    const choice=inboxTargetChoices.get($('inboxTargetThread').value);if(!choice)return;
+    const targetId=choice.target.kind==='quick'?'__quick_chat__':choice.target.thread_id,msg=activeInboxMsg;
+    if(choice.target.kind==='project'){$('inboxError').textContent='旧版文字消息请选择已有会话或普通会话';return}
     if(msg.forward_package?.assets?.length){$('inboxError').textContent='此消息包含附件，完整附件交付接口尚未就绪，请勿只发送正文';return}
     const text=(msg.note?'【来自 '+msg.from+' 的转发】'+msg.note+'\n\n':'【来自 '+msg.from+' 的转发】\n')+msg.text;
     $('inboxError').textContent='';$('inboxDispatch').disabled=true;$('inboxDispatch').textContent='发送中…';
     try{
       if(targetId==='__quick_chat__'){
-        const provider=quickProvider(),model=quickSelectedModel();
-        const data=await api('/api/codex/quick-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode:'immediate',provider,...(model?{model}:{})})});
+        const provider=choice.target.provider,model=$('inboxTargetModel').value.trim();
+        const data=await api('/api/codex/quick-chat',{machine:choice.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode:'immediate',provider,...(model?{model}:{})})});
         $('inboxDialog').close();
         await afterSubmit(data,{kind:'new',projectName:'普通对话',text,model});
       }else{
-        const found=findThread(targetId);
+        const found=findThread(targetId,choice.machine);
         if(!found)throw new Error('找不到所选会话');
         const mode=isRunning(found.thread)?'queue':'immediate';
         const data=await api('/api/codex/threads/'+found.thread.id+'/turns',{machine:found.thread._machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode})});

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 from forward_store import ForwardStore, ForwardError
 from forward_prepare import prepare as prepare_forward
-from forward_dispatch import dispatch as dispatch_forward, receipt as dispatch_receipt
+from forward_dispatch import dispatch as dispatch_forward, receipt as dispatch_receipt, history as dispatch_history
 
 INBOX_DIR = Path(os.environ.get("VOICEIDE_INBOX", "/var/lib/voiceide/inbox"))
 WORKSPACES_FILE = Path(os.environ.get("VOICEIDE_WORKSPACES", "/etc/voiceide-workspaces.json"))
@@ -148,7 +148,7 @@ class InboxMixin:
         try: return self._inbox_get(path)
         except ForwardError as error:
             self.send_json(error.status, {'error': str(error), 'issues': error.issues,
-                                         **({'uncertain': True} if getattr(error, 'uncertain', False) else {})}); return True
+                                         'uncertain': bool(getattr(error, 'uncertain', False))}); return True
         except (OSError, sqlite3.Error, ValueError, TypeError):
             self.send_json(503, {'error': '收件箱存储暂不可用，请重试'}); return True
 
@@ -156,7 +156,7 @@ class InboxMixin:
         try: return self._inbox_post(path)
         except ForwardError as error:
             self.send_json(error.status, {'error': str(error), 'issues': error.issues,
-                                         **({'uncertain': True} if getattr(error, 'uncertain', False) else {})}); return True
+                                         'uncertain': bool(getattr(error, 'uncertain', False))}); return True
         except (OSError, sqlite3.Error, ValueError, TypeError):
             self.send_json(503, {'error': '转发结果暂不可确认，请核对后重试', 'uncertain': True}); return True
 
@@ -182,6 +182,9 @@ class InboxMixin:
             return None
 
     def _inbox_get(self, path: str) -> bool:
+        history = re.fullmatch(r'/api/inbox/([0-9a-f-]{36})/dispatches', path)
+        if history:
+            self.send_json(200, dispatch_history(self, history[1], _forward_store())); return True
         delivery = re.fullmatch(r'/api/inbox/dispatches/([0-9a-f]{32})', path)
         if delivery:
             self.send_json(200, dispatch_receipt(self, delivery[1], _forward_store())); return True
@@ -270,7 +273,7 @@ class InboxMixin:
                 if message.get('forward_package', {}).get('assets') and not getattr(self, 'package_dispatch_supported', False):
                     # Until the matching dispatch adapter is available, never
                     # feed only the text half into the legacy automatic agent.
-                    message['agent'] = {'status': 'need_human', 'reason': '收到含附件的消息包；完整附件交付接口尚未就绪，请勿只发送正文'}
+                    message['agent'] = {'status': 'need_human', 'reason': '自动分派尚未支持完整附件；请在收件箱手动选择目标交付'}
                     store.update_messages(to_user, [message])
                 else:
                     hook = getattr(self, 'on_inbox_received', None)

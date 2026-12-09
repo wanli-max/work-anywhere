@@ -214,10 +214,23 @@ def dispatch(handler, body, message_id, store):
     route = Route(machine); instance = route.capabilities()
     resolved, provider = authorized_target(handler, machine, wanted['target'], route)
     record = {'machine_id': wanted['machine_id'], 'logical': wanted['target'], 'resolved': resolved,
-              'instance_id': instance, 'provider': provider}
+              'instance_id': instance, 'provider': provider, 'model': wanted['model']}
     attempt = store.begin_dispatch(user, operation, message_id, wanted, record, route.binding,
         lambda message, assets, delivery: build_packet(message, assets, delivery, resolved, instance, wanted['model']))
     return execute(handler, store, attempt, post=True)
+
+
+def history(handler, message_id, store):
+    attempts = store.message_dispatches(handler.workspace()[0], message_id)
+    return {'attempts': [
+        {'request_id': row['request_id'], 'target_machine_id': row['target']['machine_id'],
+         'target': row['target']['logical'], 'model': row['target'].get('model'),
+         'delivery_state': row['state'], 'created_at': row['created'],
+         'code': row['code'],
+         # Bridge error text may contain private paths; recovery uses a neutral label.
+         'error': '' if row['state'] == 'accepted' else 'Delivery is not yet confirmed',
+         'result': public(row, replayed=True) if row['state'] == 'accepted' else None}
+        for row in attempts]}
 
 
 def receipt(handler, operation, store):
