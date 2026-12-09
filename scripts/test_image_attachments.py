@@ -87,7 +87,8 @@ class ImageTests(unittest.TestCase):
                     files = list(home.rglob('*.png'))
                     self.assertEqual(len(files), 1)
                     self.assertEqual(files[0].read_bytes(), PNG)
-                    self.assertIn(str(files[0].resolve()), saved['input_text'])
+                    paths=[json.loads(line)['path'] for line in saved['input_text'].splitlines() if line.startswith('{')]
+                    self.assertIn(str(files[0].resolve()), paths)
                 finally:
                     server.shutdown()
                     server.server_close()

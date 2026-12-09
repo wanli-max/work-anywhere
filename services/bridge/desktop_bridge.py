@@ -22,6 +22,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from image_attachments import attachment_prompt, MAX_REQUEST_BYTES
+from attachment_store import AttachmentStore, AttachmentError
+from attachment_http import serve_asset
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
@@ -52,6 +54,14 @@ PROJECTS_SNAPSHOT = None
 PROJECTS_SNAPSHOT_AT = 0.0
 PROJECTS_SNAPSHOT_LOCK = threading.Lock()
 PROJECTS_REFRESHING = False
+
+
+def asset_store():
+    return AttachmentStore(HOME / '.config' / 'voice-ide' / 'attachments')
+
+
+def user_text(job):
+    return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
 
 
 def refresh_projects_async() -> None:
@@ -601,7 +611,8 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
             {"id": "claude", "name": "Claude Code", "ready": False},
         ],
         "projects": public,
-        "online": True, "image_paste": True, "file_attachments": True,
+        "online": True, "image_paste": True, "file_attachments": True, "attachment_schema": 1,
+        "image_delivery": "file_tool",
     }
 
 
@@ -630,7 +641,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 content = "\n".join(part.get("text", "") for part in item.get("content", [])
                                     if part.get("type") == "text")
                 if content:
-                    messages.append({"id": message_id, "role": "user", "text": content[:30000]})
+                    messages.append({"id": message_id, "role": "user", "text": content, '_bridge_creation': True})
             elif (item.get("type") == "functionCallOutput"
                   and item.get("namespace") == "codex_app"
                   and item.get("name") == "send_message_to_thread"):
@@ -641,7 +652,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                 if isinstance(output, str) and output.startswith(prefix) and output.endswith(suffix):
                     content = output[len(prefix):-len(suffix)]
                     if content:
-                        messages.append({"id": message_id, "role": "user", "text": content})
+                        messages.append({"id": message_id, "role": "user", "text": content, '_bridge_delivery': True})
             elif item.get("type") == "agentMessage":
                 text = item.get("text", "")
                 if text or item.get('questions'):
@@ -655,6 +666,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20) -> dict:
                              "phase": "turn_" + turn["status"], "completed_at": turn.get("completedAt")})
         else:
             unconfirmed_end_ids.append(f"{turn['id']}:end")
+    messages = asset_store().enrich_delivery(thread_id, messages)
     return {"messages": messages, "next_cursor": result.get("nextCursor"),
             "unconfirmed_end_ids": unconfirmed_end_ids}
 
@@ -830,6 +842,11 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         job = JOBS[job_id]
         job["status"] = "running"
     try:
+        if thread_id and job.get('attachments'):
+            try:
+                asset_store().register_delivery(thread_id,job_id,prompt)
+            except (OSError,sqlite3.Error):
+                raise RuntimeError('附件投递关联保存失败，尚未发送到桌面，请稍后重试') from None
         request = {'thread_id': thread_id, 'text': prompt}
         if job.get('model'):
             request['model'] = job['model']
@@ -840,6 +857,9 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
             if not anchor:
                 raise RuntimeError('请先在电脑 Codex 中打开一条会话后再新建')
             request.update(action='create', thread_id=anchor, cwd=cwd)
+            if job.get('attachments'):
+                original=user_text(job).strip()
+                request['title']=original.splitlines()[0][:80] if original else '附件消息'
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name('desktop_send.py'))],
             input=json.dumps(request).encode('utf-8'),
@@ -847,8 +867,15 @@ def run_turn(job_id: str, thread_id: str | None, cwd: str, prompt: str) -> None:
         response = json.loads(result.stdout.decode('utf-8'))
         if not response.get('delivered'):
             raise RuntimeError(response.get('error') or 'Codex 桌面未确认接收')
+        actual_thread = response.get('thread_id') or thread_id
+        if job.get('attachments') and actual_thread != thread_id:
+            try:
+                asset_store().register_delivery(actual_thread,job_id,prompt,mode='file_tool_create')
+            except (OSError,sqlite3.Error):
+                with JOBS_LOCK: job['thread_id']=actual_thread
+                raise RuntimeError('桌面已接收，但附件历史关联保存失败，请检查电脑会话，勿重复发送') from None
         with JOBS_LOCK:
-            job.update(status='delivered', thread_id=response.get('thread_id') or thread_id,
+            job.update(status='delivered', thread_id=actual_thread,
                        finished_at=time.time())
     except Exception as exc:
         message = ('等待桌面确认超时，请先查看电脑会话是否已收到，再决定是否重发'
@@ -956,6 +983,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(502, {"error": str(exc)})
             if url.path == "/models":
                 return self.send_json(200, model_catalog())
+            if serve_asset(self,url.path,asset_store(),lambda tid:bool(visible_thread(tid))):
+                return
             file_match = re.fullmatch(r"/threads/([0-9a-f-]{36})/file", url.path)
             if file_match:
                 if GEMINI.has_thread(file_match.group(1)):
@@ -999,10 +1028,13 @@ class Handler(BaseHTTPRequestHandler):
                 if GEMINI.has_thread(match.group(1)):
                     return self.send_json(200, GEMINI.history(match.group(1), cursor, int(requested)))
                 if visible_thread(match.group(1)):
-                    data = history(match.group(1), cursor, int(requested))
+                    try:
+                        data = history(match.group(1), cursor, int(requested))
+                    except (OSError,sqlite3.Error,AttachmentError):
+                        return self.send_json(503,{'error':'附件历史索引暂不可用，请稍后重试'})
                     with JOBS_LOCK:
                         data['queued_instructions'] = [
-                            {'id': job['id'], 'preview': job['input_text']}
+                            {'id': job['id'], 'preview': user_text(job), 'attachments': job.get('attachments', [])}
                             for job in sorted(JOBS.values(), key=lambda job: job.get('started_at', 0))
                             if job['thread_id'] == match[1] and job['status'] == 'waiting']
                     return self.send_json(200, data)
@@ -1021,7 +1053,9 @@ class Handler(BaseHTTPRequestHandler):
                     offset = min(int(after), len(job["events"]))
                     data = {k: job.get(k) for k in ("id", "thread_id", "status", "final_message", "error")}
                     if job["status"] in ("waiting", "failed"):
-                        data["input_text"] = job.get("input_text", "")
+                        data["input_text"] = user_text(job)
+                    if job.get('attachment_schema'):
+                        data.update(attachments=job.get('attachments', []),attachment_schema=1)
                     data["events"] = job["events"][offset:offset + 100]
                     data["next"] = offset + len(data["events"])
                 return self.send_json(200, data)
@@ -1200,7 +1234,7 @@ class Handler(BaseHTTPRequestHandler):
                     waiting_ids = [jid for jid, job in JOBS.items() if job.get("thread_id") == thread_id and job.get("status") == "waiting"]
                 for jid in waiting_ids:
                     if claim_queued_job(jid, "cancel"):
-                        text = JOBS.get(jid, {}).get("input_text")
+                        text = user_text(JOBS.get(jid, {}))
                         if text:
                             cancelled.append(text)
                 if cancelled:
@@ -1351,15 +1385,25 @@ class Handler(BaseHTTPRequestHandler):
             if thread_id is None and any(job['thread_id'] is None and job["status"] in ("queued", "running") for job in JOBS.values()):
                 return self.send_json(409, {"error": "Another local Codex task is running"})
             try:
-                prompt = prepared_prompt()
+                original_prompt = prompt
+                bundle = asset_store().prepare_tool_input(prompt,payload.get('images'),payload.get('files'))
+                prompt = bundle['input_text']
+            except AttachmentError as exc:
+                return self.send_json(exc.status, {'error': str(exc)})
             except ValueError as exc:
                 return self.send_json(400, {"error": str(exc)})
-            except OSError:
+            except (OSError,sqlite3.Error):
                 return self.send_json(503, {"error": "图片保存失败，请稍后重试"})
             job_id = uuid.uuid4().hex
             JOBS[job_id] = {"id": job_id, "thread_id": thread_id,
                             "status": 'waiting' if mode == 'queue' and thread_id else 'queued',
-                            "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model}
+                            "events": [], "started_at": time.time(), "input_text": prompt, 'cwd': cwd, 'model': model,
+                            'draft_text':original_prompt,'attachments':bundle['attachments'],'attachment_schema':1}
+            try:
+                asset_store().bind(bundle['attachments'],thread_id,job_id,job_id+':user',text=original_prompt)
+            except (OSError,sqlite3.Error,AttachmentError):
+                del JOBS[job_id]
+                return self.send_json(503,{'error':'附件关联保存失败，请稍后重试'})
             if JOBS[job_id]['status'] == 'waiting':
                 try:
                     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1374,7 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=queue_worker, args=(thread_id,), daemon=True).start()
         else:
             threading.Thread(target=run_turn, args=(job_id, thread_id, cwd, prompt), daemon=True).start()
-        return self.send_json(202, {"job_id": job_id, "status": JOBS[job_id]['status']})
+        return self.send_json(202, {"job_id": job_id, "status": JOBS[job_id]['status'],
+                                  'attachments':bundle['attachments'],'attachment_schema':1})
 
     def log_message(self, format: str, *args: object) -> None:
         pass

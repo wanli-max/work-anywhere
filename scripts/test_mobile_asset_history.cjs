@@ -2,7 +2,8 @@
 const {spawn}=require('child_process'),readline=require('readline'),fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 (async()=>{
- const child=spawn(process.env.PYTHON||'python',['-u','scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
+ const desktop=process.env.ASSET_BACKEND==='desktop';
+ const child=spawn(process.env.PYTHON||'python',['-u',desktop?'scripts/test_desktop_structured_attachments.py':'scripts/test_attachment_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='';child.stderr.on('data',chunk=>stderr+=chunk);const lines=[],waiters=[];
  readline.createInterface({input:child.stdout}).on('line',line=>{try{const value=JSON.parse(line);if(waiters.length)waiters.shift()(value);else lines.push(value)}catch{}});
  const next=()=>lines.length?Promise.resolve(lines.shift()):new Promise((resolve,reject)=>{
@@ -17,11 +18,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/',httpOnly:true,sameSite:'Lax'}]);
    const page=await context.newPage();page.setDefaultTimeout(7000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
    await page.addInitScript(()=>{
-    localStorage.setItem('workanywhere-provider','claude');localStorage.setItem('workanywhere-send-mode','direct');
+    localStorage.setItem('workanywhere-provider',location.search.includes('desktop')?'codex':'claude');localStorage.setItem('workanywhere-send-mode','direct');
     window.assetEvents=[];const NativeEventSource=window.EventSource;
     window.EventSource=class extends NativeEventSource{constructor(...args){super(...args);this.addEventListener('stream',event=>{try{window.assetEvents.push(JSON.parse(event.data))}catch{}})}};
    });
-   await page.goto(base);await page.waitForSelector('.thread');
+   await page.goto(base+(desktop?'?desktop=1':''));await page.waitForSelector('.thread');
    await page.locator('.thread').filter({hasText:'hello'}).first().click();
    const first=page.locator('[data-attachment-id="'+fixture.asset+'"] img').first();
    await first.scrollIntoViewIfNeeded();await first.waitFor();await page.waitForFunction(id=>{const img=document.querySelector('[data-attachment-id="'+id+'"] img');return img?.complete&&img.naturalWidth>0},fixture.asset);
@@ -36,16 +37,20 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
    },png);
    await page.waitForFunction(()=>composerImages().length===1&&composerImages()[0].data);
+   if(desktop)assert((await page.locator('.attachment-delivery-hint').innerText()).includes('文件工具'));
    const draft=await page.evaluate(()=>({id:composerImages()[0].id,data:composerImages()[0].data}));assert.match(draft.id,/^[0-9a-f]{32}$/);
    const responsePromise=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/turns'));
    await page.click('#send');if(await page.locator('#confirmDialog').evaluate(d=>d.open))await page.click('#confirmSend');
    const response=await responsePromise;assert.equal(response.status(),202);const submitted=response.request().postDataJSON(),accepted=await response.json();
    assert.equal(submitted.text,'');assert.equal(submitted.images[0].id,draft.id);assert.equal(accepted.attachments[0].id,draft.id);
    child.stdin.write(JSON.stringify({op:'settle'})+'\n');assert((await next()).settled>=1);
-   await page.waitForFunction(id=>window.assetEvents.some(event=>event.role==='user'&&event.text===''&&event.attachments?.some(a=>a.id===id)),draft.id);
+   if(!desktop)await page.waitForFunction(id=>window.assetEvents.some(event=>event.role==='user'&&event.text===''&&event.attachments?.some(a=>a.id===id)),draft.id);
    await page.waitForFunction(id=>{const img=document.querySelector('[data-attachment-id="'+id+'"] img');return img?.complete&&img.naturalWidth>0},draft.id);
    await page.reload();
    await page.waitForFunction(id=>{const img=document.querySelector('[data-attachment-id="'+id+'"] img');return img?.complete&&img.naturalWidth>0},draft.id);
+   await page.waitForFunction(id=>document.querySelectorAll('[data-attachment-id="'+id+'"]').length===1,draft.id);
+   const order=await page.locator('#messages [data-attachment-id]').evaluateAll(nodes=>nodes.map(node=>node.dataset.attachmentId));
+   assert(order.indexOf(fixture.asset)<order.indexOf(draft.id),'history keeps original message order');
    const resource=await context.request.get(base+'/api/codex/threads/'+fixture.thread+'/attachments/'+draft.id+'?machine=host');
    assert.equal(resource.status(),200);assert.deepEqual(await resource.body(),Buffer.from(png,'base64'));
    const failedURL='**/api/codex/threads/'+fixture.thread+'/attachments/'+draft.id+'*';
@@ -57,7 +62,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(id=>{const img=document.querySelector('[data-attachment-id="'+id+'"] img');return img?.complete&&img.naturalWidth>0},draft.id);
    const card=page.locator('[data-attachment-id="'+draft.id+'"]');await card.scrollIntoViewIfNeeded();
    const bounds=await card.boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=width+1,'attachment fits viewport');
-   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/asset-history-'+width+'.png',fullPage:true})}
+   if(desktop)assert((await card.locator('.message-asset-method').innerText()).includes('文件工具'));
+   if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/asset-history-'+(desktop?'desktop-':'')+width+'.png',fullPage:true})}
    await page.click('#attachmentAdd');await page.click('#attachmentFile');
    const fileBytes=Buffer.from('<html>synthetic downloadable file '+width+'</html>');
    await page.locator('#attachmentFileInput').setInputFiles({name:'synthetic.html',mimeType:'text/html',buffer:fileBytes});

@@ -204,21 +204,26 @@ class AttachmentHTTPTests(unittest.TestCase):
             self.assertEqual(enriched[0]['attachments'], accepted['attachments'])
 
 
+def checkerboard_png():
+    # A visible, non-private checkerboard; a one-pixel fixture cannot prove useful image layout.
+    width, height = 320, 180
+    pixels = b''.join(b'\0' + bytes(channel for x in range(width)
+        for channel in ((32, 120, 220) if (x // 40 + y // 30) % 2 else (245, 185, 50)))
+        for y in range(height))
+    def chunk(kind, data):
+        return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
+    picture = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
+    picture += chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+    return picture
+
+
 def browser_fixture():
     """A real isolated HTTP stack; completion writes a synthetic native transcript, never invokes a model."""
     case = AttachmentHTTPTests()
     try:
         case.setUp()
         case.b.MULTI = False
-        # A visible, non-private checkerboard; a one-pixel fixture cannot prove useful image layout.
-        width, height = 320, 180
-        pixels = b''.join(b'\0' + bytes(channel for x in range(width)
-            for channel in ((32, 120, 220) if (x // 40 + y // 30) % 2 else (245, 185, 50)))
-            for y in range(height))
-        def chunk(kind, data):
-            return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
-        picture = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0))
-        picture += chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+        picture = checkerboard_png()
         accepted = case.fixture.submit(tid=case.thread, text='  exact original  ', images=[image(raw=picture)], mode='queue')
         rows = []
         native_path = case.root / 'browser-native.jsonl'
