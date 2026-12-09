@@ -651,6 +651,8 @@ def _is_scratch_or_guest_project(pname: str, root_path: str = "", plain_chat: bo
 
 
 def _is_trivial_confirmation(msg: dict) -> bool:
+    if msg.get('forward_package', {}).get('assets'):
+        return False
     note = (msg.get("note") or "").strip()
     text = (msg.get("text") or "").strip()
     if not text and not note:
@@ -731,6 +733,7 @@ def collect_user_targets(
                     "thread_id": t["id"],
                     "title": (t.get("title") or "未命名会话")[:120],
                     "provider": t.get("provider") or p_prov,
+                    "model": t.get("model") if isinstance(t.get("model"), str) else None,
                     "running": _thread_is_running(t),
                     "updated_at": _thread_activity_ts(t),
                     "archived": bool(is_archived),
@@ -995,6 +998,11 @@ def _build_router_prompt(
     if len(body) > 3000:
         body = body[:3000] + "\n…（已截断）"
     lines.append(f"- 正文内容：\n{body}")
+    package = msg.get('forward_package') or {}
+    if package.get('version') == 1:
+        lines.append('【完整消息包附件（选择目标后由服务器交付，不要猜测或读取源机器路径）】')
+        for asset in package.get('assets', []):
+            lines.append(json.dumps({key: asset.get(key) for key in ('id', 'name', 'kind', 'size', 'mime_type')}, ensure_ascii=False))
     lines.append("")
     lines.append(f"【allow_new_thread】{'true' if config.get('allow_new_thread', True) else 'false'}")
     if teammates:
@@ -1500,9 +1508,11 @@ def route_inbox_message(
     machine_names,
     archive_store,
     router_fn=None,
+    package_dispatch_fn=None,
 ) -> dict:
     """Run Super Agent routing & dispatch for one inbox message. Safe to run in background."""
-    if msg.get('forward_package', {}).get('assets'):
+    package = msg.get('forward_package', {}).get('version') == 1
+    if (package or msg.get('forward_package', {}).get('assets')) and package_dispatch_fn is None:
         info = {'status': 'need_human', 'reason': '此消息包含附件；完整附件交付接口尚未就绪，未进行纯文字分派',
                 'updated_at': int(time.time())}
         _update_inbox_agent_state(user, msg.get('id') or '', info)
@@ -1510,7 +1520,7 @@ def route_inbox_message(
     router = router_fn or call_router_llm
     msg_id = msg.get("id") or ""
     from_user = msg.get("from") or ""
-    collab_id = str(msg.get("collab_id") or "") or str(uuid.uuid4())
+    collab_id = str(msg.get("collab_id") or "") or (str(uuid.uuid5(uuid.NAMESPACE_URL, 'forward:' + user + ':' + msg_id)) if package else str(uuid.uuid4()))
     collab_round = max(1, int(msg.get("collab_round") or 1))
     src_tid = str(msg.get("source_thread_id") or "")
     src_mid = str(msg.get("source_machine_id") or "")
@@ -1564,7 +1574,15 @@ def route_inbox_message(
             and bool(info["machine_id"])
             and bool(job_id or final_tid)
         )
-        if should_watch:
+        previous_watch = store.get_latest_watch(user, msg_id) if package and job_id else None
+        if should_watch and previous_watch and previous_watch.get('job_id') == job_id:
+            info['reply_status'] = {'replied': 'sent', 'stopped': 'cancelled', 'superseded': 'cancelled'}.get(
+                previous_watch['status'], previous_watch['status'])
+            info['reply_to'] = previous_watch['reply_to']
+            info['watch_id'] = previous_watch['id']
+            info['reply_preview'] = previous_watch.get('reply_preview', '')
+            info['reply_error'] = previous_watch.get('error', '')
+        elif should_watch:
             watch = store.create_watch(
                 user=user,
                 msg_id=msg_id,
@@ -1609,6 +1627,20 @@ def route_inbox_message(
         )
         return info
 
+    def package_finish(target=None, kind=None):
+        try:
+            delivered = package_dispatch_fn(user, msg, target, kind)
+        except Exception:
+            # Never fall through to the legacy text-only bridge endpoints.
+            return finish('held', '完整消息包交付尚未确认，请在收件箱核对回执后重试', target=target, mark_unread=True)
+        if delivered is None: return None
+        data, chosen = delivered['result'], delivered['target']
+        return finish(delivered['action'], '完整消息包已由目标接收', target=chosen,
+                      tid=data.get('thread_id') or chosen.get('thread_id', ''), job_id=data.get('job_id', ''),
+                      reply_to=from_user if from_user in _known_users() and from_user != user else '',
+                      sent_text_prefix=_format_forwarded_text(msg)[:160],
+                      prior_assistant_id=chosen.get('prior_assistant_id', ''), mark_read=True)
+
     acquired = ROUTER_SLOTS.acquire(timeout=20)
     if not acquired:
         return finish("held", "托管队列繁忙，已保留在收件箱待手动处理")
@@ -1623,6 +1655,10 @@ def route_inbox_message(
             store.stop_collab(collab_id, user, reason="达到安全轮次上限")
             _notify_peer_human_needed(user, from_user, f"已连续迭代 {MAX_COLLAB_ROUNDS} 轮仍未收敛，请人类介入查看", collab_id=collab_id, collab_round=collab_round)
             return finish("need_human", f"已迭代 {MAX_COLLAB_ROUNDS} 轮未收敛，需要人类介入处理", mark_unread=True)
+
+        if package:
+            resumed = package_finish()
+            if resumed is not None: return resumed
 
         # 0b. Zero-token fast path for pure confirmation / acknowledgement messages
         if _is_trivial_confirmation(msg):
@@ -1716,6 +1752,8 @@ def route_inbox_message(
                 if hc == 200 and isinstance(hd, dict):
                     prior_aid = _latest_assistant_id(hd.get("messages") or [])
             mode = "queue" if target.get("running") else "immediate"
+            if package:
+                return package_finish({**target, 'prior_assistant_id': prior_aid}, 'thread')
             code, data = bridge_request_fn(
                 f"/threads/{target['thread_id']}/turns",
                 {"confirmed": True, "mode": mode, "text": fwd_text},
@@ -1752,6 +1790,8 @@ def route_inbox_message(
             if 1 <= idx <= len(projects):
                 target = projects[idx - 1]
                 m = target["machine"]
+                if package:
+                    return package_finish(target, 'project')
                 if target.get("virtual_team"):
                     b_path = "/quick-chat"
                     b_payload = {"confirmed": True, "mode": "immediate", "text": fwd_text, "provider": target["provider"]}
@@ -1786,6 +1826,10 @@ def route_inbox_message(
             own = workspace_machines_fn(entry) if entry else []
             if own:
                 m = own[0]
+                if package:
+                    custom = machine_names.get(user) if machine_names else {}
+                    return package_finish({'machine_id': m['id'], 'machine_label': custom.get(m['id'], m.get('label', m['id'])),
+                                           'project_name': '普通对话'}, 'quick')
                 code, data = bridge_request_fn(
                     "/quick-chat",
                     {"confirmed": True, "mode": "immediate", "text": fwd_text},
@@ -1820,6 +1864,23 @@ def route_inbox_message(
 
 
 class SuperAgentMixin:
+    def super_agent_package_dispatch(self, user, msg, target=None, kind=None):
+        # A forwarding request belongs to the sender. Build a separate context
+        # with recipient identity and freshly resolved permissions, without HTTP
+        # request/socket state or sender headers in the background worker.
+        from types import MethodType, SimpleNamespace
+        from forward_dispatch import automatic, DispatchError
+        from inbox import _forward_store
+        def workspace():
+            entry = self.lookup_workspace(user)
+            if entry is None: raise DispatchError(403, '接收账号已不可用')
+            return user, entry
+        context = SimpleNamespace(workspace=workspace, lookup_workspace=self.lookup_workspace,
+                                  team_store=self.team_store, machine_names=self.machine_names, path='/')
+        for name in ('own_machines', 'shared_machines', 'machines', 'machine_target', 'machine_list', '_check_shared_thread'):
+            setattr(context, name, MethodType(getattr(type(self), name), context))
+        return automatic(context, msg['id'], target, kind, _forward_store())
+
     def _agent_post_json(self, max_len: int = 8192):
         if self.headers.get("Origin") not in (None, self.allowed_origin):
             self.send_json(403, {"error": "Invalid origin"})
@@ -1855,6 +1916,7 @@ class SuperAgentMixin:
                     team_store=self.team_store,
                     machine_names=self.machine_names,
                     archive_store=self.archive_store,
+                    package_dispatch_fn=self.super_agent_package_dispatch,
                 )
             except Exception:
                 pass
@@ -1985,6 +2047,7 @@ class SuperAgentMixin:
                 team_store=self.team_store,
                 machine_names=self.machine_names,
                 archive_store=self.archive_store,
+                package_dispatch_fn=self.super_agent_package_dispatch,
             )
             self.send_json(200, {
                 "ok": info.get("status") in ("routed", "new_thread"),

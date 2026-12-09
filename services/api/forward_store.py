@@ -66,6 +66,7 @@ class ForwardStore:
                     target TEXT NOT NULL,route_binding TEXT NOT NULL,expected TEXT NOT NULL,packet BLOB,
                     state TEXT NOT NULL,result TEXT,error TEXT,code INTEGER,created REAL NOT NULL,expires REAL NOT NULL,
                     PRIMARY KEY(recipient,request_id));
+                    CREATE INDEX IF NOT EXISTS dispatch_message ON dispatches(recipient,message_id);
                     CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
                     CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
@@ -347,7 +348,7 @@ class ForwardStore:
                 raise ForwardError(404, 'Message not found')
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone(): return []
             rows = db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches '
-                              'WHERE recipient=? AND message_id=? ORDER BY created DESC,request_id DESC LIMIT 10',
+                              'WHERE recipient=? AND message_id=? ORDER BY rowid DESC LIMIT 10',
                               (recipient, message_id)).fetchall()
             return [self._dispatch_result(row) for row in rows]
 
@@ -360,7 +361,23 @@ class ForwardStore:
                                (recipient, request_id)).fetchone()
             if prior:
                 if prior['fingerprint'] != intent: raise ForwardError(409, '同一续投操作不能更改消息、机器或目标')
+                if prior['state'] == 'rejected':
+                    active = db.execute("SELECT request_id,state FROM dispatches WHERE recipient=? AND message_id=? AND state!='rejected' AND request_id!=? ORDER BY rowid DESC LIMIT 1",
+                                        (recipient, message_id, request_id)).fetchone()
+                    if active and (active['state'] != 'accepted' or active['request_id'] != selection.get('repeat_of')):
+                        error = ForwardError(409, '另一交付操作已经开始，请刷新核对')
+                        error.uncertain = True
+                        raise error
+                    db.execute("UPDATE dispatches SET state='prepared',error=NULL,code=NULL WHERE recipient=? AND request_id=?", (recipient, request_id))
+                    prior = db.execute('SELECT ' + self._DISPATCH_COLUMNS + ' FROM dispatches WHERE recipient=? AND request_id=?', (recipient, request_id)).fetchone()
                 return self._dispatch_result(prior)
+            latest = db.execute('SELECT request_id,state FROM dispatches WHERE recipient=? AND message_id=? '
+                                "AND state!='rejected' ORDER BY rowid DESC LIMIT 1", (recipient, message_id)).fetchone()
+            repeat = selection.get('repeat_of')
+            if (latest and (latest['state'] != 'accepted' or repeat != latest['request_id'])) or (repeat and not latest):
+                error = ForwardError(409, '此消息已有交付操作，请刷新收件箱核对；另发一次须明确确认已接受的前序操作')
+                error.uncertain = True
+                raise error
             row = db.execute('SELECT payload,expires FROM messages WHERE recipient=? AND id=?', (recipient, message_id)).fetchone()
             if row is None: raise ForwardError(404, '收到的消息不存在或已删除')
             message = json.loads(row['payload']); package = message.get('forward_package')

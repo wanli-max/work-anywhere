@@ -5609,13 +5609,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('inboxDeliveryCheck').hidden=!attempt||inboxDeliveryBusy||attempt.delivery_state==='accepted';
     const open=$('inboxDeliveryOpen');open.hidden=!attempt?.result?.thread_id;if(!open.hidden)open.href='/?thread='+encodeURIComponent(attempt.result.thread_id)+'&machine='+encodeURIComponent(attempt.target_machine_id);else open.removeAttribute('href');
     $('inboxDeliveryAgain').hidden=!attempt||!['accepted','rejected'].includes(attempt.delivery_state)||inboxDeliveryBusy;
-    $('inboxDeliveryStatus').textContent=loading?'正在恢复账号上的交付记录…':attempt?.delivery_state==='accepted'?'目标已接收完整消息包，执行状态以目标会话为准。':attempt?.delivery_state==='rejected'?'目标未接收，可修改目标或重试。':attempt?'尚未确认交付。重试沿用同一操作和目标，不会另建任务。':'';
+    $('inboxDeliveryStatus').textContent=loading?'正在恢复账号上的交付记录…':attempt?.delivery_state==='accepted'?(state?.conflict?'另一操作先行交付到下列目标；目标已接收完整消息包，未重复发送。':'目标已接收完整消息包，执行状态以目标会话为准。'):attempt?.delivery_state==='rejected'?'目标未接收，可修改目标或重试。':attempt?'尚未确认交付。重试沿用同一操作和目标，不会另建任务。':'';
   }
   async function restoreInboxDelivery(msg,epoch){
     const state=inboxDeliveries.get(msg.id)||{};state.loading=true;inboxDeliveries.set(msg.id,state);renderInboxDelivery();
     try{
       const data=await api('/api/inbox/'+msg.id+'/dispatches',{machine:''});
-      state.attempt=data.attempts?.[0]||state.attempt;state.loading=false;state.failed=false;
+      state.attempt=data.attempts?.[0]||state.attempt;state.repeatOf=state.attempt?.repeat_of||null;state.loading=false;state.failed=false;
       if(activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch){fillInboxTargets(state.attempt);void loadInboxTargetProjects(state.attempt);renderInboxDelivery()}
     }catch(error){state.failed=true;state.loading=true;if(activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch){$('inboxError').textContent='无法恢复交付记录，请重新进入详情后再发送：'+error.message;renderInboxDelivery()}}
   }
@@ -5629,31 +5629,33 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }catch(error){if(epoch===inboxTargetsEpoch&&activeInboxMsg?.id===msg)$('inboxError').textContent='目标会话列表暂不可用：'+error.message}
     finally{if(epoch===inboxTargetsEpoch){inboxTargetsLoading=false;renderInboxDelivery()}}
   }
-  $('inboxTargetMachine').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null;fillInboxTargets();void loadInboxTargetProjects()};
-  $('inboxTargetThread').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null;$('inboxTargetModel').value=inboxTargetChoices.get($('inboxTargetThread').value)?.model||'';renderInboxDelivery()};
+  $('inboxTargetMachine').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected'){state.repeatOf=state.attempt.repeat_of||null;state.attempt=null}fillInboxTargets();void loadInboxTargetProjects()};
+  $('inboxTargetThread').onchange=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected'){state.repeatOf=state.attempt.repeat_of||null;state.attempt=null}$('inboxTargetModel').value=inboxTargetChoices.get($('inboxTargetThread').value)?.model||'';renderInboxDelivery()};
   $('inboxTargetModel').oninput=()=>{const state=inboxDeliveryState();if(state?.attempt?.delivery_state==='rejected')state.attempt=null};
   $('inboxDeliveryAgain').onclick=()=>{
     const state=inboxDeliveryState();if(inboxDeliveryBusy||!state?.attempt||!['accepted','rejected'].includes(state.attempt.delivery_state))return;
     if(!confirm('另发一次会创建新的执行任务，确定继续？'))return;
-    state.attempt=null;renderInboxDelivery();
+    state.repeatOf=state.attempt.delivery_state==='accepted'?state.attempt.request_id:state.attempt.repeat_of||null;state.attempt=null;renderInboxDelivery();
   };
   async function sendInboxPackage(checkOnly=false){
     const msg=activeInboxMsg,state=inboxDeliveryState();if(inboxDeliveryBusy||inboxTargetsLoading||!msg||state?.loading)return;
     const epoch=inboxDeliveryEpoch,choice=inboxTargetChoices.get($('inboxTargetThread').value);if(!choice)return;
     let attempt=state?.attempt;
-    if(!attempt){if(checkOnly)return;attempt={request_id:crypto.randomUUID().replaceAll('-',''),target_machine_id:choice.machine,target:choice.target,model:$('inboxTargetModel').value.trim()||null,delivery_state:'prepared'};state.attempt=attempt}
+    if(!attempt){if(checkOnly)return;state.conflict=false;attempt={request_id:crypto.randomUUID().replaceAll('-',''),target_machine_id:choice.machine,target:choice.target,model:$('inboxTargetModel').value.trim()||null,delivery_state:'prepared',...(state.repeatOf?{repeat_of:state.repeatOf}:{})};state.attempt=attempt}
     if(attempt.delivery_state==='accepted'){renderInboxDelivery();return}
     inboxDeliveryBusy=true;renderInboxDelivery();$('inboxError').textContent='';
     const visible=()=>activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch&&$('inboxDialog').open;
     try{
       const data=await api(checkOnly?'/api/inbox/dispatches/'+attempt.request_id:'/api/inbox/'+msg.id+'/dispatch',
-        {machine:'',...(checkOnly?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:attempt.request_id,target_machine_id:attempt.target_machine_id,target:attempt.target,...(attempt.model?{model:attempt.model}:{})})})});
+        {machine:'',...(checkOnly?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:attempt.request_id,target_machine_id:attempt.target_machine_id,target:attempt.target,...(attempt.model?{model:attempt.model}:{}),...(attempt.repeat_of?{repeat_of:attempt.repeat_of}:{})})})});
       attempt.delivery_state='accepted';attempt.result=data;
     }catch(error){
       attempt.delivery_state=error.data?.uncertain===false?'rejected':'uncertain';
       // A response can be lost after acceptance. Only query the same operation;
       // neither this query nor opening/refreshing the dialog submits another task.
-      if(!checkOnly)try{const data=await api('/api/inbox/dispatches/'+attempt.request_id,{machine:''});attempt.delivery_state='accepted';attempt.result=data}catch{}
+      if(!checkOnly)try{const data=await api('/api/inbox/dispatches/'+attempt.request_id,{machine:''});attempt.delivery_state='accepted';attempt.result=data}catch{
+        try{const data=await api('/api/inbox/'+msg.id+'/dispatches',{machine:''});if(data.attempts?.[0]){state.conflict=data.attempts[0].request_id!==attempt.request_id;attempt=data.attempts[0];state.attempt=attempt;state.repeatOf=attempt.repeat_of||null}}catch{}
+      }
       if(visible()&&attempt.delivery_state!=='accepted')$('inboxError').textContent=error.message;
     }finally{inboxDeliveryBusy=false;if(visible()){fillInboxTargets(attempt);renderInboxDelivery()}}
   }
@@ -5726,7 +5728,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     box.classList.remove('hidden');box.dataset.st=ag.status||'';
     const row=document.createElement('div');row.className='inbox-agent-banner-row';
     const info=document.createElement('span');
-    let line=msg.forward_package?.version===1&&ag.status==='need_human'?'自动分派尚未支持完整附件；可在下方手动选择目标交付。':txt;
+    let line=msg.forward_package?.version===1&&ag.status==='need_human'&&/完整附件.*尚未|自动分派尚未/.test(ag.reason||'')?'完整消息包尚未自动托管，可手动交付或点击 AI 自动分派。':txt;
     if(ag.reason&&(ag.status==='routed'||ag.status==='new_thread'))line+='（'+ag.reason+'）';
     if(ag.reply_error&&(ag.reply_status==='failed'||ag.reply_status==='timeout'))line+='：'+ag.reply_error;
     info.textContent=line;
@@ -5776,19 +5778,25 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   $('inboxAutoRoute').onclick=async()=>{
-    if(!activeInboxMsg)return;
-    const btn=$('inboxAutoRoute'),msg=activeInboxMsg;
+    if(!activeInboxMsg||inboxDeliveryBusy)return;
+    const btn=$('inboxAutoRoute'),msg=activeInboxMsg,epoch=inboxDeliveryEpoch,structured=msg.forward_package?.version===1;
+    if(structured&&(inboxDeliveryState()?.loading||inboxTargetsLoading))return;
+    if(structured){inboxDeliveryBusy=true;renderInboxDelivery()}
     $('inboxError').textContent='';btn.disabled=true;btn.textContent='分派中…';
+    const visible=()=>activeInboxMsg?.id===msg.id&&epoch===inboxDeliveryEpoch&&$('inboxDialog').open;
     try{
-      const d=await api('/api/super-agent/route/'+msg.id,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      const d=await api('/api/super-agent/route/'+msg.id,{machine:'',method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       if(d&&d.agent){
         msg.agent=d.agent;
         if(d.ok)msg.read=true;
-        renderInboxAgentBanner(msg);
+        if(visible()){activeInboxMsg.agent=d.agent;renderInboxAgentBanner(activeInboxMsg)}
         void loadInbox();void loadProjects(true);
       }
-    }catch(err){$('inboxError').textContent='自动分派失败：'+err.message}
-    finally{btn.disabled=false;btn.textContent='AI 自动分派'}
+    }catch(err){if(visible())$('inboxError').textContent='自动分派失败：'+err.message}
+    finally{
+      if(structured&&visible())await restoreInboxDelivery(msg,epoch);
+      inboxDeliveryBusy=false;btn.disabled=false;btn.textContent='AI 自动分派';renderInboxDelivery();
+    }
   };
   $('inboxButton').onclick=()=>{renderSuperAgentPanel();renderInboxList();$('inboxDialog').showModal();$('inboxDialog').focus({preventScroll:true});void loadInbox();void loadSuperAgent()};
   $('inboxClose').onclick=()=>{if(!inboxDeliveryBusy){inboxDeliveryEpoch++;$('inboxDialog').close()}};

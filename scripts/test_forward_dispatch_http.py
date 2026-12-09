@@ -19,6 +19,8 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
         self.source = self.fx.b; self.store = self.fx.fx.store
         self.target_fixture = bridge_fixture.BridgeTests(); self.target_fixture.setUp(); self.addCleanup(self.target_fixture.doCleanups)
         self.target = self.target_fixture.bridge
+        active = patch.object(Path, 'home', return_value=self.target.STATE_FILE.parent)
+        active.start(); self.addCleanup(active.stop)
         active = patch.object(self.target, 'model_catalog', return_value=[{'id': 'default', 'provider': 'claude'}])
         active.start(); self.addCleanup(active.stop)
         self.target_tid = self.target_fixture.submit(text='existing independent target task')['thread_id']
@@ -57,6 +59,37 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
     def dispatch(self, mid, body=None, user='bob'):
         return self.call('/api/inbox/' + mid + '/dispatch', body or self.body(), user=user)
 
+    def test_distinct_operations_compete_for_one_default_delivery_and_explicit_repeat_is_cas(self):
+        mid = self.received(); before = len(self.target.STATE['jobs'])
+        first, second = self.body(), self.body(target={'kind': 'quick', 'provider': 'claude'})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda body: self.dispatch(mid, body), [first, second]))
+        self.assertEqual(sorted(code for code, _ in results), [202, 409], results)
+        winner = [data for code, data in results if code == 202][0]
+        self.assertEqual(len(self.target.STATE['jobs']), before + 1)
+        repeated = [self.body(repeat_of=winner['request_id']) for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda body: self.dispatch(mid, body), repeated))
+        self.assertEqual(sorted(code for code, _ in results), [202, 409], results)
+        self.assertEqual(len(self.target.STATE['jobs']), before + 2)
+        original = first if first['request_id'] == winner['request_id'] else second
+        self.assertEqual(self.dispatch(mid, original)[0], 202)
+        self.assertEqual(len(self.target.STATE['jobs']), before + 2)
+
+    def test_uncertain_default_delivery_cannot_be_replaced_with_new_id(self):
+        mid = self.received(); original = ForwardStore.finish_dispatch
+        def lost(store, recipient, operation, state, **kwargs):
+            if state == 'accepted': raise OSError('synthetic receipt loss')
+            return original(store, recipient, operation, state, **kwargs)
+        first = self.body()
+        with patch.object(ForwardStore, 'finish_dispatch', lost):
+            self.assertEqual(self.dispatch(mid, first)[0], 503)
+        before = len(self.target.STATE['jobs'])
+        self.assertEqual(self.dispatch(mid, self.body())[0], 409)
+        self.assertEqual(self.dispatch(mid, self.body(repeat_of=first['request_id']))[0], 409)
+        self.assertEqual(len(self.target.STATE['jobs']), before)
+        self.assertEqual(self.dispatch(mid, first)[0], 202)
+
     def test_recent_attempts_are_owned_read_only_and_preserve_model_after_packet_clear(self):
         mid = self.received(); path = '/api/inbox/' + mid + '/dispatches'
         self.assertEqual(self.call(path), (200, {'attempts': []}))
@@ -76,8 +109,8 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
         self.assertEqual(row['result']['job_id'], accepted['job_id'])
         self.assertEqual(row['delivery_state'], 'accepted')
         self.assertEqual(set(row), {'request_id', 'target_machine_id', 'target', 'model', 'delivery_state',
-                                    'created_at', 'code', 'error', 'result'})
-        second = self.body(model='default'); original = ForwardStore.finish_dispatch
+                                    'created_at', 'code', 'error', 'result', 'repeat_of', 'origin'})
+        second = self.body(model='default', repeat_of=body['request_id']); original = ForwardStore.finish_dispatch
         def lost_receipt(store, recipient, operation, state, **kwargs):
             if state == 'accepted': raise OSError('synthetic missing cloud acknowledgement')
             return original(store, recipient, operation, state, **kwargs)
@@ -230,7 +263,7 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
             self.assertEqual(self.target.STATE['threads'][result['thread_id']]['cwd'], str(folder))
             self.assertTrue(team.owns_thread('bob', share['id'], result['thread_id']))
             virtual = virtual_team_project_id(share['id'], 'claude')
-            body = self.body(target_machine_id=share['machine_id'], target={'kind': 'project', 'project_id': virtual})
+            body = self.body(target_machine_id=share['machine_id'], target={'kind': 'project', 'project_id': virtual}, repeat_of=result['request_id'])
             code, result = self.dispatch(mid, body); self.assertEqual(code, 202, result)
             self.assertEqual(self.target.STATE['threads'][result['thread_id']]['cwd'], str(folder))
 
@@ -335,7 +368,7 @@ class ForwardDispatchHTTPTests(unittest.TestCase):
         self.assertEqual(self.dispatch(mid, quick)[0], 403)
         home = self.target.STATE_FILE.parent / 'home'; home.mkdir()
         with patch.object(Path, 'home', return_value=home):
-            quick['request_id'] = uuid.uuid4().hex; quick['target']['provider'] = 'claude'
+            quick['request_id'] = uuid.uuid4().hex; quick['target']['provider'] = 'claude'; quick['repeat_of'] = result['request_id']
             code, created = self.dispatch(mid, quick)
         self.assertEqual(code, 202, created)
         self.assertTrue(team.owns_thread('bob', share['id'], created['thread_id']))
@@ -411,6 +444,20 @@ def browser_fixture():
         users = json.loads(case.workspaces.read_text())
         users['bob']['machines'].append({**users['bob']['machines'][0], 'id': 'mirror'})
         case.workspaces.write_text(json.dumps(users))
+        import super_agent
+        agent = super_agent.SuperAgentStore(case.workspaces.parent / 'browser-agent.sqlite3')
+        agent.set_config('bob', enabled=True, auto_reply=False)
+        routed_target = {'machine_id': 'receiver', 'machine_label': 'synthetic receiver',
+                         'project_id': '', 'project_name': 'synthetic target', 'thread_id': case.target_tid,
+                         'title': 'existing', 'provider': 'claude', 'running': True, 'model': 'default',
+                         'machine': {'base': 'http://127.0.0.1:' + str(case.target_server.server_port),
+                                     'token_file': target.STATE_FILE.parent / 'token'}}
+        for active in (
+            patch.object(case.fx.case.api_module.Handler, 'super_agent_store', agent),
+            patch.object(super_agent, 'collect_user_targets', return_value=([routed_target], [])),
+            patch.object(super_agent, 'call_router_llm', return_value={'action': 'route_thread', 'target_index': 1}),
+            patch.object(super_agent, 'call_summarizer_llm', side_effect=AssertionError('no real summarizer'))):
+            active.start(); case.addCleanup(active.stop)
         before = len(target.STATE['jobs'])
         print(json.dumps({'port': case.fx.case.api.server_port, 'mid': mid, 'thread': case.target_tid,
             'session': case.fx.case.api_module.Handler.session_store.create('bob', False)}), flush=True)
@@ -418,7 +465,7 @@ def browser_fixture():
             command = json.loads(line)
             if command['op'] == 'stop': break
             if command['op'] == 'new': mid = case.received()
-            print(json.dumps({'mid': mid, 'new_jobs': len(target.STATE['jobs'])-before,
+            print(json.dumps({'mid': mid, 'count': len(case.store.list_messages('bob')), 'new_jobs': len(target.STATE['jobs'])-before,
                 'attachments': [len(job.get('attachments', [])) for job in target.STATE['jobs'].values() if job.get('forward_delivery_id') or job.get('attachments')]}), flush=True)
     finally: case.doCleanups()
 

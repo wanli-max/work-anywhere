@@ -53,7 +53,7 @@ class Route:
 
 
 def selection(message_id, body):
-    if not isinstance(body, dict) or set(body) - {'request_id', 'target_machine_id', 'target', 'model'}:
+    if not isinstance(body, dict) or set(body) - {'request_id', 'target_machine_id', 'target', 'model', 'repeat_of'}:
         raise DispatchError(400, '续投参数无效，文件只能从收到的副本读取')
     operation = identifier(body.get('request_id'))
     machine, target, model = body.get('target_machine_id'), body.get('target'), body.get('model')
@@ -69,7 +69,9 @@ def selection(message_id, body):
     elif not isinstance(value, str) or not UUID.fullmatch(value): raise DispatchError(400, '目标标识无效')
     if model is not None and (not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', model)):
         raise DispatchError(400, '目标模型无效')
-    return operation, {'message_id': message_id, 'machine_id': machine, 'target': target, 'model': model}
+    wanted = {'message_id': message_id, 'machine_id': machine, 'target': target, 'model': model}
+    if 'repeat_of' in body: wanted['repeat_of'] = identifier(body['repeat_of'])
+    return operation, wanted
 
 
 def authorized_target(handler, machine, target, route):
@@ -203,21 +205,75 @@ def execute(handler, store, attempt, *, post=False):
         raise
 
 
-def dispatch(handler, body, message_id, store):
+def dispatch(handler, body, message_id, store, *, origin='manual', agent_target=None):
     operation, wanted = selection(message_id, body); user = handler.workspace()[0]
     prior = store.dispatch_attempt(user, operation)
     if prior:
         if prior['fingerprint'] != fingerprint(wanted): raise DispatchError(409, '同一续投操作不能更改消息、机器或目标', uncertain=prior['state'] == 'uncertain')
+        # Reclaim a known rejection atomically before it can compete with a new
+        # operation. Accepted receipts remain immutable replay-only records.
+        if prior['state'] == 'rejected':
+            prior = store.begin_dispatch(user, operation, message_id, wanted, prior['target'], prior['route_binding'],
+                                         lambda *_: (_ for _ in ()).throw(AssertionError('existing operation must not rebuild')))
         return execute(handler, store, prior, post=True)
     machine, _, error = handler.machine_target(wanted['machine_id'])
     if error: raise DispatchError(error[0], error[1].get('error', '目标机器不可用'))
     route = Route(machine); instance = route.capabilities()
     resolved, provider = authorized_target(handler, machine, wanted['target'], route)
     record = {'machine_id': wanted['machine_id'], 'logical': wanted['target'], 'resolved': resolved,
-              'instance_id': instance, 'provider': provider, 'model': wanted['model']}
+              'instance_id': instance, 'provider': provider, 'model': wanted['model'],
+              'origin': origin, 'repeat_of': wanted.get('repeat_of')}
+    if agent_target is not None:
+        record['agent_target'] = {key: agent_target[key] for key in (
+            'machine_id', 'machine_label', 'project_id', 'project_name', 'thread_id', 'title',
+            'provider', 'prior_assistant_id') if key in agent_target}
+        record['provider'] = provider or record['agent_target'].get('provider')
     attempt = store.begin_dispatch(user, operation, message_id, wanted, record, route.binding,
         lambda message, assets, delivery: build_packet(message, assets, delivery, resolved, instance, wanted['model']))
     return execute(handler, store, attempt, post=True)
+
+
+def automatic(handler, message_id, target, kind, store):
+    """Use one durable operation across router retries; never trust a new model decision on resume."""
+    user = handler.workspace()[0]
+    operation = hashlib.sha256(('automatic-forward\0' + user + '\0' + message_id).encode()).hexdigest()[:32]
+    prior = store.dispatch_attempt(user, operation)
+    if prior:
+        record = prior['target']
+        if record.get('origin') != 'auto':
+            raise DispatchError(409, '此消息的操作身份已有其他用途，未重复自动分派', uncertain=True)
+        body = {'request_id': operation, 'target_machine_id': record['machine_id'], 'target': record['logical']}
+        if record.get('model') is not None: body['model'] = record['model']
+        data = dispatch(handler, body, message_id, store, origin='auto')
+        return {'result': data, 'target': record.get('agent_target') or {'machine_id': record['machine_id']},
+                'action': 'routed' if record['logical']['kind'] == 'thread' else 'new_thread'}
+    if target is None:
+        if any(row['state'] != 'rejected' for row in store.message_dispatches(user, message_id)):
+            raise DispatchError(409, '此消息已有其他交付操作，未重复自动分派', uncertain=True)
+        return None
+    machine_id = target['machine_id']
+    if kind == 'thread': logical = {'kind': 'thread', 'thread_id': target['thread_id']}
+    elif kind == 'project' and not target.get('virtual_team'):
+        logical = {'kind': 'project', 'project_id': target['project_id']}
+    else:
+        provider = target.get('provider')
+        if provider not in ('codex', 'claude', 'gemini'):
+            machine, _, error = handler.machine_target(machine_id)
+            if error: raise DispatchError(error[0], '目标机器不可用')
+            code, catalog = Route(machine).request('/projects', limit=32 * 1024 * 1024)
+            if code != 200: raise DispatchError(code, '无法确认目标工具，未仅交付正文')
+            provider = catalog.get('provider')
+            if provider == 'multi':
+                ready = [item.get('id') for item in catalog.get('providers', [])
+                         if isinstance(item, dict) and item.get('ready') is True and item.get('id') in ('codex', 'claude', 'gemini')]
+                provider = 'codex' if 'codex' in ready else next(iter(ready), None)
+            if provider not in ('codex', 'claude', 'gemini'): raise DispatchError(501, '目标工具未就绪，未仅交付正文')
+        target = {**target, 'provider': provider}
+        logical = {'kind': 'quick', 'provider': provider}
+    body = {'request_id': operation, 'target_machine_id': machine_id, 'target': logical}
+    if isinstance(target.get('model'), str) and target['model']: body['model'] = target['model']
+    data = dispatch(handler, body, message_id, store, origin='auto', agent_target=target)
+    return {'result': data, 'target': target, 'action': 'routed' if kind == 'thread' else 'new_thread'}
 
 
 def history(handler, message_id, store):
@@ -226,6 +282,7 @@ def history(handler, message_id, store):
         {'request_id': row['request_id'], 'target_machine_id': row['target']['machine_id'],
          'target': row['target']['logical'], 'model': row['target'].get('model'),
          'delivery_state': row['state'], 'created_at': row['created'],
+         'repeat_of': row['target'].get('repeat_of'), 'origin': row['target'].get('origin', 'manual'),
          'code': row['code'],
          # Bridge error text may contain private paths; recovery uses a neutral label.
          'error': '' if row['state'] == 'accepted' else 'Delivery is not yet confirmed',
