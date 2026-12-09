@@ -4681,6 +4681,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function consumeAcceptedDraft(request){
     if(request._draftConsumed)return;request._draftConsumed=true;
+    if(request.preserveDraft)return;
     try{clearSentImages(request)}catch{}
     if(!submissionCurrent(request))return;
     const field=$(request.source?.editor||(request.kind==='new'&&!request.continueFrom?'newTask':'reply'));
@@ -5323,7 +5324,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('quickReply').addEventListener('keydown',event=>{if(isSendKey(event)){event.preventDefault();if($('quickReply').value.trim())void sendQuickChat()}});
   // Cross-user forwarding & homepage inbox.
   let inboxMessages=[],inboxUnread=0,activeInboxMsg=null,inboxUsersCache=null;
-  const inboxDeliveries=new Map(),inboxMachineProjects=new Map();let inboxDeliveryBusy=false,inboxDeliveryEpoch=0,inboxTargetChoices=new Map(),inboxTargetsLoading=false,inboxTargetsEpoch=0;
+  const inboxDeliveries=new Map(),inboxMachineProjects=new Map();let inboxDeliveryBusy=false,legacyInboxBusy=false,inboxDeliveryEpoch=0,inboxTargetChoices=new Map(),inboxTargetsLoading=false,inboxTargetsEpoch=0;
   let superAgentCfg={enabled:true,auto_reply:true,allow_new_thread:true,rules:''},superAgentSummaries=[],inboxPollTimer=null;
   function renderInboxBadge(){
     $('inboxBadge').textContent=inboxUnread>99?'99+':String(inboxUnread);
@@ -5688,11 +5689,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function renderInboxDelivery(){
     const state=inboxDeliveryState(),structured=activeInboxMsg?.forward_package?.version===1;
-    const loading=inboxTargetsLoading||structured&&(!state||state.loading),attempt=state?.attempt,locked=loading||inboxDeliveryBusy||!!attempt&&attempt.delivery_state!=='rejected';
+    const loading=inboxTargetsLoading||structured&&(!state||state.loading),attempt=state?.attempt,locked=loading||inboxDeliveryBusy||legacyInboxBusy||!!attempt&&attempt.delivery_state!=='rejected';
     for(const id of ['inboxTargetMachine','inboxTargetThread','inboxTargetModel'])$(id).disabled=locked;
     for(const id of ['inboxClose','inboxBack','inboxDelete','inboxAutoRoute'])$(id).disabled=inboxDeliveryBusy;
-    $('inboxDispatch').disabled=loading||inboxDeliveryBusy||attempt?.delivery_state==='accepted'||!$('inboxTargetThread').value;
-    $('inboxDispatch').textContent=inboxDeliveryBusy?'正在交付…':attempt?.delivery_state==='accepted'?'已交付':attempt&&attempt.delivery_state!=='rejected'?'核对后重试同一操作':'发送到会话执行';
+    $('inboxDispatch').disabled=loading||inboxDeliveryBusy||legacyInboxBusy||attempt?.delivery_state==='accepted'||!$('inboxTargetThread').value;
+    $('inboxDispatch').textContent=legacyInboxBusy?'发送中…':inboxDeliveryBusy?'正在交付…':attempt?.delivery_state==='accepted'?'已交付':attempt&&attempt.delivery_state!=='rejected'?'核对后重试同一操作':'发送到会话执行';
     $('inboxDeliveryCheck').hidden=!attempt||inboxDeliveryBusy||attempt.delivery_state==='accepted';
     const open=$('inboxDeliveryOpen');open.hidden=!attempt?.result?.thread_id;if(!open.hidden)open.href='/?thread='+encodeURIComponent(attempt.result.thread_id)+'&machine='+encodeURIComponent(attempt.target_machine_id);else open.removeAttribute('href');
     $('inboxDeliveryAgain').hidden=!attempt||!['accepted','rejected'].includes(attempt.delivery_state)||inboxDeliveryBusy;
@@ -5948,31 +5949,53 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }catch(error){$('inboxError').textContent='删除失败：'+error.message}
   };
   $('inboxDispatch').onclick=async()=>{
-    if(!activeInboxMsg||inboxDeliveryBusy)return;
+    if(!activeInboxMsg||inboxDeliveryBusy||legacyInboxBusy)return;
     if(activeInboxMsg.forward_package?.version===1){await sendInboxPackage();return}
     const choice=inboxTargetChoices.get($('inboxTargetThread').value);if(!choice)return;
     const targetId=choice.target.kind==='quick'?'__quick_chat__':choice.target.thread_id,msg=activeInboxMsg;
     if(choice.target.kind==='project'){$('inboxError').textContent='旧版文字消息请选择已有会话或普通会话';return}
     if(msg.forward_package?.assets?.length){$('inboxError').textContent='此消息包含附件，完整附件交付接口尚未就绪，请勿只发送正文';return}
     const text=(msg.note?'【来自 '+msg.from+' 的转发】'+msg.note+'\n\n':'【来自 '+msg.from+' 的转发】\n')+msg.text;
+    const origin={machine:currentMachine,epoch:machineEpoch,thread:selectedThread?.id||null};
+    const currentOrigin=()=>currentMachine===origin.machine&&machineEpoch===origin.epoch&&(selectedThread?.id||null)===origin.thread;
+    const sameMessage=()=>activeInboxMsg?.id===msg.id;
+    const model=$('inboxTargetModel').value.trim();
+    const request={kind:targetId==='__quick_chat__'?'new':'reply',threadId:targetId==='__quick_chat__'?null:targetId,
+      projectName:'普通对话',text,model,preserveDraft:true,
+      source:{machine:choice.machine,epoch:origin.epoch,thread:origin.thread}};
+    const notice=message=>{if(sameMessage()&&$('inboxDialog').open)$('inboxError').textContent=message;
+      else if(currentOrigin())composeError(message);else acceptedViewFailure(request)};
+    legacyInboxBusy=true;
     $('inboxError').textContent='';$('inboxDispatch').disabled=true;$('inboxDispatch').textContent='发送中…';
     try{
-      if(targetId==='__quick_chat__'){
-        const provider=choice.target.provider,model=$('inboxTargetModel').value.trim();
-        const data=await api('/api/codex/quick-chat',{machine:choice.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode:'immediate',provider,...(model?{model}:{})})});
-        $('inboxDialog').close();
-        await afterSubmit(data,{kind:'new',projectName:'普通对话',text,model});
-      }else{
-        const found=findThread(targetId,choice.machine);
-        if(!found)throw new Error('找不到所选会话');
-        const mode=isRunning(found.thread)?'queue':'immediate';
-        const data=await api('/api/codex/threads/'+found.thread.id+'/turns',{machine:found.thread._machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true,mode})});
-        $('inboxDialog').close();
-        await openThread(found.project,found.thread);
-        await afterSubmit(data,{kind:'reply',threadId:found.thread.id,projectName:found.project.name,title:found.thread.title,text});
+      let found=null;
+      // The destination picker can contain sessions absent from the current sidebar.
+      const inventory=inboxMachineProjects.get(choice.machine),tagged=inventory?tagMachineProjects(choice.machine,inventory.data):[];
+      if(targetId!=='__quick_chat__'){
+        for(const project of tagged){const thread=(project.threads||[]).find(item=>item.id===targetId);if(thread){found={project,thread};break}}
+        found??=findThread(targetId,choice.machine);
+        if(!found)throw Object.assign(new Error('找不到所选会话，请重新读取目标列表'),{status:404});
+        request.projectName=found.project.name;request.title=found.thread.title;request.source.projectId=found.project.id;
       }
-    }catch(error){$('inboxError').textContent='转发到会话失败：'+error.message}
-    finally{$('inboxDispatch').disabled=false;$('inboxDispatch').textContent='发送到会话执行'}
+      const path=targetId==='__quick_chat__'?'/api/codex/quick-chat':'/api/codex/threads/'+targetId+'/turns';
+      const body={text,confirmed:true,mode:found&&isRunning(found.thread)?'queue':'immediate',...(model?{model}:{}),
+        ...(targetId==='__quick_chat__'?{provider:choice.target.provider}:{})};
+      const data=await api(path,{machine:choice.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      recordAcceptedSubmission(data,request);
+      if(!currentOrigin()||!sameMessage()||!$('inboxDialog').open){followInBackground(data,request);return}
+      $('inboxDialog').close();
+      if(inventory&&!machinePayloads.has(choice.machine))machinePayloads.set(choice.machine,{data:inventory.data,projects:tagged,offline:false});
+      activateThreadMachine(choice.machine);
+      const epoch=machineEpoch;
+      if(found)await openThread(found.project,found.thread);
+      if(currentMachine!==choice.machine||machineEpoch!==epoch||(found&&selectedThread?.id!==targetId)){followInBackground(data,request);return}
+      request.source={...request.source,epoch:machineEpoch,thread:selectedThread?.id||null};
+      await afterSubmit(data,request);
+    }catch(error){
+      if(request.accepted)notice('消息已受理，正在恢复执行状态；请勿重复发送。');
+      else if(currentOrigin()&&sameMessage())$('inboxError').textContent=submissionFailure(error);
+    }
+    finally{legacyInboxBusy=false;renderInboxDelivery()}
   };
   // Restore the conversation after the controls it renders have initialized.
   // Start in CLI mode when the last answer came from a CLI workspace, even when its list was too large to cache.
