@@ -34,6 +34,22 @@ class CLIQueueEditTests(unittest.TestCase):
     def payload(self, text='  new original  ', version=0):
         return {'thread_id': self.case.thread, 'version': version, 'text': text}
 
+    def test_plain_job_rejects_blank_and_oversize_text_without_mutation(self):
+        code, raw, _ = self.case.call(self.case.base + '/turns?machine=host/device', {
+            'text': 'plain queued task', 'confirmed': True, 'mode': 'queue'})
+        self.assertEqual(code, 202)
+        job = json.loads(raw)
+        path = '/api/codex/jobs/' + job['job_id'] + '/edit?machine=host/device'
+        durable = self.case.b.STATE_FILE.read_bytes()
+        for text in ('', ' \n\t ', 'x' * 32001, '中' * 11000):
+            code, raw, _ = self.case.call(path, {'thread_id': self.case.thread, 'version': 0, 'text': text})
+            self.assertEqual(code, 400, raw)
+            self.assertEqual(self.case.b.STATE_FILE.read_bytes(), durable)
+            self.assertEqual(self.case.b.user_text(self.case.b.STATE['jobs'][job['job_id']]), 'plain queued task')
+        code, raw, _ = self.case.call(path, {'thread_id': self.case.thread, 'version': 0, 'text': 'valid retry'})
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)['version'], 1)
+
     def test_gemini_cli_queue_edit_uses_saved_plain_text(self):
         b = self.case.b
         b.GEMINI = True
