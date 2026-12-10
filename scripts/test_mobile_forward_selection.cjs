@@ -6,8 +6,8 @@ const tid = '11111111-1111-4111-a111-111111111111';
 const job = 'a'.repeat(32);
 const syntheticImage=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAUAAAAC0CAIAAABqhmJGAAACJ0lEQVR4nO3TQQ0AIBDAsPOEJ9QiCg98yJImFbDPZu0DRM33AuCZgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEHYBsd3XWIj4MQYAAAAASUVORK5CYII=','base64');
 
-async function openCodex(browser, width=1280, desktop=false) {
-  const page = await browser.newPage({ viewport: { width, height: 844 } });
+async function openCodex(browser, width=1280, desktop=false, touch=false) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch:touch });
   page.setDefaultTimeout(3000);
   const text = '继续分析';
   const messages = [{ id: 'earlier', role: 'user', text }, { id: 'answer', role: 'assistant', text: '上一轮完成' }];
@@ -167,4 +167,57 @@ async function checkImagePointer(browser,width){
   fs.mkdirSync('artifacts/forward-image-actions',{recursive:true});await page.screenshot({path:'artifacts/forward-image-actions/actions-'+width+'.png'});
  }finally{releaseImage?.();await page.close()}
 }
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390]){await checkSelection(browser,width);await checkSelection(browser,width,true);await checkCachedStartup(browser,width);await checkCachedStartup(browser,width,true);await checkNotificationMachine(browser,width);await checkPointerRefresh(browser,width);await checkImagePointer(browser,width)}console.log('PASS desktop/CLI at 1280/390: selection, ordered bundle, cancel/retry, cached startup, late same-target notification, same-UUID routing and pointer clicks during regroup/image completion')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+async function checkPrecedingImage(browser,width){
+ const {page,state,messages}=await openCodex(browser,width,true);let release;
+ try{
+  state.imageHold=new Promise(resolve=>release=resolve);
+  messages[0].text='Previous image';messages[0].attachments=[{id:'d'.repeat(32),kind:'image',name:'previous.png',mime_type:'image/png',size:syntheticImage.length,sha256:'0'.repeat(64)}];
+  messages.splice(1,0,...Array.from({length:18},(_,i)=>({id:'filler-'+i,role:'user',text:'Earlier long message '+i+'\n'+('Context line\n'.repeat(4))})));
+  await page.evaluate(()=>loadHistory(false,true));
+  await page.locator('[data-message-id="earlier"] img').evaluate(img=>{img.loading='eager'});
+  const button=page.locator('[data-message-id="answer"] .forward-message');await button.scrollIntoViewIfNeeded();
+  const box=await button.boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();release();
+  await page.waitForFunction(()=>document.querySelector('[data-message-id="earlier"] img')?.naturalWidth===320);
+  const after=await button.boundingBox();await page.mouse.up();
+  assert(after&&Math.abs(after.y-box.y)>50,'fixture must move the action during the press');
+  assert.equal(await page.locator('.forward-select:checked').count(),1,'preceding image completion must not swallow selection');
+ }finally{release?.();await page.close()}
+}
+async function checkActionInputs(browser,width){
+ const {page}=await openCodex(browser,width,true);
+ try{
+  const button=page.locator('[data-message-id="answer"] .forward-message');
+  await button.evaluate(node=>Promise.all(node.closest('.chat').getAnimations().map(a=>a.finished)));
+  const box=await button.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-40,y);await page.mouse.move(x,y);await page.mouse.up();
+  assert.equal(await page.locator('.forward-select:checked').count(),0,'dragging away then returning must not activate');
+  for(const key of ['Enter','Space']){
+   await button.press(key);assert.equal(await page.locator('.forward-select:checked').count(),1,'keyboard '+key+' still activates');
+   await page.locator('#forwardSelectionCancel').click();
+  }
+  await page.mouse.move(x,y);await page.mouse.down();
+  await button.dispatchEvent('pointercancel',{pointerId:1,isPrimary:true,pointerType:'mouse'});
+  await page.mouse.up();
+  assert.equal(await page.locator('.forward-select:checked').count(),0,'cancelled pointer must not activate');
+  await button.click();assert.equal(await page.locator('.forward-select:checked').count(),1,'next normal click recovers after cancel');
+ }finally{await page.close()}
+}
+async function checkTouchInputs(browser){
+ const {page,messages}=await openCodex(browser,390,true,true);
+ try{
+  messages.splice(1,0,...Array.from({length:20},(_,i)=>({id:'touch-'+i,role:'user',text:'Touch scroll '+i+'\n'+('Context line\n'.repeat(4))})));
+  await page.evaluate(()=>loadHistory(false,true));
+  const button=page.locator('[data-message-id="answer"] .forward-message');
+  await button.tap();assert.equal(await page.locator('.forward-select:checked').count(),1,'touch tap activates selection');
+  await page.locator('#forwardSelectionCancel').click();
+  await button.scrollIntoViewIfNeeded();const box=await button.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  const beforeScroll=await page.locator('#history').evaluate(node=>node.scrollTop);
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  for(let i=1;i<=5;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y+20*i}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.waitForFunction(top=>Math.abs(document.getElementById('history').scrollTop-top)>10,beforeScroll);
+  assert.equal(await page.locator('.forward-select:checked').count(),0,'touch scroll from action button must not activate');
+ }finally{await page.close()}
+}
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390]){await checkSelection(browser,width);await checkSelection(browser,width,true);await checkCachedStartup(browser,width);await checkCachedStartup(browser,width,true);await checkNotificationMachine(browser,width);await checkPointerRefresh(browser,width);await checkImagePointer(browser,width);await checkPrecedingImage(browser,width);await checkActionInputs(browser,width)}await checkTouchInputs(browser);console.log('PASS desktop/CLI at 1280/390: selection, ordered bundle, cancel/retry, cached startup, late same-target notification, same-UUID routing and pointer clicks during regroup/own and preceding image completion, drag/cancel, keyboard and touch')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
