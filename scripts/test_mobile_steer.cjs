@@ -146,12 +146,28 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  }
  await page.setViewportSize({width:1280,height:900});await page.fill('#reply','');
 
- // An idle session: 发送 starts a turn as before.
+ // The list can still say idle after a Claude turn has started on the server.
  await open(page,idle);await page.waitForSelector('[data-message-id="a1"]');
- await page.fill('#reply','新的一轮');
- assert.equal(await sendText(page),'发送');
- await page.click('#send');await page.waitForFunction(()=>document.querySelector('#reply').value==='');
- assert.equal(posts.at(-1).body.mode,'queue','an idle session gets exactly what it got before');
+ const acceptRunning=(id,mid)=>(body)=>body.mode==='steer'?steered(id,mid)():{status:202,json:{job_id:'b'.repeat(32),thread_id:id,status:'waiting'}};
+ answer=acceptRunning(idle,'late-list');
+ await page.fill('#reply','状态列表还没更新');await page.locator('#reply').press('Enter');
+ await page.waitForFunction(()=>document.querySelector('#reply').value==='');
+ assert.equal(posts.at(-1).body.mode,'steer','Claude decides whether its turn is still writable');
+ await page.waitForSelector('[data-message-id="local:steer:late-list"]');
+
+ // Confirmation mode lets the user keep their insertion preference or explicitly queue this message.
+ await page.click('#settingsButton');await page.locator('input[name="sendMode"][value="confirm"]').check();await page.click('#settingsClose');
+ await open(page,busy);await page.fill('#reply','核对后直接插入');await page.click('#send');
+ assert.equal(await page.locator('#deliveryModes input:checked').inputValue(),'steer');
+ assert.equal(await page.locator('#deliveryModes input:checked + span').innerText(),'直接插入');
+ answer=acceptRunning(busy,'confirmed');await page.click('#confirmSend');
+ await page.waitForSelector('[data-message-id="local:steer:confirmed"]');
+ assert.equal(posts.at(-1).body.mode,'steer');
+ await page.fill('#reply','这条单独排队');await page.click('#send');await page.locator('#deliveryModes input[value="queue"]').check();
+ answer=()=>({status:202,json:{job_id:'e'.repeat(32),thread_id:busy,status:'waiting'}});
+ await page.click('#confirmSend');await page.waitForFunction(()=>!document.querySelector('#confirmDialog').open);
+ assert.equal(posts.at(-1).body.mode,'queue');
+ await page.click('#settingsButton');await page.locator('input[name="sendMode"][value="fast"]').check();await page.click('#settingsClose');
 
  // Gemini cannot take a message into a running turn: 排队发送 as before.
  await page.evaluate(()=>{document.querySelector('#providerSwitch [data-provider="gemini"]')?.click()});
@@ -193,6 +209,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.close();
 
  assert.deepEqual(errors,[]);
- console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or as queued when the bridge queued it; a stop preserves it; old bridges fall back to queue); Gemini and 排队 queue; idle sessions unchanged; setting kept across reload and sign-out; not on the desktop workspace');
+ console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or as queued when the bridge queued it; a stop preserves it; old bridges fall back to queue); Gemini and 排队 queue; Claude uses live bridge state even with an idle listing; confirmation can steer or queue; setting kept across reload and sign-out; not on the desktop workspace');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});

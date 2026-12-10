@@ -1,7 +1,7 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 // On the CLI workspace (bridge reports provider 'multi') the composer sends straight away:
-// no confirmation dialog, queued on an idle session (into a running turn: test_mobile_steer.cjs), and errors
+// no confirmation dialog, the bridge handles an idle or running Claude turn, and errors
 // show above the box instead of alert().
 (async()=>{
  const browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),headless:true});
@@ -15,7 +15,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  const listing={provider:'multi',device:'217',providers:[{id:'claude',name:'Claude Code',ready:true},{id:'codex',name:'Codex',ready:true},{id:'gemini',name:'Gemini',ready:true}],projects:[
   {id:'claude-mat',name:'mat_llm',provider:'claude',root:'/home/u/mat_llm',threads:[
    {id:idle,title:'Idle chat',provider:'claude',model:'sonnet',status:{type:'idle'},runtime_phase:'idle',queued_count:0,updated_at:300},
-   {id:busy,title:'Busy chat',provider:'claude',model:'sonnet',status:{type:'active'},runtime_phase:'running',queued_count:0,updated_at:400},
+   {id:busy,title:'Busy chat',provider:'claude',model:'sonnet',status:{type:'active'},runtime_phase:'running',queued_count:0,can_stop_current:true,interrupt_control:{job_id:'a'.repeat(32),turn_id:'turn-1'},updated_at:400},
    {id:local,title:'Terminal chat',provider:'claude',model:'sonnet',status:{type:'active'},runtime_phase:'running',queued_count:0,updated_at:350,external_active:true}]}]};
  const models={models:[{id:'default',name:'Claude 默认',provider:'claude'},{id:'sonnet',name:'Sonnet',provider:'claude'},{id:'gpt-test',name:'GPT test',provider:'codex'}]};
  await page.route('**/*',async route=>{
@@ -60,7 +60,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(await confirmOpen(),false,'sending never opens the confirmation dialog');
  assert.equal(posts.length,1);
  assert.equal(posts[0].path,'/api/codex/threads/'+idle+'/turns');
- assert.deepEqual(posts[0].body,{text:'把测试也跑一遍',confirmed:true,model:'sonnet',mode:'queue'});
+ assert.deepEqual(posts[0].body,{text:'把测试也跑一遍',confirmed:true,model:'sonnet',mode:'steer'});
  assert.equal(await page.inputValue('#reply'),'');
 
  // A running session: an empty box's button stops it (typing turns it into 排队发送, see test_mobile_stop.cjs).
@@ -232,6 +232,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.click('#newCancel');
  assert.deepEqual(dialogs,[],'no browser dialogs');
  assert.deepEqual(errors,[]);
- console.log('PASS: CLI composer sends without confirmation, queues on idle sessions, shows errors inline; 新建会话 picks tool, project, model and a name in one step and sends nothing');
+ console.log('PASS: CLI composer sends without confirmation, sends the Claude preference on idle listings, shows errors inline; 新建会话 picks tool, project, model and a name in one step and sends nothing');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});
