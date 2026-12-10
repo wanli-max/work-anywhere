@@ -1385,7 +1385,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         <div class="goal-card-top"><span id="goalStatusPill" class="goal-pill" role="status"></span><button id="goalObjectiveText" class="goal-objective" type="button" aria-label="查看目标详情" aria-expanded="false" aria-controls="goalDetails"><span id="goalSummaryText"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><div class="goal-actions"><button id="goalEditBtn" class="secondary " type="button" aria-label="修改目标" title="修改目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="goalToggleBtn" class="secondary " type="button" aria-label="暂停目标" title="暂停目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg></button><button id="goalContinueBtn" class="secondary hidden" type="button" aria-label="继续推进目标" title="继续推进目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l11 7-11 7Z"/></svg></button><button id="goalClearBtn" class="secondary goal-clear" type="button" aria-label="清除目标" title="清除目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button></div></div>
         <div id="goalDetails" class="goal-details" role="region" aria-label="目标详情" hidden><div id="goalFullObjective"></div><div id="goalStats" class="goal-stats"></div><div id="goalRuntimeText" class="goal-stats" role="status"></div><button id="goalRefreshBtn" class="secondary " type="button" aria-label="刷新目标状态" title="刷新目标状态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M18 18A8 8 0 0 1 4 12"/></svg></button></div>
       </section>
-      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
+      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small><div id="attachmentCodexModes"><hr><button id="attachmentGoal" type="button" role="menuitem">◎ Goal · 目标模式</button><button id="attachmentPlan" type="button" role="menuitem" disabled aria-describedby="attachmentPlanHint">☷ Plan mode · 计划模式</button><small id="attachmentPlanHint">当前桥接尚未接入原生计划模式切换</small></div><hr><button id="attachmentPlugins" type="button" role="menuitem">⊞ Add plugins</button></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
       <select id="modelSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="" disabled>读取模型…</option></select>
       <div class="hint" id="jobStatus">可以用手机输入法的语音输入；发送前会显示确认。</div>
     </div>
@@ -3792,7 +3792,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     finally{projectBusy=false;scheduleSync()}
   }
   async function openThread(project,thread){
-    clearForwardSelection();
+    clearForwardSelection();closeAttachmentMenu();
     cancelRewrite();hideSlashMenu();
     // The desktop workspace lists several machines' sessions: opening one moves to its machine. The CLI lists one machine's.
     const targetMachine=thread?._machine??project?._machine??currentMachine;
@@ -3800,6 +3800,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     pendingNewJobId=null;pendingNewThreadId=null;selectedProject=project;selectedThread=thread;sessionStorage.setItem(machineKey('working996-thread'),thread.id);$('shell').classList.add('chat-open');highlightActiveThread(thread.id);if(cliMode())renderBackLabel();await showThread()}
   async function showThread(clearDraft=true){
     if(!selectedThread)return;
+    closeAttachmentMenu();if($('pluginsDialog').open)$('pluginsDialog').close();
     configureProvider({provider:selectedThread.provider});
     historyVersion++;startEvents();renderActivity();clearAttachedMentions();renderGoalCard(selectedThread.goal||null);void refreshThreadGoal(selectedThread.id);void loadCapabilities(false);
     refreshModelPicker();void loadModels();
@@ -4435,7 +4436,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('activityDialog').addEventListener('click',event=>{if(event.target!==$('activityDialog'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()});
   $('older').onclick=()=>loadHistory(true);$('refresh').onclick=()=>loadProjects(false);$('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
   // Going back to the list closes the conversation, so a later refresh or page reload stays on the list.
-  function leaveThread(){cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;renderGoalCard(null);composeError('');sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
+  function leaveThread(){closeAttachmentMenu();cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;renderGoalCard(null);composeError('');sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
   $('newButton').onclick=()=>{if(cliMode()){newTool=workspaceTools.includes(activeProvider)?activeProvider:(workspaceTools[0]||null);newRoot=selectedThread?selectedProject?.root||null:null;$('newModel').value='';newError(projects.length||!$('manageProjects').classList.contains('hidden')?'':'电脑尚未连接');fillNewDialog();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal();return}if(!visibleProjects().length){alert('电脑尚未连接');return}refreshNewProjects();const list=visibleProjects().filter(p=>!p.plain_chat);if(list.length)$('newProject').value=list.some(p=>projectOptionKey(p)===projectOptionKey(selectedProject))?projectOptionKey(selectedProject):projectOptionKey(list[0]);configureProvider({provider:workspaceProvider==='multi'?activeProvider:workspaceProvider});$('newDialog').showModal()};
   $('newClear').onclick=()=>{if($('newReview').disabled)return;const field=newField();field.value='';newError('');field.focus()};
   let projectMode='create', directoryPath='', directoryVersion=0, projectTargetMachine='';
@@ -4664,12 +4665,31 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // Fixed overlays must not inherit the composer's backdrop-filter containing block.
   document.body.append($('attachmentMenu'));
   function closeAttachmentMenu(focus=false){$('attachmentMenu').classList.add('hidden');$('attachmentAdd').setAttribute('aria-expanded','false');if(focus)$('attachmentAdd').focus({preventScroll:true})}
+  function positionAttachmentMenu(){
+    const menu=$('attachmentMenu'),rect=$('attachmentAdd').getBoundingClientRect();
+    const above=rect.top-16,below=innerHeight-rect.bottom-16;
+    menu.style.maxHeight=Math.max(44,Math.max(above,below))+'px';menu.style.overflowY='auto';
+    const height=menu.getBoundingClientRect().height;
+    menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';
+    menu.style.top=Math.max(8,Math.min(above>=height||above>=below?rect.top-height-8:rect.bottom+8,innerHeight-height-8))+'px';
+  }
+  $('attachmentMenu').addEventListener('keydown',event=>{
+    if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+    const items=[...$('attachmentMenu').querySelectorAll('button')].filter(item=>!item.disabled&&item.getClientRects().length);
+    if(!items.length)return;event.preventDefault();
+    const index=items.indexOf(document.activeElement),next=event.key==='Home'?0:event.key==='End'?items.length-1:(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
+    items[next].focus({preventScroll:true});items[next].scrollIntoView({block:'nearest'});
+  });
+  $('attachmentGoal').onclick=()=>{closeAttachmentMenu();void openGoalDialog()};
+  $('attachmentPlugins').onclick=()=>{closeAttachmentMenu();if(!isCodexThread()){composeError((providerNames[selectedThread?.provider]||'当前后端')+' 的插件目录尚未接入当前桥接；没有查询或引用 Codex 插件。');return}void openPluginsDialog()};
   $('attachmentAdd').onclick=()=>{
     if(!$('attachmentMenu').classList.contains('hidden')){closeAttachmentMenu();return}
     const supported=!!navigator.mediaDevices?.getDisplayMedia;$('attachmentScreenshot').disabled=!supported||screenshotBusy;
     $('attachmentScreenshotHint').textContent=supported?'选择屏幕、窗口或标签页；仅截一张':'此浏览器不支持截图，可用系统截图后粘贴或上传照片';
+    $('attachmentCodexModes').hidden=!isCodexThread();
+    $('attachmentGoal').disabled=!isCodexThread();
     closeModelMenu(false);const menu=$('attachmentMenu');menu.classList.remove('hidden');$('attachmentAdd').setAttribute('aria-expanded','true');
-    const anchor=$('imageAttachments').classList.contains('hidden')?$('reply').closest('.composer'):$('imageAttachments');const rect=anchor.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,rect.top-menu.offsetHeight-8)+'px';$('attachmentPhoto').focus({preventScroll:true});
+    positionAttachmentMenu();$('attachmentPhoto').focus({preventScroll:true});
   };
   document.addEventListener('click',event=>{if(!event.target.closest('.attachment-picker,.attachment-menu'))closeAttachmentMenu()});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!$('attachmentMenu').classList.contains('hidden')){event.preventDefault();closeAttachmentMenu(true)}});
@@ -6606,15 +6626,19 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     add(p.invocable?'可直接引用':'暂不可调用',p.invocable?'ok':'warn');
     return wrap;
   }
+  let pluginDialogContext=null,pluginSearchGeneration=0,pluginDetailGeneration=0;
+  function pluginContextCurrent(ctx){return Boolean(ctx)&&pluginDialogContext===ctx&&goalCurrent(ctx)&&$('pluginsDialog').open}
   async function searchPlugins(){
-    const q=$('pluginSearchInput').value.trim(),scope=$('pluginSearchScope').value,list=$('pluginList'),epoch=machineEpoch;
+    const q=$('pluginSearchInput').value.trim(),scope=$('pluginSearchScope').value,list=$('pluginList'),ctx=pluginDialogContext,generation=++pluginSearchGeneration;
+    const current=()=>pluginContextCurrent(ctx)&&generation===pluginSearchGeneration;
+    if(!current())return;
     $('pluginsError').textContent='';$('pluginsWarning').textContent='';
     list.textContent='正在搜索插件…';$('pluginSearchBtn').disabled=true;
     try{
       const params=new URLSearchParams({q,scope,limit:'25'});
-      if(selectedProject?.root)params.set('cwd',selectedProject.root);
-      const data=await api('/api/codex/plugins/search?'+params.toString());
-      if(epoch!==machineEpoch)return;
+      if(ctx.cwd)params.set('cwd',ctx.cwd);
+      const data=await api('/api/codex/plugins/search?'+params.toString(),{machine:ctx.machine});
+      if(!current())return;
       if(data.search_warning)$('pluginsWarning').textContent=data.search_warning;
       const plugins=data.plugins||[];
       if(!plugins.length){list.textContent=q?'未找到匹配的插件（本机已安装 '+data.installed_count+' 个插件）':'当前设备暂无已安装插件，可输入关键词搜索远程目录';return}
@@ -6630,13 +6654,14 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         card.onclick=()=>void openPluginDetail(p);
         return card;
       }));
-    }catch(error){if(epoch===machineEpoch){$('pluginsError').textContent=error.message;list.textContent=''}}
-    finally{if(epoch===machineEpoch)$('pluginSearchBtn').disabled=false}
+    }catch(error){if(current()){$('pluginsError').textContent=error.message;list.textContent=''}}
+    finally{if(current())$('pluginSearchBtn').disabled=false}
   }
   async function openPluginDetail(summary){
     activePluginDetail=summary;
     $('pluginsListView').classList.add('hidden');$('pluginsDetailView').classList.remove('hidden');
-    const body=$('pluginDetailBody'),useBtn=$('pluginUseBtn'),epoch=machineEpoch;
+    const body=$('pluginDetailBody'),useBtn=$('pluginUseBtn'),ctx=pluginDialogContext,generation=++pluginDetailGeneration;
+    if(!pluginContextCurrent(ctx))return;
     body.textContent='正在读取插件详情…';useBtn.disabled=true;
     const renderDetail=p=>{
       activePluginDetail=p;body.replaceChildren();
@@ -6661,14 +6686,17 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const params=new URLSearchParams({name:summary.name});
       if(summary.marketplace_path)params.set('marketplace_path',summary.marketplace_path);
       else if(summary.remote_marketplace_name)params.set('remote_marketplace',summary.remote_marketplace_name);
-      const data=await api('/api/codex/plugins/read?'+params.toString());
-      if(epoch===machineEpoch&&data.plugin)renderDetail(data.plugin);
+      const data=await api('/api/codex/plugins/read?'+params.toString(),{machine:ctx.machine});
+      if(pluginContextCurrent(ctx)&&generation===pluginDetailGeneration&&data.plugin)renderDetail(data.plugin);
     }catch{}
   }
   async function openPluginsDialog(prefillQuery=''){
     hideSlashMenu();
     if(!selectedThread||!isCodexThread(selectedThread)){composeError('原生 /plugins 仅支持 Codex 会话');return}
+    const ctx={...goalContext(),cwd:selectedProject?.root};
     const caps=await loadCapabilities(false);
+    if(!goalCurrent(ctx))return;
+    pluginDialogContext=ctx;activePluginDetail=null;
     const feat=caps?.codex?.features?.plugins_search;
     const deviceText=(machineLabel()||projectDeviceLabel||'当前设备')+(caps?.codex?.version?' · '+caps.codex.version:'');
     $('pluginsCapNote').textContent=feat&&!feat.supported?deviceText+' · 不支持：'+feat.reason:deviceText+(feat?.reason?' · '+feat.reason:' · 支持远程搜索与本地已安装插件引用');
@@ -6679,11 +6707,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('pluginSearchInput').focus();
     void searchPlugins();
   }
-  $('pluginsClose').onclick=()=>$('pluginsDialog').close();
+  $('pluginsDialog').addEventListener('cancel',event=>{event.preventDefault();$('pluginsDialog').close();$('attachmentAdd').focus({preventScroll:true})});
+  $('pluginsClose').onclick=()=>{$('pluginsDialog').close();$('attachmentAdd').focus({preventScroll:true})};
+  $('pluginsDialog').addEventListener('close',()=>{pluginDialogContext=null;activePluginDetail=null;pluginSearchGeneration++;pluginDetailGeneration++});
   $('pluginSearchForm').onsubmit=event=>{event.preventDefault();void searchPlugins()};
   $('pluginSearchScope').onchange=()=>void searchPlugins();
   $('pluginDetailBack').onclick=()=>{$('pluginsDetailView').classList.add('hidden');$('pluginsListView').classList.remove('hidden')};
-  $('pluginUseBtn').onclick=()=>{if(!activePluginDetail?.invocable)return;attachPluginMention(activePluginDetail);$('pluginsDialog').close();$('reply').focus()};
+  $('pluginUseBtn').onclick=()=>{if(!pluginContextCurrent(pluginDialogContext)||!activePluginDetail?.invocable)return;attachPluginMention(activePluginDetail);$('pluginsDialog').close();$('reply').focus()};
   const claudeCommandCatalogs=new Map();
   function isClaudeCommandThread(){return cliBridge()&&selectedThread?.provider==='claude'}
   function claudeCommandKey(){return currentMachine+':'+selectedThread?.id}
