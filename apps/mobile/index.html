@@ -4227,8 +4227,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       else{for(let i=0;i<200&&directBusy;i++)await sleep(100);await switchMachine(target);if(target!==currentMachine)problem=(directBusy?'还在发送，':'')+'没能切换到 '+machineLabel(target)}
     }
     if(!problem){
-      for(let i=0;i<50&&!findThread(threadId);i++)await sleep(100);
-      const found=findThread(threadId);if(found){await openThread(found.project,found.thread);return}
+      for(let i=0;i<50&&!findThread(threadId,target);i++)await sleep(100);
+      const found=findThread(threadId,target);if(found){
+        // A late notification for the already open source must not reset its draft or selection.
+        if(selectedThread?.id===threadId&&(selectedThread._machine??currentMachine)===target&&(found.thread._machine??target)===currentMachine&&$('shell').classList.contains('chat-open'))return;
+        await openThread(found.project,found.thread);return;
+      }
       problem=(machineLabel(target)?machineLabel(target)+' 上':'')+'没有找到这条会话';
     }
     const text='打不开通知里的会话：'+problem;
