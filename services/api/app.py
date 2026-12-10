@@ -133,6 +133,11 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
             return 503, {"error": "本机 Codex 未连接", "online": False}
 
 
+def new_attachment_spool():
+    ATTACHMENT_SPOOL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return tempfile.TemporaryFile(mode='w+b', dir=ATTACHMENT_SPOOL_DIR)
+
+
 def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
     """Read a bounded, explicitly bound resource; never proxy active web content."""
     limit = 20 * 1024 * 1024
@@ -153,8 +158,7 @@ def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
                 declared = int(declared)
             if spool:
                 try:
-                    ATTACHMENT_SPOOL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    temporary = tempfile.TemporaryFile(mode='w+b', dir=ATTACHMENT_SPOOL_DIR)
+                    temporary = new_attachment_spool()
                 except OSError:
                     return 503, {'error': '附件临时传输存储不可用，请稍后重试'}, None
                 size = 0
@@ -567,16 +571,24 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
         return True
 
     def _serve_bound_attachment(self, machine, thread_id, asset_id):
+        return self._serve_bridge_attachment(machine, '/threads/' + thread_id + '/attachments/' + asset_id)
+
+    def _serve_bridge_attachment(self, machine, path, *, raster_only=False):
         if not ATTACHMENT_TRANSFERS.acquire(timeout=1):
             return self.send_json(503, {'code': 'attachment_transfer_busy',
                 'error': '附件下载较多，请稍后重试；附件原件未删除'})
         try:
             status, body, resource = bridge_attachment(
-                '/threads/' + thread_id + '/attachments/' + asset_id,
+                path,
                 base=machine['base'], token_file=machine['token_file'], spool=True)
             if resource is None:
                 return self.send_json(status, body)
             mime, disposition = resource
+            if raster_only and mime not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
+                body.close()
+                return self.send_json(502, {'error': '图片服务未返回可显示的栅格图片'})
+            if raster_only:
+                disposition = disposition or 'inline'
             return self._write_attachment_file(status, mime, body, disposition)
         finally:
             ATTACHMENT_TRANSFERS.release()
@@ -600,6 +612,23 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+
+    def _serve_shared_image(self, machine, thread_id, message_id, reference, directory):
+        from shared_images import read
+        from forward_store import ForwardError
+        if not ATTACHMENT_TRANSFERS.acquire(timeout=1):
+            return self.send_json(503, {'code': 'attachment_transfer_busy', 'error': '图片下载较多，请稍后重试'})
+        try:
+            try:
+                metadata, source = read(self, machine, thread_id, message_id, reference, directory,
+                                        spool_factory=new_attachment_spool)
+            except ForwardError as error:
+                return self.send_json(error.status, {'error': str(error)})
+            except (OSError, sqlite3.Error, ValueError):
+                return self.send_json(503, {'error': '图片快照或临时传输存储暂不可用，请重试'})
+            return self._write_attachment_file(200, metadata['mime_type'], source, 'inline')
+        finally:
+            ATTACHMENT_TRANSFERS.release()
 
     def _write_body(self, status: int, content_type: str, body: bytes, cache_control: str = "no-store",
                     extra_headers: list[tuple[str, str]] | None = None) -> None:
@@ -879,26 +908,13 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                     href = query.get('image_href', [''])[0]
                     if not href or len(href) > 4096: return self.send_json(400, {'error': '无效的消息图片引用'})
                     reference = hashlib.sha256((query['message_id'][0] + '\0' + href).encode()).hexdigest()
-                from shared_images import read as read_shared_image
-                from forward_store import ForwardError
                 from inbox import INBOX_DIR
-                try:
-                    metadata, raw = read_shared_image(self, machine, image_match[1], query['message_id'][0],
-                                                      reference, INBOX_DIR / 'shared-images')
-                    return self._write_body(200, metadata['mime_type'], raw, 'no-store',
-                                            [('X-Content-Type-Options', 'nosniff'), ('Content-Disposition', 'inline')])
-                except ForwardError as error: return self.send_json(error.status, {'error': str(error)})
-                except (OSError, sqlite3.Error, ValueError): return self.send_json(503, {'error': '图片快照暂不可用，请重试'})
+                return self._serve_shared_image(machine, image_match[1], query['message_id'][0],
+                                                 reference, INBOX_DIR / 'shared-images')
             target = parse_qs(url.query).get('path', [''])[0]
             if not target or len(target) > 4096: return self.send_json(400, {'error': '无效图片路径'})
-            code, body, resource = bridge_attachment('/threads/' + image_match[1] + '/image?' + urlencode({'path': target}),
-                base=machine['base'], token_file=machine['token_file'])
-            if resource is None: return self.send_json(code, body)
-            mime, disposition = resource
-            if mime not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
-                return self.send_json(502, {'error': '图片服务未返回可显示的栅格图片'})
-            return self._write_body(code, mime, body, 'no-store', [('X-Content-Type-Options', 'nosniff'),
-                ('Content-Disposition', disposition or 'inline')])
+            return self._serve_bridge_attachment(machine,
+                '/threads/' + image_match[1] + '/image?' + urlencode({'path': target}), raster_only=True)
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
             m_chk, _, m_err = self.machine_target()

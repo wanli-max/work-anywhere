@@ -3,6 +3,9 @@ import io
 import tempfile
 import unittest
 import threading
+import time
+from pathlib import Path
+from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from types import SimpleNamespace
@@ -138,6 +141,9 @@ class SpoolTests(unittest.TestCase):
         accepted = self.case.submit_image()
         asset_id = accepted['attachments'][0]['id']
         path = self.case.base + '/attachments/' + asset_id + '?machine=host/device'
+        image = Path(self.case.b.STATE['threads'][self.case.thread]['cwd']) / 'budget-image.png'
+        image.write_bytes(fixture.PNG)
+        image_path = self.case.base + '/image?' + urlencode({'path': image.name, 'machine': 'host/device'})
         ready, release = threading.Event(), threading.Event()
         lock, arrivals = threading.Lock(), []
         original = self.api.Handler._write_attachment_file
@@ -157,12 +163,18 @@ class SpoolTests(unittest.TestCase):
                 code, body, _ = self.case.call(path)
                 self.assertEqual(code, 503)
                 self.assertIn(b'attachment_transfer_busy', body)
+                self.assertEqual(self.case.call(image_path)[0], 503, 'legacy images share the attachment budget')
             finally:
                 release.set()
             for future in futures:
                 code, body, _ = future.result()
                 self.assertEqual((code, body), (200, fixture.PNG))
         self.assertEqual(self.case.call(path)[:2], (200, fixture.PNG))
+        self.assertEqual(self.case.call(image_path)[:2], (200, fixture.PNG))
+        # Receiving the final byte may precede the server's with-source exit.
+        deadline = time.monotonic() + 2
+        while list(self.api.ATTACHMENT_SPOOL_DIR.iterdir()) and time.monotonic() < deadline:
+            time.sleep(.01)
         self.assertEqual(list(self.api.ATTACHMENT_SPOOL_DIR.iterdir()), [])
 
     def test_disconnect_releases_transfer_budget_as_well_as_file(self):
@@ -172,10 +184,17 @@ class SpoolTests(unittest.TestCase):
             wfile=Mock(), send_json=Mock())
         handler.wfile.write.side_effect = BrokenPipeError()
         handler._write_attachment_file = lambda *args: self.api.Handler._write_attachment_file(handler, *args)
+        handler._serve_bridge_attachment = lambda *args: self.api.Handler._serve_bridge_attachment(handler, *args)
         with patch.object(self.api, 'bridge_attachment', return_value=(200, source, ('application/octet-stream', None))):
             with self.assertRaises(BrokenPipeError):
                 self.api.Handler._serve_bound_attachment(handler, {'base': '', 'token_file': ''}, 'thread', 'asset')
         self.assertTrue(source.closed)
+        shared_source = self.original_temp(mode='w+b')
+        shared_source.write(b'shared snapshot')
+        with patch('shared_images.read', return_value=({'mime_type': 'image/png'}, shared_source)):
+            with self.assertRaises(BrokenPipeError):
+                self.api.Handler._serve_shared_image(handler, {}, 'thread', 'message', 'reference', self.case.root)
+        self.assertTrue(shared_source.closed)
         held = 0
         try:
             for _ in range(4):
@@ -184,6 +203,16 @@ class SpoolTests(unittest.TestCase):
         finally:
             for _ in range(held):
                 self.api.ATTACHMENT_TRANSFERS.release()
+
+    def test_non_raster_legacy_response_closes_spool_and_is_not_sent(self):
+        source = self.original_temp(mode='w+b')
+        source.write(b'not an image')
+        handler = SimpleNamespace(send_json=Mock(), _write_attachment_file=Mock())
+        with patch.object(self.api, 'bridge_attachment', return_value=(200, source, ('application/octet-stream', None))):
+            self.api.Handler._serve_bridge_attachment(handler, {'base': '', 'token_file': ''}, '/image', raster_only=True)
+        self.assertTrue(source.closed)
+        self.assertEqual(handler.send_json.call_args.args[0], 502)
+        handler._write_attachment_file.assert_not_called()
 
 
 if __name__ == '__main__':

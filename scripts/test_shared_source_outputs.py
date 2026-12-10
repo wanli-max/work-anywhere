@@ -6,6 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 import uuid
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import test_forward_prepare_http as fixture
 from test_attachment_http import checkerboard_png
@@ -54,6 +56,33 @@ class SharedSourceOutputTests(unittest.TestCase):
             self.assertEqual(self.fx.case.call(self.image_url(), user='bob')[1], raw)
         self.team.revoke_share('alice', self.share['id'])
         self.assertIn(self.fx.case.call(self.image_url(), user='bob')[0], (403,404,503))
+
+    def test_shared_cached_image_uses_budget_and_recovers_after_slow_clients(self):
+        url = self.image_url()
+        expected = self.picture.read_bytes()
+        self.assertEqual(self.fx.case.call(url, user='bob')[:2], (200, expected))
+        self.picture.unlink()  # Recovery must use the independent retained snapshot.
+        api = self.fx.case.api_module
+        ready, release, lock = threading.Event(), threading.Event(), threading.Lock()
+        arrivals = []
+        original = api.Handler._write_attachment_file
+        def hold(handler, *args):
+            with lock:
+                arrivals.append(True)
+                if len(arrivals) == 4: ready.set()
+            if not release.wait(10): raise RuntimeError('synthetic release missing')
+            return original(handler, *args)
+        with patch.object(api.Handler, '_write_attachment_file', hold), ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(self.fx.case.call, url, user='bob') for _ in range(4)]
+            try:
+                self.assertTrue(ready.wait(5))
+                code, body, _ = self.fx.case.call(url, user='bob')
+                self.assertEqual(code, 503)
+                self.assertIn(b'attachment_transfer_busy', body)
+            finally: release.set()
+            for future in futures:
+                self.assertEqual(future.result()[:2], (200, expected))
+        self.assertEqual(self.fx.case.call(url, user='bob')[:2], (200, expected))
 
     def test_shared_image_href_encoding_and_unknown_message(self):
         from urllib.parse import urlencode

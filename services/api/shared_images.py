@@ -1,5 +1,6 @@
 """Actor-private snapshots of proven native assistant image references."""
 import base64
+from contextlib import closing
 import binascii
 import hashlib
 import json
@@ -13,28 +14,66 @@ from forward_store import ForwardError, MAX_BYTES
 RASTER = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 
 
-def snapshot(directory, key, value=None):
-    # Immutable historical resources, separate from expiring forwarding drafts.
-    # Access is checked before every read; filenames are never used as storage keys.
+def snapshot(directory, key, value=None, *, spool_factory=None):
+    # Immutable historical resources. Authorization is checked before every read.
     database = directory / 'images.sqlite3'
-    if value is None and not database.is_file(): return None
+    if value is None and not database.is_file():
+        return None
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with sqlite3.connect(database, timeout=10) as db:
-        database.chmod(0o600)
-        db.execute('CREATE TABLE IF NOT EXISTS images (key TEXT PRIMARY KEY, actor TEXT NOT NULL, '
-                   'metadata TEXT NOT NULL, body BLOB NOT NULL, created REAL NOT NULL)')
-        now = time.time()
-        if value is None:
-            row = db.execute('SELECT metadata,body FROM images WHERE key=?', (key,)).fetchone()
-            return (json.loads(row[0]), row[1]) if row else None
-        actor, metadata, raw = value
-        db.execute('INSERT OR IGNORE INTO images VALUES (?,?,?,?,?)',
-                   (key, actor, json.dumps(metadata), raw, now))
-        row = db.execute('SELECT metadata,body FROM images WHERE key=?', (key,)).fetchone()
-        return (json.loads(row[0]), row[1]) if row else (metadata, raw)
+    source = None
+    try:
+        with closing(sqlite3.connect(database, timeout=10)) as db, db:
+            database.chmod(0o600)
+            db.execute('CREATE TABLE IF NOT EXISTS images (key TEXT PRIMARY KEY, actor TEXT NOT NULL, '
+                       'metadata TEXT NOT NULL, body BLOB NOT NULL, created REAL NOT NULL)')
+            if value is not None:
+                actor, metadata, raw = value
+                db.execute('INSERT OR IGNORE INTO images VALUES (?,?,?,?,?)',
+                           (key, actor, json.dumps(metadata), raw, time.time()))
+            if spool_factory is None:
+                row = db.execute('SELECT metadata,body FROM images WHERE key=?', (key,)).fetchone()
+                result = (json.loads(row[0]), row[1]) if row else None
+            else:
+                row = db.execute('SELECT metadata,length(body),rowid FROM images WHERE key=?', (key,)).fetchone()
+                result = None
+                if row is not None:
+                    metadata, size, rowid = json.loads(row[0]), row[1], row[2]
+                    if not isinstance(metadata, dict) or metadata.get('mime_type') not in RASTER or not 0 < size <= MAX_BYTES:
+                        raise ForwardError(502, '图片快照格式或大小无效')
+                    source = spool_factory()
+                    if hasattr(db, 'blobopen'):
+                        with db.blobopen('images', 'body', rowid, readonly=True) as blob:
+                            remaining = size
+                            while remaining:
+                                chunk = blob.read(min(65536, remaining))
+                                if not chunk:
+                                    raise ForwardError(502, '图片快照读取不完整')
+                                source.write(chunk)
+                                remaining -= len(chunk)
+                    else:
+                        # Python <=3.10 lacks incremental blob I/O. One bounded
+                        # read avoids repeatedly copying the whole SQLite BLOB.
+                        binary = db.execute('SELECT body FROM images WHERE key=?', (key,)).fetchone()[0]
+                        if len(binary) != size:
+                            raise ForwardError(502, '图片快照读取不完整')
+                        view = memoryview(binary)
+                        try:
+                            for offset in range(0, size, 65536):
+                                source.write(view[offset:offset + 65536])
+                        finally:
+                            view.release()
+                        del binary
+                    source.seek(0)
+                    result = (metadata, source)
+        # Transfer ownership only once transaction completion and DB close succeed.
+        return result
+    except Exception:
+        if source is not None:
+            source.close()
+        raise
 
 
-def read(handler, machine, thread_id, message_id, reference, directory):
+def read(handler, machine, thread_id, message_id, reference, directory, *, spool_factory=None):
     if (not isinstance(message_id, str) or not 1 <= len(message_id) <= 256
             or any(ord(char) < 32 for char in message_id)
             or not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{64}', reference)):
@@ -47,7 +86,7 @@ def read(handler, machine, thread_id, message_id, reference, directory):
     if provider not in share['providers']: raise ForwardError(403, '图片来源工具不在当前共享授权内')
     key = hashlib.sha256(json.dumps([actor, machine['id'], thread_id, message_id, reference, provider],
                                   ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-    cached = snapshot(directory, key)
+    cached = snapshot(directory, key, spool_factory=spool_factory)
     if cached: return cached
     scope = shared_project_scope(handler, machine, thread_id, provider, require_images=True)
     if scope is None: raise ForwardError(403, '图片来源尚无独立共享项目授权，请使用已关联的图片附件')
@@ -92,4 +131,5 @@ def read(handler, machine, thread_id, message_id, reference, directory):
     if (denied or error or not current or provider not in current.get('shared_share', {}).get('providers', [])
             or handler.team_store.thread_provider(actor, share['id'], thread_id) != provider):
         raise ForwardError(403, '图片共享授权已变化')
-    return snapshot(directory, key, (actor, {'mime_type': asset['mime_type'], 'name': asset.get('name', 'image')}, raw))
+    return snapshot(directory, key, (actor, {'mime_type': asset['mime_type'], 'name': asset.get('name', 'image')}, raw),
+                    spool_factory=spool_factory)
