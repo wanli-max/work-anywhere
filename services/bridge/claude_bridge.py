@@ -25,6 +25,7 @@ from attachment_http import serve_asset
 from file_preview import PreviewError, preview_file, normalize_message_links
 import native_sessions
 import codex_native
+import claude_plugins
 import claude_commands
 import gemini_import
 from claude_account import ClaudeAccount, CodexAccount, GeminiAccount, gemini_signed_out
@@ -779,6 +780,8 @@ def submit(thread_id, payload, project=None, *, delivery=None):
     busy = bool(thread_id) and any(j['thread_id'] == thread_id and j['status'] in ('running', 'waiting') for j in STATE['jobs'].values())
     if busy and mode == 'immediate':
         raise RuntimeError('这条会话正在执行，请选择排队执行')
+    if provider != 'codex' and payload.get('mentions'):
+        raise ValueError('当前后端尚未支持插件显式引用，消息未发送；请移除不兼容插件后重试')
     mentions = codex_native.validate_mentions(payload.get('mentions')) if provider == 'codex' else []
     if provider == 'gemini' and payload.get('images'):
         raise ValueError('当前 Gemini CLI 尚未启用原生图片输入，请选择支持图片的后端')
@@ -2751,6 +2754,8 @@ class Handler(BaseHTTPRequestHandler):
             cbin = native_sessions.codex_binary() if MULTI else None
             return self.send_json(200, codex_native.probe_capabilities(cbin, force=force))
         if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
+            return
+        if claude_plugins.handle_request(self, url.path, parse_qs(url.query), lambda tid: STATE['threads'].get(tid), CONFIG['claude']):
             return
         if url.path == '/plugins/search':
             if not MULTI:

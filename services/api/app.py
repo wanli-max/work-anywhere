@@ -672,6 +672,9 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             limit = qs.get("limit", ["20"])[0]
             cwd_arg = qs.get("cwd", [""])[0][:4096]
             fwd = {"q": q, "limit": limit if limit.isdecimal() else "20"}
+            thread = qs.get("thread", [""])[0][:200]
+            if thread:
+                fwd["thread"] = thread
             if scope in ("global", "workspace", "personal", "installed"):
                 fwd["scope"] = scope
             if cwd_arg:
@@ -689,6 +692,9 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             if not name:
                 return self.send_json(400, {"error": "缺少插件名称"})
             fwd = {"name": name}
+            thread = qs.get("thread", [""])[0][:200]
+            if thread:
+                fwd["thread"] = thread
             mp_path = qs.get("marketplace_path", [""])[0][:4096]
             rm_name = qs.get("remote_marketplace", [""])[0][:200]
             if mp_path:

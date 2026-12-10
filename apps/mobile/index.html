@@ -4681,7 +4681,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     items[next].focus({preventScroll:true});items[next].scrollIntoView({block:'nearest'});
   });
   $('attachmentGoal').onclick=()=>{closeAttachmentMenu();void openGoalDialog()};
-  $('attachmentPlugins').onclick=()=>{closeAttachmentMenu();if(!isCodexThread()){composeError((providerNames[selectedThread?.provider]||'当前后端')+' 的插件目录尚未接入当前桥接；没有查询或引用 Codex 插件。');return}void openPluginsDialog()};
+  $('attachmentPlugins').onclick=()=>{closeAttachmentMenu();void openPluginsDialog()};
   $('attachmentAdd').onclick=()=>{
     if(!$('attachmentMenu').classList.contains('hidden')){closeAttachmentMenu();return}
     const supported=!!navigator.mediaDevices?.getDisplayMedia;$('attachmentScreenshot').disabled=!supported||screenshotBusy;
@@ -6416,6 +6416,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function isCodexThread(t=selectedThread){return Boolean(t&&t.provider==='codex')}
   function currentCapabilities(){return capabilitiesByMachine.get(currentMachine)||null}
   async function loadCapabilities(force=false){
+    if(!isCodexThread())return null;
     const machine=currentMachine,epoch=machineEpoch;
     if(!force&&capabilitiesByMachine.has(machine))return capabilitiesByMachine.get(machine);
     try{
@@ -6627,7 +6628,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     return wrap;
   }
   let pluginDialogContext=null,pluginSearchGeneration=0,pluginDetailGeneration=0;
-  function pluginContextCurrent(ctx){return Boolean(ctx)&&pluginDialogContext===ctx&&goalCurrent(ctx)&&$('pluginsDialog').open}
+  function pluginIdentityCurrent(ctx){return Boolean(ctx)&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id&&ctx.provider===selectedThread?.provider&&Object.hasOwn(providerNames,ctx.provider)}
+  function pluginContextCurrent(ctx){return pluginDialogContext===ctx&&pluginIdentityCurrent(ctx)&&$('pluginsDialog').open}
+  function pluginResponseMatches(ctx,data){
+    if(!data||typeof data!=='object')return false;
+    const matches=provider=>provider===ctx.provider||(provider==null&&ctx.provider==='codex');
+    return matches(data.provider)&&(!Array.isArray(data.plugins)||data.plugins.every(p=>p&&matches(p.provider)))&&(!data.plugin||matches(data.plugin.provider));
+  }
   async function searchPlugins(){
     const q=$('pluginSearchInput').value.trim(),scope=$('pluginSearchScope').value,list=$('pluginList'),ctx=pluginDialogContext,generation=++pluginSearchGeneration;
     const current=()=>pluginContextCurrent(ctx)&&generation===pluginSearchGeneration;
@@ -6635,10 +6642,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('pluginsError').textContent='';$('pluginsWarning').textContent='';
     list.textContent='正在搜索插件…';$('pluginSearchBtn').disabled=true;
     try{
-      const params=new URLSearchParams({q,scope,limit:'25'});
+      const params=new URLSearchParams({q,scope,limit:'25',thread:ctx.tid});
       if(ctx.cwd)params.set('cwd',ctx.cwd);
       const data=await api('/api/codex/plugins/search?'+params.toString(),{machine:ctx.machine});
       if(!current())return;
+      if(!pluginResponseMatches(ctx,data))throw new Error('插件目录后端身份未确认或不匹配，请更新对应设备桥接后重试');
       if(data.search_warning)$('pluginsWarning').textContent=data.search_warning;
       const plugins=data.plugins||[];
       if(!plugins.length){list.textContent=q?'未找到匹配的插件（本机已安装 '+data.installed_count+' 个插件）':'当前设备暂无已安装插件，可输入关键词搜索远程目录';return}
@@ -6683,23 +6691,28 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     };
     renderDetail(summary);
     try{
-      const params=new URLSearchParams({name:summary.name});
+      const params=new URLSearchParams({name:summary.name,thread:ctx.tid});
       if(summary.marketplace_path)params.set('marketplace_path',summary.marketplace_path);
       else if(summary.remote_marketplace_name)params.set('remote_marketplace',summary.remote_marketplace_name);
       const data=await api('/api/codex/plugins/read?'+params.toString(),{machine:ctx.machine});
-      if(pluginContextCurrent(ctx)&&generation===pluginDetailGeneration&&data.plugin)renderDetail(data.plugin);
-    }catch{}
+      if(!pluginContextCurrent(ctx)||generation!==pluginDetailGeneration)return;
+      if(!pluginResponseMatches(ctx,data)||!data.plugin)throw new Error('插件详情后端身份未确认或不匹配，请更新对应设备桥接后重试');
+      renderDetail(data.plugin);
+    }catch(error){if(pluginContextCurrent(ctx)&&generation===pluginDetailGeneration){useBtn.disabled=true;const warning=document.createElement('p');warning.setAttribute('role','alert');warning.textContent=error.message;body.append(warning)}}
   }
   async function openPluginsDialog(prefillQuery=''){
     hideSlashMenu();
-    if(!selectedThread||!isCodexThread(selectedThread)){composeError('原生 /plugins 仅支持 Codex 会话');return}
+    if(!selectedThread||!Object.hasOwn(providerNames,selectedThread.provider)){composeError('会话后端身份尚未确认，未读取插件目录');return}
     const ctx={...goalContext(),cwd:selectedProject?.root};
-    const caps=await loadCapabilities(false);
-    if(!goalCurrent(ctx))return;
+    const caps=ctx.provider==='codex'?await loadCapabilities(false):null;
+    if(!pluginIdentityCurrent(ctx))return;
     pluginDialogContext=ctx;activePluginDetail=null;
+    $('pluginsDialogTitle').textContent=(providerNames[ctx.provider]||'')+' 插件搜索';
+    for(const option of $('pluginSearchScope').options)option.disabled=ctx.provider!=='codex'&&option.value==='workspace';
     const feat=caps?.codex?.features?.plugins_search;
     const deviceText=(machineLabel()||projectDeviceLabel||'当前设备')+(caps?.codex?.version?' · '+caps.codex.version:'');
     $('pluginsCapNote').textContent=feat&&!feat.supported?deviceText+' · 不支持：'+feat.reason:deviceText+(feat?.reason?' · '+feat.reason:' · 支持远程搜索与本地已安装插件引用');
+    if(ctx.provider!=='codex')$('pluginsCapNote').textContent=ctx.provider==='claude'?'读取当前会话设备的 Claude 插件目录；不安装、启用或运行插件。':'读取当前会话后端的插件目录；不调用 Codex 插件。';
     $('pluginsListView').classList.remove('hidden');$('pluginsDetailView').classList.add('hidden');
     $('pluginSearchInput').value=prefillQuery;
     $('pluginSearchScope').value=prefillQuery?'global':'installed';

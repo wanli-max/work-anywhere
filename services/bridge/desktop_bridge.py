@@ -35,6 +35,7 @@ import question_replies
 import legacy_images
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
+import claude_plugins
 import codex_native
 from gemini_provider import GeminiProvider, is_ready as gemini_ready
 
@@ -1337,6 +1338,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, codex_native.probe_capabilities(CODEX, force=force))
             if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
                 return
+            def plugin_thread(tid):
+                item = GEMINI.get_thread(tid) if GEMINI.has_thread(tid) else visible_thread(tid)
+                return {**item, 'provider': 'gemini' if GEMINI.has_thread(tid) else 'codex'} if item else None
+            if claude_plugins.handle_request(self, url.path, parse_qs(url.query), plugin_thread, ''):
+                return
             if url.path == "/plugins/search":
                 qs = parse_qs(url.query)
                 q = qs.get("q", [""])[0]
@@ -1668,6 +1674,8 @@ class Handler(BaseHTTPRequestHandler):
             if (not prompt.strip() and not payload.get("images") and not payload.get("files")) or len(prompt.encode("utf-8")) > 32000:
                 raise ValueError("Invalid text")
             def submit_gemini(thread_id, cwd, selected_mode):
+                if mentions:
+                    raise ValueError('当前 Gemini 后端尚未支持插件显式引用，消息未发送')
                 store = asset_store()
                 bundle = store.prepare_tool_input(prompt, payload.get('images'), payload.get('files'))
                 return GEMINI.submit(thread_id, cwd, prompt, model, selected_mode, bundle=bundle, store=store)

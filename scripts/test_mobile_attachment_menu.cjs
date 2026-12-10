@@ -15,9 +15,9 @@ const tid='11111111-1111-4111-a111-111111111111';
     if(req.method()==='POST'){posts++;return route.fulfill({json:{}})}
     if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:true,image_paste:true,file_attachments:true,machine:'win',machines:[{id:'win',label:'Windows'}],providers:[{id:provider,ready:true}],projects:[{id:'p',name:'Project',provider,threads:[{id:tid,title:'Menu test',provider,status:{type:'idle'},updated_at:100}]}]}});
     if(path==='/api/codex/models')return route.fulfill({json:{models:[{id:'default',name:'Backend test',provider}]}});
-    const plugin={id:'synthetic@local',name:'synthetic',display_name:'Synthetic plugin',short_description:'Synthetic catalog fixture',installed:true,enabled:true,invocable:true,mention_path:'plugin://local/synthetic'};
-    if(path==='/api/codex/plugins/search'){const q=new URL(req.url()).searchParams.get('q');return route.fulfill(q==='fail'?{status:503,json:{error:'Synthetic plugin search failed'}}:{json:{installed_count:1,plugins:q==='none'?[]:[plugin]}})}
-    if(path==='/api/codex/plugins/read')return route.fulfill({json:{plugin}});
+    const plugin={id:'synthetic@local',name:'synthetic',display_name:'Synthetic plugin',short_description:'Synthetic catalog fixture',installed:true,enabled:true,invocable:provider==='codex',provider,unavailable_reason:provider==='claude'?'尚未支持显式引用 Claude 插件':'',mention_path:provider==='codex'?'plugin://local/synthetic':undefined};
+    if(path==='/api/codex/plugins/search'){if(provider==='gemini')return route.fulfill({status:501,json:{error:'当前后端尚未提供插件目录接口；未读取 Codex 插件'}});const q=new URL(req.url()).searchParams.get('q');return route.fulfill(q==='fail'?{status:503,json:{error:'Synthetic plugin search failed'}}:{json:{provider,installed_count:1,plugins:q==='none'?[]:[plugin]}})}
+    if(path==='/api/codex/plugins/read')return route.fulfill({json:{provider,plugin}});
     if(path.includes('/threads/'))return route.fulfill({json:{messages:[{id:'a',role:'assistant',text:'Earlier answer'}],next_cursor:null}});
     return route.fulfill({json:{}});
    });
@@ -60,13 +60,12 @@ const tid='11111111-1111-4111-a111-111111111111';
      await page.click('#attachmentAdd');await page.click('#attachmentGoal');await page.locator('#goalDialog[open]').waitFor();await page.click('#goalCancel');
     }
     await page.click('#attachmentAdd');await page.click('#attachmentPlugins');
-    if(provider==='codex'){
+    if(provider!=='gemini'){
      await page.locator('#pluginsDialog[open]').waitFor();await page.locator('.plugin-card').filter({hasText:'Synthetic plugin'}).waitFor();
      await page.locator('#pluginSearchInput').fill('none');await page.locator('#pluginSearchBtn').click();await page.locator('#pluginList').filter({hasText:'未找到匹配'}).waitFor();
      await page.locator('#pluginSearchInput').fill('fail');await page.locator('#pluginSearchBtn').click();await page.locator('#pluginsError').filter({hasText:'Synthetic plugin search failed'}).waitFor();
-     await page.locator('#pluginSearchInput').fill('');await page.locator('#pluginSearchBtn').click();await page.locator('.plugin-card').filter({hasText:'Synthetic plugin'}).click();await page.locator('#pluginUseBtn:enabled').waitFor();await page.locator('#pluginUseBtn').click();
-     await page.locator('.mention-chip').filter({hasText:'synthetic'}).waitFor();await page.getByRole('button',{name:'移除插件 synthetic',exact:true}).click();
-     if(theme==='gemini-dark'&&width===1280){
+     await page.locator('#pluginSearchInput').fill('');await page.locator('#pluginSearchBtn').click();await page.locator('.plugin-card').filter({hasText:'Synthetic plugin'}).click();if(provider==='codex'){await page.locator('#pluginUseBtn:enabled').waitFor();await page.locator('#pluginUseBtn').click();await page.locator('.mention-chip').filter({hasText:'synthetic'}).waitFor();await page.getByRole('button',{name:'移除插件 synthetic',exact:true}).click()}else{assert(await page.locator('#pluginUseBtn').isDisabled());await page.locator('#pluginsClose').click()}
+     if(provider==='codex'&&theme==='gemini-dark'&&width===1280){
       await page.click('#attachmentAdd');await page.click('#attachmentPlugins');await page.locator('.plugin-card').waitFor();
       let release,entered;const hold=new Promise(r=>release=r),seen=new Promise(r=>entered=r);let delayed=false;
       const pattern='**/api/codex/plugins/search?**';
@@ -77,11 +76,11 @@ const tid='11111111-1111-4111-a111-111111111111';
       await page.unroute(pattern);await page.click('#pluginsClose');assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentAdd');
      }
 
-    }else{await page.locator('#composeError').filter({hasText:'插件目录尚未接入当前桥接'}).waitFor();assert.equal(await page.locator('#pluginsDialog').isVisible(),false)}
+    }else{await page.locator('#pluginsError').filter({hasText:'尚未提供插件目录接口'}).waitFor();await page.locator('#pluginsClose').click()}
     assert.equal(await page.locator('#reply').inputValue(),'Draft remains in place\nSecond draft line\nThird draft line');
     assert.equal(posts,0);assert.deepEqual(errors,[]);
    }finally{await context.close()}
   }
-  console.log('PASS: normal attachment-menu clicks, viewport/composer geometry, stable focus, keyboard, picker cancel and outside/resize dismissal across three providers, four themes and three sizes; Codex plugin search/no-results/error/retry/select are synthetic, other catalogs and Plan explicitly unavailable');
+  console.log('PASS: normal attachment-menu clicks, viewport/composer geometry, stable focus, keyboard, picker cancel and outside/resize dismissal across three providers, four themes and three sizes; Codex plugin search/no-results/error/retry/select are synthetic, Claude catalog browse/disabled reference and Gemini/Plan unavailable feedback; protocol responses synthetic');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
