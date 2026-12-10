@@ -156,6 +156,15 @@ def browser_fixture():
         api.relays.items['device']['local_port']=desktop.fixture.server.server_port
         bridge.JOBS.clear()
         for path in bridge.QUEUE_DIR.glob('*.json'):path.unlink()
+        if os.environ.get('FORWARD_UI_TEST') == '1':
+            import inbox
+            for target, name, value in (
+                (inbox, 'INBOX_DIR', api.root / 'forward-inbox'),
+                (inbox, 'WORKSPACES_FILE', api.root / 'workspaces.json'),
+                (bridge, 'project_roots', lambda: []),
+                (bridge, 'match_project', lambda *args: {'root': str(desktop.root)})):
+                active = patch.object(target, name, value); active.start(); desktop.addCleanup(active.stop)
+            active = patch.object(api.api_module.Handler, 'on_inbox_received'); active.start(); desktop.addCleanup(active.stop)
         navigation = os.environ.get('QUEUE_NAVIGATION_TEST') == '1'
         original_history = bridge.history
         def navigation_history(thread_id, cursor, limit=20, **kwargs):
@@ -210,7 +219,8 @@ def browser_fixture():
             return count
         settle()
         print(json.dumps({'port':api.api.server_address[1],'thread':THREAD,'other_thread':OTHER if navigation else None,'asset':AID,'png':base64.b64encode(picture).decode(),
-                          'session':api.api_module.Handler.session_store.create('alice',False),'delivery':'file_tool',
+                          'session':api.api_module.Handler.session_store.create('alice',False),
+                          'bob_session':api.api_module.Handler.session_store.create('bob',False),'delivery':'file_tool',
                           'boundary':'real API/relay/storage; synthetic catalog and desktop IPC; no models'}),flush=True)
         for line in sys.stdin:
             command=json.loads(line)
@@ -220,6 +230,9 @@ def browser_fixture():
                 job['status']='failed';job['error']='synthetic queued failure '+job['id'];job.pop('started_at',None)
                 (bridge.QUEUE_DIR/(job['id']+'.json')).write_text(json.dumps(job),encoding='utf-8')
                 print(json.dumps({'failed':job['id']}),flush=True)
+            elif command['op'] in ('offline', 'online'):
+                api.relays.items['device']['local_port'] = 1 if command['op'] == 'offline' else desktop.fixture.server.server_port
+                print(json.dumps({'online': command['op'] == 'online'}), flush=True)
             elif command['op']=='stop':break
     finally:
         desktop.doCleanups();api.doCleanups()
