@@ -2087,6 +2087,29 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   const forwardIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
+  function bindMessageAction(button,action){
+    let press=null;
+    const cancel=event=>{
+      if(!press||press.id!==event.pointerId)return;
+      press.cancelled=true;
+      if(button.hasPointerCapture(event.pointerId))button.releasePointerCapture(event.pointerId);
+    };
+    // Late images may move the message between press and release. Keep that tap's
+    // target, while a real drag or touch-scroll still cancels the action.
+    button.onpointerdown=event=>{
+      if(!event.isPrimary||event.button!==0)return;
+      press={id:event.pointerId,x:event.clientX,y:event.clientY,cancelled:false};
+      button.setPointerCapture(event.pointerId);
+    };
+    button.onpointermove=event=>{
+      if(press&&press.id===event.pointerId&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>8)cancel(event);
+    };
+    button.onpointercancel=cancel;
+    button.onclick=event=>{
+      const cancelled=event.detail>0&&press?.cancelled;press=null;
+      if(!cancelled)return action();
+    };
+  }
   function attachCopyButton(item){
     const existing=item.querySelector('.copy-message');
     if(existing){
@@ -2094,10 +2117,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       existing.title=item._copyLabel||'复制最终结论';existing.setAttribute('aria-label',existing.title);return;
     }
     const fwd=document.createElement('button');fwd.type='button';fwd.className='forward-message';fwd.innerHTML=forwardIcon;fwd.title='转发给其他用户';fwd.setAttribute('aria-label','转发给其他用户');
-    fwd.onclick=()=>beginForwardSelection(item);
+    bindMessageAction(fwd,()=>beginForwardSelection(item));
     const copy=document.createElement('button');copy.type='button';copy.className='copy-message';copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title);
     copy.disabled=!(item._copyText??item._rawText);
-    copy.onclick=async()=>{try{const text=item._copyText??item._rawText;if(!text)throw new Error('No reply');await copyReply(text);copy.innerHTML=copySuccessIcon;copy.title='已复制';copy.setAttribute('aria-label','已复制')}catch{copy.title='复制失败，请重试';copy.setAttribute('aria-label','复制失败，请重试');copy.innerHTML=copyErrorIcon}setTimeout(()=>{copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title)},1800)};
+    bindMessageAction(copy,async()=>{try{const text=item._copyText??item._rawText;if(!text)throw new Error('No reply');await copyReply(text);copy.innerHTML=copySuccessIcon;copy.title='已复制';copy.setAttribute('aria-label','已复制')}catch{copy.title='复制失败，请重试';copy.setAttribute('aria-label','复制失败，请重试');copy.innerHTML=copyErrorIcon}setTimeout(()=>{copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title)},1800)});
     // Keep action targets above attachments whose late dimensions can expand the card.
     const attachments=item.querySelector('.message-attachments');
     const actions=document.createElement('div');actions.className='message-actions';
