@@ -2245,7 +2245,6 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         img.onerror=()=>{state.textContent='图片暂不可用，请重试';retry.hidden=false};
         retry.onclick=()=>{state.textContent='图片加载中…';retry.hidden=true;img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now()};
         img.src=url;card.append(img,label,state,retry);
-        if(asset.delivery==='file_tool'){const method=document.createElement('small');method.className='message-asset-method';method.textContent='此桌面接口通过文件工具向模型提供图片';card.append(method)}
       }else{
         const link=document.createElement('a');link.href=url;link.download=asset.name;link.textContent='下载 '+asset.name;
         const size=document.createElement('span');size.className='message-asset-state';size.textContent=(asset.size/1024).toFixed(1)+' KiB';card.append(link,size);
@@ -4852,9 +4851,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',isFile?'移除文件':'删除图片');
       remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;discardDraftEntry(entry,key);drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
     if(draftDiskLoads.get(key)==='unavailable'){box.classList.remove('hidden');const warning=document.createElement('small');warning.textContent='本地附件草稿暂存不可用，原件不会自动删除。';const retry=document.createElement('button');retry.type='button';retry.textContent='重试本地草稿';retry.onclick=()=>{draftDiskLoads.delete(key);renderImageAttachments();refreshComposerMode()};box.append(warning,retry)}
-    if(composerImages().length&&imageDeliveryMode==='file_tool'&&(selectedThread?.provider||selectedProject?.provider||workspaceProvider)==='codex'){
-      const hint=document.createElement('small');hint.className='attachment-delivery-hint';hint.textContent='此桌面接口通过文件工具向模型提供图片';hint.style.flexBasis='100%';box.append(hint);
-    }
+
   }
   function readDraftAttachment(entry,key,drafts){
     if(!entry.file&&entry.diskScope){restoreDraftEntry(entry,key,drafts);return}

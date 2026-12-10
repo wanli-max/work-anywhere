@@ -40,6 +40,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(()=>!document.getElementById('forwardSend').disabled);
    assert.equal(await page.locator('#forwardPackage .forward-package-asset').count(),2);
    await page.locator('#forwardPackage img').scrollIntoViewIfNeeded();await page.waitForFunction(()=>document.querySelector('#forwardPackage img')?.naturalWidth===320);
+   assert(!(await page.locator('#forwardPackage').innerText()).includes('文件工具'));
    const prepared=await page.evaluate(()=>forwardPrepared);assert.deepEqual(prepared.package.issues,[]);
    for(const asset of prepared.package.assets){const resource=await context.request.get(base+'/api/inbox/drafts/'+prepared.id+'/attachments/'+asset.id);assert.equal(resource.status(),200);assert.deepEqual(await resource.body(),Buffer.from(asset.kind==='image'?fixture.png:fixture.pdf,'base64'))}
    await page.selectOption('#forwardTo','carol');await page.fill('#forwardNote','shared-output-'+width);
@@ -52,6 +53,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    inbox.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/codex/threads/'))sourceReads.push(r.url())});
    await inbox.goto(base);await inbox.getByRole('link',{name:'查看站内消息'}).click();await inbox.waitForFunction(()=>document.getElementById('inboxDialog')?.open);await inbox.locator('.inbox-item').filter({hasText:'shared-output-'+width}).click();
    await inbox.waitForFunction(()=>document.querySelector('#inboxDetailBody img')?.naturalWidth===320);
+   assert(!(await inbox.locator('#inboxDetailBody').innerText()).includes('文件工具'));
    assert(await inbox.locator('#inboxNoMachine').isVisible());assert(await inbox.locator('#inboxTargetControls').isHidden());assert(await inbox.locator('#inboxDispatch').isHidden());
    const image=inbox.locator('#inboxDetailBody img');assert((await image.getAttribute('src')).startsWith('/api/inbox/'));
    const link=inbox.locator('#inboxDetailBody .markdown a').filter({hasText:'报告'});const url=await link.getAttribute('href');assert(url.startsWith('/api/inbox/'));

@@ -114,7 +114,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     await page.reload();await page.waitForFunction(aid=>Array.from(document.images).some(img=>img.src.includes('/attachments/'+aid)&&img.naturalWidth===320),aid);
     const message=page.locator('[data-message-id="'+job.job_id+':user"]');
     assert.equal(await message.locator('.message-body').innerText(),'已完成图片原文');
-    assert((await message.innerText()).includes('文件工具'));
+    assert(!(await message.innerText()).includes('文件工具'),'history omits internal delivery explanation');
     if(process.env.TEST_SCREENSHOTS)await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/gemini-'+(standalone?'standalone-':'')+'structured-history-'+width+'.png',fullPage:true});
    }
    assert.deepEqual(errors,[]);await context.close();
