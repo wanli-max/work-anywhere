@@ -67,10 +67,11 @@ const A='11111111-1111-4111-a111-111111111111',B='22222222-2222-4222-a222-222222
     await page.locator('[aria-label="删除图片"]').click();await page.evaluate(()=>draftAssetStore.writes);
     // An old metadata batch cannot reinsert an explicitly cleared attachment.
     await page.evaluate(async ({scope,encoded})=>{await draftAssetStore.put(scope,'f'.repeat(32),'image',new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],'late.png',{type:'image/png'}));window.originalList=draftAssetStore.list.bind(draftAssetStore);draftAssetStore.list=async value=>{const rows=await window.originalList(value);if(JSON.stringify(value)===JSON.stringify(scope))await new Promise(resolve=>window.releaseDraftMetadata=resolve);return rows};draftDiskLoads.delete(imageDraftKey())},{scope:savedImage.scope,encoded:png.toString('base64')});
-    await open('B');await open('A');await page.waitForFunction(()=>typeof window.releaseDraftMetadata==='function');await page.locator('#clear').click();
+    await open('B');await open('A');await page.waitForFunction(()=>typeof window.releaseDraftMetadata==='function');await page.locator('#reply').fill('do not omit pending originals');assert.equal(await page.locator('#send').isDisabled(),true,'restoring metadata must finish before capturing a send snapshot');await page.locator('#clear').click();
     await page.evaluate(async()=>{window.releaseDraftMetadata();await draftAssetStore.writes;draftAssetStore.list=window.originalList});await page.waitForTimeout(100);
     assert.equal(await page.evaluate(()=>composerAttachments().length),0,'clear invalidates the pending metadata snapshot');
     assert.equal(await page.evaluate(scope=>draftAssetStore.list(scope).then(rows=>rows.length),savedImage.scope),0);
+    await page.evaluate(()=>{window.retryList=draftAssetStore.list.bind(draftAssetStore);draftAssetStore.list=async()=>{throw new Error('synthetic metadata read failure')};draftDiskLoads.delete(imageDraftKey())});await open('B');await open('A');await page.getByText('重试本地草稿',{exact:true}).waitFor();await page.evaluate(()=>{draftAssetStore.list=window.retryList});await page.getByText('重试本地草稿',{exact:true}).click();await page.waitForFunction(()=>draftDiskLoads.get(imageDraftKey())==='ready');
     assert.deepEqual(errors,[]);assert.equal(posts.length,0);console.log('PASS draft persistence lifecycle',width,'commit -> release -> restore/reload/owner -> remove/quota/retry/clear race; zero POST');
    }finally{await context.close()}
   }

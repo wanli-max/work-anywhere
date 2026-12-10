@@ -2939,7 +2939,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     // 停止.
     const desktopUi=document.documentElement.classList.contains('desktop-multi');
     const busy=composerBusy(),running=Boolean(selectedThread&&isRunning(selectedThread)&&selectedThread.runtime_phase!=='waiting'),canStop=running&&selectedThread?.can_stop_current===true&&Boolean(selectedThread.interrupt_control),stop=canStop&&!$('reply').value.trim()&&!composerAttachments().length;
-    $('send').disabled=terminal||desktopBusy||directBusy||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
+    $('send').disabled=terminal||desktopBusy||directBusy||(!stop&&draftDiskLoads.get(imageDraftKey())==='loading')||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
     $('send').title=desktopBusy?desktopBusyReason:'';
     $('stop').classList.toggle('hidden',!running||stop);$('stop').disabled=stopBusy;
     $('stop').title=canStop?'只停止当前轮次，保留排队消息和草稿':selectedThread?.stop_reason||'当前桥接无法确认中断目标，请同步状态或在原窗口停止';
@@ -4645,7 +4645,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 
   // Durable unsent originals are not disposable cache. No TTL or automatic eviction.
   class AttachmentDraftStore{
-    constructor(name='workanywhere-draft-assets'){this.name=name;this.opening=null;this.writes=Promise.resolve()}
+    constructor(name='workanywhere-draft-assets'){this.name=name;this.opening=null;this.writes=Promise.resolve();this.reads=Promise.resolve()}
     scope(value){
       if(!Array.isArray(value)||value.length!==4||typeof value[0]!=='string'||!value[0]||typeof value[1]!=='string'||!['codex','claude','gemini'].includes(value[2])||typeof value[3]!=='string'||!value[3])throw new Error('附件草稿身份尚未确认');
       return JSON.stringify(value);
@@ -4690,6 +4690,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
             budget.onsuccess=()=>{
               const peers=budget.result.filter(row=>row.key!==key&&row.kind===kind);
               const limit=kind==='image'?1024*1024:20*1024*1024;
+              if(budget.result.length-(old.result?1:0)+1>draftSourceEntryLimit){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
               if(peers.some(row=>!Number.isSafeInteger(row.size)||row.size<0)||peers.reduce((sum,row)=>sum+row.size,0)+file.size>limit||(kind==='image'&&peers.length>=4)){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
               try{store.put(metadata);tx.objectStore('bodies').put(file,key);done(metadata)}catch{tx.abort()}
             };
@@ -4701,7 +4702,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const scopeKey=this.scope(scope);await this.writes;
       return this.transaction('readonly',(tx,done)=>{const request=tx.objectStore('metadata').index('scope').getAll(scopeKey);request.onsuccess=()=>done(request.result)});
     }
-    async read(scope,id){
+    async read(scope,id){const context=[...scope];this.key(context,id);const next=this.reads.catch(()=>{}).then(()=>this.readOne(context,id));this.reads=next.catch(()=>{});return next}
+    async readOne(scope,id){
       const key=this.key(scope,id),scopeKey=this.scope(scope);await this.writes;
       const saved=await this.transaction('readonly',(tx,done)=>{
         let metadata,body,count=0;const finish=()=>{if(++count===2)done({metadata,body})};
@@ -4720,11 +4722,31 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         request.onsuccess=()=>{const cursor=request.result;if(cursor){tx.objectStore('bodies').delete(cursor.value.key);cursor.delete();cursor.continue()}};
       }));
     }
-    async close(){await this.writes;const db=await this.opening;db?.close();this.opening=null}
+    async close(){await Promise.all([this.writes,this.reads]);const db=await this.opening;db?.close();this.opening=null}
   }
   const imageDrafts=new Map(),fileDrafts=new Map(),attachmentAccountScopes=new Map();let screenshotBusy=false;
   const draftAssetStore=new AttachmentDraftStore(),draftDiskLoads=new Map(),draftDiskEpochs=new Map();
   const draftRecoveryError='本地附件草稿不可用或校验失败，可重试或重新选择原文件';
+  const draftSourceByteLimit=64*1024*1024,draftSourceEntryLimit=256,stagingDraftEntries=new Set();let screenshotSourceReservation=0;
+  function retainedDraftSources(){
+    const entries=new Set([...imageDrafts.values(),...fileDrafts.values()].flat());for(const entry of stagingDraftEntries)entries.add(entry);
+    const files=new Set();for(const entry of entries)for(const file of [entry.file,entry.stageFile])if(file instanceof Blob)files.add(file);
+    return {bytes:[...files].reduce((sum,file)=>sum+file.size,0)+screenshotSourceReservation,entries:entries.size};
+  }
+  function trimStoredDraftMetadata(){
+    const active=imageDraftKey();
+    for(const drafts of [imageDrafts,fileDrafts])for(const [key,entries] of drafts)if(key!==active&&entries.every(entry=>entry.stored&&!entry.file&&!entry.data&&!entry.staging&&!entry.restoring&&!entry.error&&!entry.storageError)){
+      drafts.delete(key);draftDiskLoads.delete(key);
+    }
+  }
+  function acceptDraftSources(files){
+    let kept=retainedDraftSources();const size=files.reduce((sum,file)=>sum+file.size,0);
+    if(kept.bytes+size>draftSourceByteLimit||kept.entries+files.length>draftSourceEntryLimit){trimStoredDraftMetadata();kept=retainedDraftSources()}
+    if(kept.bytes+size>draftSourceByteLimit||kept.entries+files.length>draftSourceEntryLimit){composeError('当前页面原件保留已达上限（64 MiB 或 256 项），请先重试暂存、发送或移除已有附件。');return false}
+    return true;
+  }
+  function snapshotComposerAttachment({id,kind,name,type,size,data}){return {id,kind,name,type,size,data}}
+
   function draftDiskScope(key){
     let scope;try{scope=JSON.parse(key)}catch{return null}
     if(!Array.isArray(scope)||scope.length!==4)return null;
@@ -4735,13 +4757,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function refreshDraftEntry(key){if(key===imageDraftKey()){renderImageAttachments();refreshComposerMode()}}
   function stageDraftEntry(entry,key,drafts,force=false){
     const scope=draftDiskScope(key);
-    if(!scope||!entry.file||entry.staging||entry.storageError||(!force&&entry.stored)||!draftEntryPresent(entry,key,drafts))return;
-    entry.diskScope=scope;entry.storageError=false;
+    if(!scope||!(entry.file instanceof Blob)||entry.staging||entry.storageError||(!force&&entry.stored)||!draftEntryPresent(entry,key,drafts))return;
+    entry.diskScope=scope;entry.storageError=false;entry.stageFile=entry.file;stagingDraftEntries.add(entry);
     entry.staging=draftAssetStore.put(scope,entry.id,entry.kind==='file'?'file':'image',entry.file).then(()=>{
       entry.stored=true;
       if(!draftEntryPresent(entry,key,drafts)){void draftAssetStore.remove(scope,entry.id).catch(()=>{});return}
       if(key!==imageDraftKey()){entry.file=null;entry.data=null}
-    }).catch(error=>{if(draftEntryPresent(entry,key,drafts)){entry.storageError=true;entry.storageReason=error.message.startsWith('同会话本地草稿')?error.message:null}}).finally(()=>{entry.staging=null;refreshDraftEntry(key)});
+    }).catch(error=>{if(draftEntryPresent(entry,key,drafts)){entry.storageError=true;entry.storageReason=error.message.startsWith('同会话本地草稿')?error.message:null}}).finally(()=>{entry.staging=null;entry.stageFile=null;stagingDraftEntries.delete(entry);refreshDraftEntry(key)});
   }
   function restoreDraftEntry(entry,key,drafts){
     if(entry.restoring||!entry.diskScope||entry.diskScope[0]!==accountPreferencesUser||key!==imageDraftKey()||!draftEntryPresent(entry,key,drafts))return;
@@ -4763,7 +4785,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         entries.push({id:row.id,kind:row.kind,name:row.name,type:row.type,size:row.size,data:null,file:null,stored:true,diskScope:scope});drafts.set(key,entries);
       }
       draftDiskLoads.set(key,'ready');refreshDraftEntry(key);
-    }).catch(()=>{draftDiskLoads.set(key,'unavailable')});
+    }).catch(()=>{draftDiskLoads.set(key,'unavailable');refreshDraftEntry(key)});
   }
   function discardDraftEntry(entry,key){
     entry.discarded=true;entry.reader?.abort();draftDiskEpochs.set(key,(draftDiskEpochs.get(key)||0)+1);
@@ -4792,7 +4814,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   function renderImageAttachments(){
-    const key=imageDraftKey(),box=$('imageAttachments');loadStoredDrafts(key);releaseInactiveAttachmentBuffers(key);box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
+    const key=imageDraftKey(),box=$('imageAttachments');loadStoredDrafts(key);releaseInactiveAttachmentBuffers(key);box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);if(draftDiskLoads.get(key)==='loading'){box.classList.remove('hidden');const note=document.createElement('small');note.textContent='正在恢复本地附件草稿…';box.append(note)}
     for(const entry of entries){stageDraftEntry(entry,key,entry.kind==='file'?fileDrafts:imageDrafts);if((entry.file||entry.diskScope)&&!entry.data&&!entry.reader&&!entry.error)queueMicrotask(()=>readDraftAttachment(entry,key,entry.kind==='file'?fileDrafts:imageDrafts));const isFile=entry.kind==='file',item=document.createElement('div');item.className=(isFile?'file-attachment':'image-attachment')+((entry.error||entry.storageError)?' attachment-error':'');
       if(isFile){const info=document.createElement('div');info.className='file-info';const name=document.createElement('strong');name.textContent=entry.name;
         const meta=document.createElement('small');meta.textContent=(entry.type||'普通文件')+' · '+(entry.size<1024?entry.size+' B':(entry.size/1024).toFixed(1)+' KiB')+' · '+(entry.error?'读取失败':entry.data?'已就绪':'读取中…');info.append(name,meta);item.append(info)}
@@ -4801,7 +4823,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(entry.error){const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试读取';retry.onclick=()=>readDraftAttachment(entry,key,isFile?fileDrafts:imageDrafts);item.append(retry)}
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',isFile?'移除文件':'删除图片');
       remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;discardDraftEntry(entry,key);drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
-    if(draftDiskLoads.get(key)==='unavailable'){box.classList.remove('hidden');const warning=document.createElement('small');warning.textContent='本地附件草稿暂存不可用，原件不会自动删除。';const retry=document.createElement('button');retry.type='button';retry.textContent='重试本地草稿';retry.onclick=()=>{draftDiskLoads.delete(key);renderImageAttachments()};box.append(warning,retry)}
+    if(draftDiskLoads.get(key)==='unavailable'){box.classList.remove('hidden');const warning=document.createElement('small');warning.textContent='本地附件草稿暂存不可用，原件不会自动删除。';const retry=document.createElement('button');retry.type='button';retry.textContent='重试本地草稿';retry.onclick=()=>{draftDiskLoads.delete(key);renderImageAttachments();refreshComposerMode()};box.append(warning,retry)}
     if(composerImages().length&&imageDeliveryMode==='file_tool'&&(selectedThread?.provider||selectedProject?.provider||workspaceProvider)==='codex'){
       const hint=document.createElement('small');hint.className='attachment-delivery-hint';hint.textContent='此桌面接口通过文件工具向模型提供图片';hint.style.flexBasis='100%';box.append(hint);
     }
@@ -4816,7 +4838,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     reader.readAsDataURL(entry.file);refresh();
   }
   function clearSentImages(request){
-    for(const [items,drafts] of [[request.images,imageDrafts],[request.files,fileDrafts]]){if(!items?.length)continue;const ids=new Set(items.map(item=>item.id));for(const entry of drafts.get(request.imageKey)||[])if(ids.has(entry.id))discardDraftEntry(entry,request.imageKey);drafts.set(request.imageKey,(drafts.get(request.imageKey)||[]).filter(item=>!ids.has(item.id)))}
+    for(const [items,drafts] of [[request.images,imageDrafts],[request.files,fileDrafts]]){if(!items?.length)continue;const ids=new Set(items.map(item=>item.id));const scope=draftDiskScope(request.imageKey);if(scope)for(const id of ids)void draftAssetStore.remove(scope,id).catch(()=>{if(request.imageKey===imageDraftKey())composeError('本地附件暂存删除失败，请重试清空以免刷新恢复')});for(const entry of drafts.get(request.imageKey)||[])if(ids.has(entry.id))discardDraftEntry(entry,request.imageKey);drafts.set(request.imageKey,(drafts.get(request.imageKey)||[]).filter(item=>!ids.has(item.id)))}
     renderImageAttachments();
   }
   // Fixed overlays must not inherit the composer's backdrop-filter containing block.
@@ -4885,7 +4907,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('attachmentFile').onclick=()=>{filePickerKey=imageDraftKey();closeAttachmentMenu();$('attachmentFileInput').value='';$('attachmentFileInput').click()};
   $('attachmentFileInput').onchange=()=>{const key=filePickerKey,files=[...$('attachmentFileInput').files];$('attachmentFileInput').value='';if(key!==null)addComposerFiles(files,key)};
   function addComposerImages(files,key=imageDraftKey()){
-    if(!files.length)return;const images=imageDrafts.get(key)||[];
+    if(!files.length||!acceptDraftSources(files))return;const images=imageDrafts.get(key)||[];
     if(images.length+files.length>4){composeError('最多粘贴 4 张图片');return}
     if(files.some(file=>!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))){composeError('支持 PNG、JPEG、GIF 和 WebP 图片');return}
     if(images.reduce((sum,image)=>sum+image.size,0)+files.reduce((sum,file)=>sum+file.size,0)>1024*1024){composeError('图片总大小不能超过 1 MB');return}
@@ -4894,7 +4916,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renderImageAttachments();refreshComposerMode();
   }
   function addComposerFiles(files,key=imageDraftKey()){
-    if(!files.length)return;const items=fileDrafts.get(key)||[];
+    if(!files.length||!acceptDraftSources(files))return;const items=fileDrafts.get(key)||[];
     if(items.reduce((sum,item)=>sum+item.size,0)+files.reduce((sum,file)=>sum+file.size,0)>20*1024*1024){composeError('普通文件总大小不能超过 20 MiB');return}
     composeError('');fileDrafts.set(key,items);
     for(const file of files){const item={id:newAttachmentId(),kind:'file',name:file.name,type:file.type,size:file.size,data:null,file};items.push(item);readDraftAttachment(item,key,fileDrafts)}
@@ -4902,8 +4924,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   $('attachmentScreenshot').onclick=async()=>{
     if(screenshotBusy||!navigator.mediaDevices?.getDisplayMedia)return;
+    if(!acceptDraftSources([{size:1024*1024}])){closeAttachmentMenu(true);return}screenshotSourceReservation=1024*1024;
     const key=imageDraftKey(),items=imageDrafts.get(key)||[];
-    if(items.length>=4){closeAttachmentMenu();composeError('最多粘贴 4 张图片');return}
+    if(items.length>=4){screenshotSourceReservation=0;closeAttachmentMenu();composeError('最多粘贴 4 张图片');return}
     const pendingImage={id:newAttachmentId(),size:0,data:null,capture:true};items.push(pendingImage);imageDrafts.set(key,items);
     screenshotBusy=true;closeAttachmentMenu();renderImageAttachments();refreshComposerMode();let stream=null,video=null,timer;
     const removePending=()=>imageDrafts.set(key,(imageDrafts.get(key)||[]).filter(item=>item!==pendingImage));
@@ -4915,9 +4938,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;if(!canvas.width||!canvas.height)throw new Error('截图画面不可用');
       canvas.getContext('2d').drawImage(video,0,0);stream.getTracks().forEach(track=>track.stop());stream=null;video.pause();video.srcObject=null;
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('截图生成失败');
-      if(!(imageDrafts.get(key)||[]).includes(pendingImage))return;removePending();addComposerImages([new File([blob],'screenshot.png',{type:'image/png'})],key);
+      if(!(imageDrafts.get(key)||[]).includes(pendingImage))return;screenshotSourceReservation=0;removePending();addComposerImages([new File([blob],'screenshot.png',{type:'image/png'})],key);
     }catch(error){removePending();if(imageDraftKey()===key)composeError(error.name==='NotAllowedError'?'已取消截图或未获得权限，草稿保持不变':error.message||'截图失败，请重试')}
-    finally{clearTimeout(timer);stream?.getTracks().forEach(track=>track.stop());if(video){video.pause();video.srcObject=null}removePending();screenshotBusy=false;renderImageAttachments();refreshComposerMode()}
+    finally{screenshotSourceReservation=0;clearTimeout(timer);stream?.getTracks().forEach(track=>track.stop());if(video){video.pause();video.srcObject=null}removePending();screenshotBusy=false;renderImageAttachments();refreshComposerMode()}
   };
   $('reply').addEventListener('paste',event=>{
     const files=[...(event.clipboardData?.items||[])].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);
@@ -5000,11 +5023,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!cliBridge()||!selectedThread?.native_import_available||selectedThread.external_active)return;
     if(!$('reply').value.trim()&&!composerAttachments().length){composeError('请先在输入框写下要继续做的事。');$('reply').focus();return}
     cancelRewrite();pending={kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,
-      continueFrom:selectedThread.id,nativeImport:true,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value};
+      continueFrom:selectedThread.id,nativeImport:true,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value};
     void submitDirect($('importFullContinuation'),composeError,'immediate');
   };
   $('openContinuation').onclick=()=>{const found=selectedThread&&latestContinuation(selectedThread.id);if(found)void openThread(found.project,found.thread)};
-  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
+  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(draftDiskLoads.get(imageDraftKey())==='loading'){composeError('附件草稿仍在恢复，请稍候再发送');return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
   function showConfirmation(){
     cancelRewrite();rewriteError('');
     $('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;
@@ -5028,6 +5051,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('confirmSend').onclick=async()=>{if(!pending||$('confirmSend').disabled)return;cancelRewrite();rewriteError('');const editor=$('confirmText');pending.text=editor.value;if(!pending.text.trim()&&!pending.images?.length&&!pending.files?.length){editor.setCustomValidity('请输入任务内容');editor.reportValidity();editor.focus();return}const request=pending,button=$('confirmSend'),origLabel=button.textContent;button.disabled=true;button.textContent='发送中…';editor.disabled=true;$('confirmBack').disabled=true;$('rewrite').disabled=true;try{const data=await submitTurn(request,request.kind==='new'?'immediate':document.querySelector('input[name=deliveryMode]:checked').value);if(pending===request){pending=null;$('confirmDialog').close()}if(submissionCurrent(request))$('newDialog').close();await afterSubmit(data,request)}catch(error){if(request.accepted)acceptedViewFailure(request);else if(submissionCurrent(request))rewriteError(submissionFailure(error))}finally{button.disabled=false;button.textContent=origLabel;editor.disabled=false;$('confirmBack').disabled=false;$('rewrite').disabled=false;refreshComposerMode()}}
   function submitPath(request=pending){return request.kind==='new'?'/api/codex/projects/'+request.projectId+'/threads':'/api/codex/threads/'+request.threadId+'/turns'}
   function submitBody(mode,request=pending){
+    if(request.imageKey&&draftDiskLoads.get(request.imageKey)==='loading')throw new Error('附件草稿仍在恢复，请稍候再发送');
     if(request.files?.some(file=>!file.data))throw new Error('文件仍在读取，请稍候再发送');if(request.files?.length&&!fileAttachmentsSupported)throw new Error('当前电脑的桥接尚不支持文件附件，请先更新桥接后重试');if(request.images?.some(image=>!image.data))throw new Error('图片仍在读取，请稍候再发送');if(request.images?.length&&!imagePasteSupported)throw new Error('当前电脑的桥接尚不支持图片，请先更新桥接后重试');
     const target=request.kind==='new'?{provider:projects.find(p=>p.id===request.projectId)?.provider}:findThread(request.threadId)?.thread||(selectedThread?.id===request.threadId?selectedThread:{id:request.threadId});
     const permission=cliBridge()?currentPermission(target):'full',assumed=target?.permission||'full';
