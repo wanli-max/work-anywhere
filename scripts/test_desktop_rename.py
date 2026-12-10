@@ -92,6 +92,79 @@ class RenameTests(unittest.TestCase):
             self.assertEqual(desktop_send.rename(THREAD, 'new name'), {'renamed': True, 'title': 'new name'})
             tool.assert_called_once_with(THREAD, 'set_thread_title', {'threadId': THREAD, 'title': 'new name'})
 
+    def test_immediate_projects_read_after_rename_does_not_return_old_snapshot(self):
+        old = {'projects': [{'threads': [{'id': THREAD, 'title': 'old name'}]}]}
+        fresh = {'projects': [{'threads': [{'id': THREAD, 'title': 'new name'}]}]}
+        with patch.object(bridge, 'PROJECTS_SNAPSHOT', old), \
+             patch.object(bridge, 'PROJECTS_SNAPSHOT_AT', bridge.time.monotonic()), \
+             patch.object(bridge, 'visible_thread', return_value={'id': THREAD}), \
+             patch.object(bridge.subprocess, 'run', return_value=SimpleNamespace(stdout=b'{"renamed":true}', returncode=0)), \
+             patch.object(bridge, 'threads_snapshot', return_value=fresh):
+            self.assertEqual(self.post({'title': 'new name'})[0], 200)
+            self.assertEqual(bridge.get_projects_snapshot(), fresh)
+
+class SnapshotGenerationTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in [('PROJECTS_SNAPSHOT', None), ('PROJECTS_SNAPSHOT_AT', 0.0),
+                            ('PROJECTS_SNAPSHOT_GENERATION', 0), ('PROJECTS_REFRESHING', False),
+                            ('THREAD_CACHE', {'sentinel': {}}), ('THREAD_CACHE_AT', 0.0)]:
+            p = patch.object(bridge, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_old_background_read_cannot_refill_cache_after_invalidation(self):
+        started, release = threading.Event(), threading.Event()
+        workers = []
+        original_thread = threading.Thread
+        def spawn(*args, **kwargs):
+            worker = original_thread(*args, **kwargs)
+            workers.append(worker)
+            return worker
+        def old_read():
+            started.set()
+            if not release.wait(2):
+                raise RuntimeError('test barrier timeout')
+            return {'projects': ['old']}
+        with patch.object(bridge, 'threads_snapshot', side_effect=old_read), \
+             patch.object(bridge.threading, 'Thread', side_effect=spawn):
+            try:
+                bridge.refresh_projects_async()
+                self.assertTrue(started.wait(2))
+                bridge.invalidate_projects_snapshot()
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(2)
+            self.assertTrue(all(not w.is_alive() for w in workers))
+            self.assertIsNone(bridge.PROJECTS_SNAPSHOT)
+            self.assertFalse(bridge.PROJECTS_REFRESHING)
+
+    def test_synchronous_read_retries_when_rename_commits_during_read(self):
+        calls = []
+        def read():
+            calls.append(True)
+            if len(calls) == 1:
+                bridge.invalidate_projects_snapshot()
+                return {'projects': ['old']}
+            return {'projects': ['new']}
+        with patch.object(bridge, 'threads_snapshot', side_effect=read):
+            self.assertEqual(bridge.get_projects_snapshot(), {'projects': ['new']})
+            self.assertEqual(len(calls), 2)
+
+    def test_inflight_metadata_read_cannot_restore_old_thread_cache(self):
+        project = {'id': 'p', 'name': 'project', 'root': str(ROOT)}
+        row = {'id': THREAD, 'cwd': str(ROOT), 'name': 'old name'}
+        with patch.object(bridge, 'project_roots', return_value=[project]), \
+             patch.object(bridge, 'match_project', return_value=project), \
+             patch.object(bridge, 'THREAD_METADATA_READER', return_value=[row]), \
+             patch.object(bridge.subprocess, 'run', return_value=SimpleNamespace(stdout=b'{"threads":[]}')), \
+             patch.object(bridge, 'apply_recorded_runtime', side_effect=lambda *_: bridge.invalidate_projects_snapshot()), \
+             patch.object(bridge.codex_native, 'read_goals_sqlite', return_value={}):
+            bridge.threads_snapshot()
+            self.assertEqual(bridge.THREAD_CACHE, {'sentinel': {}})
+            self.assertEqual(bridge.THREAD_CACHE_AT, 0.0)
+
+
 class CloudRoutingTests(unittest.TestCase):
     def test_cloud_routes_rename_to_selected_desktop_machine(self):
         sys.path.insert(0, str(ROOT / 'services/api'))

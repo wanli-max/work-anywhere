@@ -3960,6 +3960,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function showActivityPopup(){renderActivityPopup();$('activityDialog').showModal();$('activityDialog').focus({preventScroll:true})}
 
+  function rememberRenamedThread(source,title){
+    const update=items=>{for(const project of items||[])for(const thread of project.threads||[])if(thread.id===source.id)thread.title=title};
+    const entry=machinePayloads.get(source.machine);
+    update(entry?.projects);update(entry?.data?.projects);
+    const found=findThread(source.id,source.machine);if(found)found.thread.title=title;
+    // A reload can hydrate before the next projects request completes. Retain the
+    // confirmed name in that machine's cache, including when another source is open.
+    try{
+      const key=machineKey('workanywhere-swr-projects',source.machine),saved=JSON.parse(localStorage.getItem(key)||'null');
+      if(saved){update(saved.projects);const payload=JSON.stringify(saved);if(payload.length<=131072)localStorage.setItem(key,payload);else localStorage.removeItem(key)}
+    }catch{}
+  }
   let renameSource=null,renameBusy=false;
   $('renameThread').onclick=()=>{if(!selectedThread||renameBusy)return;renameSource={id:selectedThread.id,machine:currentMachine};$('renameInput').value=selectedThread.title||'';$('renameError').textContent='';$('renameDialog').showModal();$('renameDialog').focus({preventScroll:true})};
   $('renameCancel').onclick=()=>{$('renameDialog').close();renameSource=null};
@@ -3968,7 +3980,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renameBusy=true;$('renameSave').disabled=true;$('renameCancel').disabled=true;
     try{
       await api('/api/codex/threads/'+source.id+'/rename',{machine:source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})});
-      if(currentMachine===source.machine){const found=findThread(source.id);if(found)found.thread.title=title;if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}renderSidebar();queueSync({projects:true})}
+      rememberRenamedThread(source,title);
+      if(currentMachine===source.machine){if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}renderSidebar();queueSync({projects:true})}
       $('renameDialog').close();
     }catch(error){$('renameError').textContent=error.message}
     finally{renameBusy=false;$('renameSave').disabled=false;$('renameCancel').disabled=false}
