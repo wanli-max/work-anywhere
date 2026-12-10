@@ -100,6 +100,15 @@ class AttachmentStore:
                     old=json.loads(existing['metadata'])
                     if any(old[key]!=metadata[key] for key in ('kind','mime_type','name','size','sha256')):raise AttachmentError(409,'附件标识已用于不同内容，请重新选择附件')
                     metadata=old;path=self._path(existing)
+                    digest=hashlib.sha256();actual_size=0
+                    with path.open('rb') as stream:
+                        while True:
+                            chunk=stream.read(64*1024)
+                            if not chunk:break
+                            actual_size+=len(chunk)
+                            if actual_size>metadata['size']:raise AttachmentError(409,'附件字节校验失败')
+                            digest.update(chunk)
+                    if actual_size!=metadata['size'] or digest.hexdigest()!=metadata['sha256']:raise AttachmentError(409,'附件字节校验失败')
                 else:
                     relative=asset_id+'/data'+suffix;path=self.directory/relative;path.parent.mkdir(mode=0o700,exist_ok=True)
                     if path.parent.is_symlink() or not path.parent.resolve().is_relative_to(self.directory.resolve()):raise AttachmentError(403,'附件存储边界无效')

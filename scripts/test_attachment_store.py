@@ -56,6 +56,22 @@ class AttachmentStoreTests(unittest.TestCase):
         self.assertEqual(error.exception.status,409)
         self.assertEqual(Path(first['image_paths'][0]).read_bytes(),PNG)
 
+    def test_retry_rejects_corrupted_original_without_overwriting_it(self):
+        bundle=self.store.prepare('',[image()])
+        self.store.bind(bundle['attachments'],'thread-a','job-a','native-a')
+        path=Path(bundle['image_paths'][0])
+        damaged=bytes([PNG[0]^1])+PNG[1:]
+        path.write_bytes(damaged)
+        with self.assertRaises(AttachmentError) as error:
+            AttachmentStore(self.root).prepare('retry',[image()])
+        self.assertEqual(error.exception.status,409)
+        self.assertEqual(path.read_bytes(),damaged,'retry must not silently replace an existing original')
+        self.assertEqual(self.store.for_message('thread-a','native-a'),bundle['attachments'])
+        path.write_bytes(PNG)
+        recovered=AttachmentStore(self.root).prepare('retry',[image()])
+        self.assertEqual(recovered['attachments'],bundle['attachments'])
+        self.assertEqual(self.store.read('thread-a',AID)[1],PNG)
+
     def test_ordinary_files_are_metadata_not_message_body(self):
         raw=b'\x00binary'
         bundle=self.store.prepare('user words',files=[{'id':'b'*32,'name':'普通 文档.bin','type':'application/octet-stream','data':'data:application/octet-stream;base64,'+base64.b64encode(raw).decode()}])
