@@ -6665,7 +6665,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     add(p.installed?(p.enabled?'已安装 · 已启用':'已安装 · 已禁用'):'未安装',p.installed&&p.enabled?'ok':'');
     add('授权：'+(p.auth_label||p.auth_policy||'未知'),'accent');
     if(p.provider==='claude')add(({user:'用户范围',project:'项目范围',local:'本地项目范围',marketplace:'市场目录'})[p.scope]||'范围待确认');
-    add(p.invocable?'可直接引用':'暂不可调用',p.invocable?'ok':'warn');
+    add(p.components?.length?'可选择指令':p.invocable?'可直接引用':'暂不可调用',p.components?.length||p.invocable?'ok':'warn');
     return wrap;
   }
   let pluginDialogContext=null,pluginSearchGeneration=0,pluginDetailGeneration=0;
@@ -6719,7 +6719,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const title=document.createElement('strong');title.style.fontSize='16px';title.textContent=p.display_name||p.name;
       const pid=document.createElement('span');pid.className='plugin-card-id';pid.textContent=p.id+(p.version?' · v'+p.version:'');
       head.append(title,pid);body.append(head,pluginBadges(p));
-      if(!p.invocable&&p.unavailable_reason){const w=document.createElement('div');w.className='plugin-warning';w.textContent='不可调用原因：'+p.unavailable_reason;body.append(w)}
+      if(!p.invocable&&p.unavailable_reason){const w=document.createElement('div');w.className='plugin-warning';w.textContent=(p.components?.length?'使用方式：':'不可调用原因：')+p.unavailable_reason;body.append(w)}
       const descSec=document.createElement('div');descSec.className='plugin-detail-section';
       const dsT=document.createElement('strong');dsT.textContent='插件说明'+(p.developer_name?' · '+p.developer_name:'')+(p.category?' · '+p.category:'');
       const dsB=document.createElement('div');dsB.textContent=p.description||p.long_description||p.short_description||'无详细说明';
@@ -6728,8 +6728,27 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(p.mcp_servers?.length){const sec=document.createElement('div');sec.className='plugin-detail-section';const st=document.createElement('strong');st.textContent='MCP Servers';const sb=document.createElement('div');sb.textContent=p.mcp_servers.join(', ');sec.append(st,sb);body.append(sec)}
       if(p.apps?.length){const sec=document.createElement('div');sec.className='plugin-detail-section';const st=document.createElement('strong');st.textContent='关联应用与授权';const sb=document.createElement('div');sb.textContent=p.apps.map(a=>a.name+(a.description?'：'+a.description:'')).join('\n');sb.style.whiteSpace='pre-wrap';sec.append(st,sb);body.append(sec)}
       if(p.default_prompts?.length){const sec=document.createElement('div');sec.className='plugin-detail-section';const st=document.createElement('strong');st.textContent='示例用法';const sb=document.createElement('div');sb.textContent=p.default_prompts.map(x=>'• '+x).join('\n');sb.style.whiteSpace='pre-wrap';sec.append(st,sb);body.append(sec)}
+      if(ctx.provider==='claude'){
+        const section=document.createElement('div');section.className='plugin-detail-section';
+        const title=document.createElement('strong');title.textContent='选择插件指令';section.append(title);
+        const components=Array.isArray(p.components)?p.components.filter(c=>typeof c?.name==='string'&&/^[A-Za-z][A-Za-z0-9_.:-]{0,159}$/.test(c.name)).slice(0,50):[];
+        if(p.component_state==='ready'&&components.length){
+          for(const component of components){
+            const button=document.createElement('button');button.type='button';button.className='secondary';button.dataset.pluginCommand=component.name;
+            button.textContent='带入 /'+component.name;button.title=component.description||component.argumentHint||'只带入草稿，不发送';
+            button.onclick=()=>{
+              if(!pluginContextCurrent(ctx)||generation!==pluginDetailGeneration)return;
+              const draft=$('reply').value;
+              if(draft.trimStart().startsWith('/')){const warning=document.createElement('p');warning.setAttribute('role','status');warning.textContent='草稿已有指令，请先处理原指令后再选择。';section.append(warning);return}
+              $('reply').value='/'+component.name+' '+draft;resizeReply();refreshComposerMode();refreshHint();
+              $('pluginsDialog').close();$('reply').focus();
+            };section.append(button);
+          }
+        }else{const hint=document.createElement('p');hint.textContent=p.component_state==='loading'?'正在读取本机指令，请返回列表后重试。':p.component_state==='ready'?'当前没有可明确选择的用户指令；未启用、同名来源或仅自动组件不会作为指令显示。':'本机指令目录暂不可用，请返回列表后重试。';section.append(hint)}
+        body.append(section);
+      }
       useBtn.disabled=!p.invocable;
-      useBtn.textContent=p.invocable?'带入对话 (@'+p.name+')':'暂不可调用';
+      useBtn.textContent=p.components?.length?'请选择上方具体指令':p.invocable?'带入对话 (@'+p.name+')':'暂不可调用';
     };
     renderDetail(summary);
     try{

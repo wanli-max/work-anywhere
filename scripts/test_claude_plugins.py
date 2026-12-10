@@ -26,6 +26,16 @@ class CatalogTests(unittest.TestCase):
         with patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(self.data),stderr='private credential text')) as run:
             result=claude_plugins.search_plugins('trusted-claude',self.cwd,query,scope=scope)
         return result,run
+    def test_components_require_exact_native_namespace_and_enabled_unambiguous_install(self):
+        plugin={'id':'enabled@official','installed':True,'enabled':True}
+        surface={'state':'ready','commands':[{'name':'enabled:hello','description':'native'},
+            {'name':'enabled-other:hello'},{'name':'hello'}, {'name':'enabled:hidden','disabled':True},
+            {'name':'enabled:builtin','builtin':True},{'name':'enabled:bad name'}, {'name':'enabled:hello'}]}
+        self.assertEqual([r['name'] for r in claude_plugins.component_choices(plugin,surface)],['enabled:hello'])
+        for change in ({'enabled':False},{'installed':False},{'native_error':True},{'namespace_ambiguous':True}):
+            self.assertEqual(claude_plugins.component_choices({**plugin,**change},surface),[])
+        self.assertEqual(claude_plugins.component_choices(plugin,{'state':'loading','commands':surface['commands']}),[])
+
     def test_actual_cli_argv_cwd_and_no_model_or_mutation(self):
         result,run=self.run_catalog();args,kwargs=run.call_args
         self.assertEqual(args[0],['trusted-claude','plugin','list','--json','--available'])
@@ -148,10 +158,26 @@ class CatalogRelayTests(unittest.TestCase):
             'available':[{'pluginId':'enabled@official','name':'Enabled plugin','description':'Synthetic searchable catalog'}]}
         active=patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(self.catalog),stderr=''))
         self.cli=active.start();self.addCleanup(active.stop)
+        command_patch=patch.object(self.case.b.CLAUDE_COMMANDS,'snapshot',return_value={'state':'ready','commands':[]});command_patch.start();self.addCleanup(command_patch.stop)
         self.base_catalog=json.loads(json.dumps(self.catalog))
         profile_patch=patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(self.case.root/'empty-profile'));profile_patch.start();self.addCleanup(profile_patch.stop)
         active=patch.object(self.case.b.codex_native,'search_plugins',side_effect=AssertionError('Claude must not read Codex catalog'))
         active.start();self.addCleanup(active.stop)
+    def test_native_components_and_project_change_during_read(self):
+        surface={'state':'ready','commands':[{'name':'enabled:hello','description':'native component'}]}
+        with patch.object(self.case.b.CLAUDE_COMMANDS,'snapshot',return_value=surface) as snapshot:
+            code,raw,_=self.case.call('/api/codex/plugins/read?thread='+self.case.thread+'&machine=host/device&name=enabled%40official')
+            self.assertEqual(code,200,raw)
+            self.assertEqual([c['name'] for c in json.loads(raw)['plugin']['components']],['enabled:hello'])
+            self.assertEqual(Path(snapshot.call_args.args[1]),self.case.root.resolve())
+        def changed(*args):
+            self.case.b.STATE['threads'][self.case.thread]['cwd']=str(self.case.root/'moved')
+            return surface
+        with patch.object(self.case.b.CLAUDE_COMMANDS,'snapshot',side_effect=changed):
+            code,raw,_=self.case.call('/api/codex/plugins/read?thread='+self.case.thread+'&machine=host/device&name=enabled%40official')
+            self.assertEqual(code,409,raw)
+            self.assertNotIn('components',json.loads(raw))
+
     def enable_project_fixture(self):
         profile=self.case.root/'profile';(profile/'plugins').mkdir(parents=True,exist_ok=True)
         other=self.case.root/'separate-project';other.mkdir(exist_ok=True)
@@ -217,6 +243,7 @@ def browser_fixture():
                 with b.LOCK:
                     b.STATE['threads'][case.case.thread]['cwd']=initial_cwd;b.save()
             elif command['op']=='project':case.enable_project_fixture()
+            elif command['op']=='components':case.case.b.CLAUDE_COMMANDS.snapshot.return_value={'state':'ready','commands':[{'name':'enabled:hello','description':'Synthetic available component'}]}
             elif command['op']=='reset_scope':
                 case.project_patch.stop();case.catalog=json.loads(json.dumps(case.base_catalog))
                 case.cli.return_value=SimpleNamespace(returncode=0,stdout=json.dumps(case.catalog),stderr='')

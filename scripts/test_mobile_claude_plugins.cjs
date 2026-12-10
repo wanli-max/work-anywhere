@@ -23,6 +23,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     await page.locator('#pluginSearchInput').fill('');await page.locator('#pluginSearchBtn').click();await page.locator('.plugin-card').click();
     await page.locator('#pluginDetailBody').filter({hasText:'显式引用'}).waitFor();assert(await page.locator('#pluginUseBtn').isDisabled());
     await page.screenshot({path:'artifacts/claude-plugin-browser/detail-'+width+'.png'});
+    await command({op:'components'});await page.locator('#pluginDetailBack').click();await page.locator('.plugin-card').click();
+    await page.locator('[data-plugin-command="enabled:hello"]').waitFor();await page.screenshot({path:'artifacts/claude-plugin-browser/components-'+width+'.png'});await page.locator('[data-plugin-command="enabled:hello"]').click();assert.equal(await page.locator('#pluginsDialog').isVisible(),false);
+    assert.equal(await page.locator('#reply').inputValue(),'/enabled:hello 保留 Claude 草稿');assert.equal(mutations.length,0,'component selection never sends');
+    await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('.plugin-card').click();await page.locator('[data-plugin-command="enabled:hello"]').click();
+    await page.locator('#pluginDetailBody').filter({hasText:'草稿已有指令'}).waitFor();assert.equal(await page.locator('#reply').inputValue(),'/enabled:hello 保留 Claude 草稿');assert.equal(mutations.length,0);await page.keyboard.press('Escape');
+    await page.locator('#reply').fill('保留 Claude 草稿');await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('.plugin-card').click();
+
     await page.locator('#pluginDetailBack').click();await command({op:'fail'});await page.locator('#pluginSearchBtn').click();await page.locator('#pluginsError').filter({hasText:'读取失败'}).waitFor();
     await command({op:'restore'});await page.locator('#pluginSearchBtn').click();await page.locator('.plugin-card').waitFor();
     await page.keyboard.press('Escape');assert.equal(await page.locator('#pluginsDialog').isVisible(),false);assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentAdd');

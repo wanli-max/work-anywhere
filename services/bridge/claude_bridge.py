@@ -2778,7 +2778,7 @@ class Handler(BaseHTTPRequestHandler):
         if plan_control.handle(self, url.path, plan_controller): return
         if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
             return
-        if claude_plugins.handle_request(self, url.path, parse_qs(url.query), lambda tid: STATE['threads'].get(tid), CONFIG['claude']):
+        if claude_plugins.handle_request(self, url.path, parse_qs(url.query), lambda tid: STATE['threads'].get(tid), CONFIG['claude'], CLAUDE_COMMANDS.snapshot):
             return
         if url.path == '/plugins/search':
             if not MULTI:

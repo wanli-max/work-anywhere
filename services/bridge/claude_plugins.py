@@ -130,6 +130,10 @@ def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
             metadata[row['pluginId']] = row
     ids = set(known) | (set(metadata) if scope == 'global' else set())
     q = str(query or '').strip().casefold()[:200]
+    namespace_counts = {}
+    for key in known:
+        namespace = key.split('@', 1)[0]
+        namespace_counts[namespace] = namespace_counts.get(namespace, 0) + 1
     plugins = []
     for ident in sorted(ids):
         record, meta = known.get(ident), metadata.get(ident, {})
@@ -148,6 +152,7 @@ def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
                   '插件未启用；请先在本机 Claude 检查权限与设置。' if not enabled else SELECTION_REASON)
         plugins.append({'id': ident, 'name': ident, 'display_name': name,
                         'provider': 'claude', 'installed': record is not None,
+                        'namespace_ambiguous': namespace_counts.get(ident.split('@', 1)[0], 0) > 1,
                         'enabled': enabled, 'native_error': native_error, 'invocable': False, 'unavailable_reason': reason,
                         'short_description': description, 'description': description,
                         'version': str((record or {}).get('version') or '')[:100],
@@ -168,7 +173,31 @@ def read_plugin(binary, cwd, ident):
     return {'provider': 'claude', 'plugin': plugin}
 
 
-def handle_request(handler, path, query, lookup, binary):
+def component_choices(plugin, surface):
+    """Only exact, user-visible native command names may be offered as choices."""
+    import claude_commands
+    if not isinstance(surface, dict) or surface.get('state') != 'ready':
+        return []
+    if (not plugin.get('installed') or not plugin.get('enabled') or plugin.get('native_error')
+            or plugin.get('namespace_ambiguous')):
+        return []
+    prefix = plugin['id'].split('@', 1)[0] + ':'
+    result, seen = [], set()
+    rows = surface.get('commands')
+    if not isinstance(rows, list): return []
+    for row in rows[:500]:
+        if not isinstance(row, dict): continue
+        name = row.get('name')
+        if (not isinstance(name, str) or not claude_commands.NAME.fullmatch(name)
+                or not name.startswith(prefix) or row.get('builtin') or row.get('disabled')
+                or name in seen): continue
+        seen.add(name)
+        result.append({'name': name, 'description': str(row.get('description') or '')[:300],
+                       'argumentHint': str(row.get('argumentHint') or '')[:160]})
+    return result[:50]
+
+
+def handle_request(handler, path, query, lookup, binary, command_catalog=None):
     """Only thread-scoped requests can select the Claude catalog."""
     if path not in ('/plugins/search', '/plugins/read') or not query.get('thread'):
         return False
@@ -191,6 +220,15 @@ def handle_request(handler, path, query, lookup, binary):
             data = search_plugins(binary, context_cwd, query.get('q', [''])[0],
                                   scope=query.get('scope', ['installed'])[0],
                                   limit=query.get('limit', ['25'])[0])
+        if path == '/plugins/read' and command_catalog is not None:
+            surface = command_catalog(binary, context_cwd)
+            data['plugin']['components'] = component_choices(data['plugin'], surface)
+            if data['plugin']['components']: data['plugin']['unavailable_reason'] = '请选择具体插件指令；带入草稿后由用户确认发送。'
+            data['plugin']['component_state'] = surface.get('state', 'error') if isinstance(surface, dict) else 'error'
+        current = lookup(query['thread'][0])
+        if not current or current.get('provider') != provider or (current.get('cwd') or '') != context_cwd:
+            handler.send_json(409, {'error': '会话项目或后端已变化，请重新打开插件目录'})
+            return True
         data['context'] = {'thread': query['thread'][0], 'cwd': context_cwd}
         handler.send_json(200, data)
     except ValueError as exc:
