@@ -20,6 +20,16 @@ const tid='11111111-1111-4111-a111-111111111111';
    });
    try{
     await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>projects.length);
+    const header=await page.evaluate(()=>{
+     const brand=document.querySelector('.brand'),actions=document.querySelector('.brand-actions'),range=document.createRange();
+     range.selectNodeContents(brand);const text=range.getBoundingClientRect(),buttons=actions.getBoundingClientRect(),row=brand.parentElement.getBoundingClientRect();
+     return {text:{left:text.left,right:text.right,top:text.top,bottom:text.bottom},buttons:{left:buttons.left,right:buttons.right,top:buttons.top,bottom:buttons.bottom},row:{left:row.left,right:row.right,top:row.top,bottom:row.bottom},overflow:brand.scrollWidth-brand.clientWidth};
+    });
+    const headerDetail=JSON.stringify({theme,width,height,header});
+    assert(header.overflow<=1,'brand must contain its text: '+headerDetail);
+    assert(header.text.right<=header.row.right+1,'brand text must stay inside header: '+headerDetail);
+    assert(header.text.right<=header.buttons.left+1||header.text.bottom<=header.buttons.top+1||header.buttons.bottom<=header.text.top+1,'painted brand must not cover header buttons: '+headerDetail);
+    assert.equal(await page.locator('.brand-actions button:visible').count(),3,'all header actions remain visible');
     await page.evaluate(id=>{const f=findThread(id);return openThread(f.project,f.thread)},tid);
     await page.fill('#reply','Draft remains in place');
     const before=await page.locator('#composerWrap').boundingBox();
