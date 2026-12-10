@@ -873,6 +873,7 @@ def create_thread(payload, project):
 
 INSERT_UNAVAILABLE = '当前轮次无法接收插入，消息未排队。请稍后重试或选择排队。'
 INSERT_START_WAIT = 3
+CLAUDE_BACKGROUND_IDLE_WAIT = 10
 
 
 def wait_for_claude_input(thread_id):
@@ -1122,6 +1123,7 @@ def execute(job):
     result = None
     process = None
     command_timer = None
+    background_idle_timer = None
     native_command = claude_commands.parse(job['input_text']) if provider == 'claude' else None
     command_validated = not native_command
     compact_completed = False
@@ -1689,6 +1691,8 @@ def execute(job):
             claude_stream_seq = 0
             claude_stream_id = None
             claude_has_text = False
+            claude_background = set()
+            between_claude_turns = False
             claude_blocks = {}
             claude_tool_msgs = {}
             for line in process.stdout:
@@ -1837,6 +1841,27 @@ def execute(job):
                         if cancelled:
                             save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
                     continue
+                # A result can be provisional: Claude stays alive to process background tool notifications.
+                if event.get('type') == 'system' and not event.get('parent_tool_use_id'):
+                    subtype = event.get('subtype')
+                    had_background = bool(claude_background)
+                    if subtype == 'background_tasks_changed' and isinstance(event.get('tasks'), list):
+                        claude_background = {t['task_id'] for t in event['tasks'] if isinstance(t, dict) and t.get('task_id')}
+                    elif subtype == 'task_started' and event.get('is_backgrounded') and event.get('task_id'):
+                        claude_background.add(event['task_id'])
+                    elif subtype == 'task_notification':
+                        claude_background.discard(event.get('task_id'))
+                    if between_claude_turns and had_background and not claude_background:
+                        # A silent background task can end without another model turn. Give its notification time to start one.
+                        background_idle_timer = threading.Timer(CLAUDE_BACKGROUND_IDLE_WAIT, end_input)
+                        background_idle_timer.daemon = True
+                        background_idle_timer.start()
+                if claude_background or event.get('type') in ('user', 'assistant', 'stream_event', 'result') or event.get('status') == 'requesting':
+                    if background_idle_timer:
+                        background_idle_timer.cancel()
+                        background_idle_timer = None
+                if event.get('type') in ('assistant', 'stream_event') or event.get('status') == 'requesting':
+                    between_claude_turns = False
                 if event.get('parent_tool_use_id'):
                     continue  # a subagent's own messages and tool calls, not this conversation's
                 if event.get('type') == 'control_response' and native_command and not command_validated:
@@ -1955,9 +1980,11 @@ def execute(job):
                     claude_stream_id = None
                     claude_has_text = False
                 elif event.get('type') == 'result':
-                    # The turn is over. Claude still answers what it has read meanwhile, one more result each, then exits.
+                    # Keep the same process writable until its background work has settled.
                     result = event
-                    end_input()
+                    between_claude_turns = bool(claude_background) and not event.get('is_error')
+                    if not between_claude_turns:
+                        end_input()
             end_input()
             if provider == 'gemini' and (job.get('cancel_requested') or not result or result.get('is_error')):
                 # A stopped or broken run ends mid-step: keep what was already streamed of that step.
@@ -2034,6 +2061,8 @@ def execute(job):
             job['status'] = 'cancelled' if job.get('cancel_requested') else 'failed'
             job['error'] = str(exc)[:250] if isinstance(exc, RuntimeError) else 'AI 进程启动失败，请检查桥接服务'
     finally:
+        if background_idle_timer:
+            background_idle_timer.cancel()
         if command_timer is not None:
             command_timer.cancel()
         with LOCK:

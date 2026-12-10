@@ -1528,11 +1528,52 @@ class BridgeTests(unittest.TestCase):
             def close(self): self.closed = True
             def _lines(self):
                 for event in iter(out.get, None):
+                    if isinstance(event, threading.Event):
+                        event.set()  # all preceding events have been processed
+                        continue
                     yield json.dumps(event) + '\n'
                 self.ended = True
             def wait(self, timeout=None): return 0
             def poll(self): return 0 if self.ended else None
         return Process(), out
+
+    def test_claude_background_tasks_keep_the_same_process_writable_after_a_result(self):
+        b = self.bridge
+        for silent in (False, True):
+            with self.subTest(silent=silent):
+                tid = self.submit(text='start background work')['thread_id']
+                with b.LOCK:
+                    job = b.claim_job()
+                process, out = self._live_claude()
+                with patch.object(b.subprocess, 'Popen', return_value=process), patch.object(b, 'CLAUDE_BACKGROUND_IDLE_WAIT', 0.15):
+                    worker = self._run_in_thread(job)
+                    try:
+                        self._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('steer'))
+                        out.put({'type':'system','subtype':'background_tasks_changed','tasks':[{'task_id':'bg1'},{'task_id':'bg2'}]})
+                        out.put({'type':'result','result':'launched','is_error':False})
+                        out.put({'type':'system','subtype':'task_notification','task_id':'bg1','status':'completed'})
+                        barrier = threading.Event()
+                        out.put(barrier)
+                        self.assertTrue(barrier.wait(2))
+                        self.assertFalse(process.closed)
+                        result = self.submit(tid, text='change the background task', mode='insert')
+                        self.assertEqual((result['status'], result['job_id']), ('steered', job['id']))
+                        self.assertEqual(process.written[-1]['message']['content'], 'change the background task')
+                        out.put({'type':'result','result':'received change','is_error':False})
+                        out.put({'type':'system','subtype':'background_tasks_changed','tasks':[]})
+                        if not silent:
+                            out.put({'type':'system','subtype':'status','status':'requesting'})
+                            barrier = threading.Event()
+                            out.put(barrier)
+                            self.assertTrue(barrier.wait(2))
+                            time.sleep(0.25)
+                            self.assertFalse(process.closed, 'the background notification is still being answered')
+                            out.put({'type':'result','result':'finished','is_error':False})
+                        self._wait_for(lambda: process.closed, 'input stayed open after the last background task')
+                    finally:
+                        out.put(None)
+                        worker.join(3)
+                self.assertEqual(job['status'], 'completed')
 
     def test_a_message_sent_while_claude_works_goes_into_its_turn(self):
         b = self.bridge
