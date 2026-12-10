@@ -41,7 +41,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    child.stdin.write(JSON.stringify({op:'settle'})+'\n');await next();
    await page.reload();await page.waitForFunction(id=>[...document.querySelectorAll('[data-attachment-id="'+id+'"] img')].some(img=>img.naturalWidth===320),accepted.attachments[0].id);
    assert.equal(posts,1,'reload must not resend accepted request');
-   await context.close();
+   await page.unrouteAll({behavior:'wait'});await context.close();
   }
   // A successful POST returns after a device switch with the same thread UUID.
   for(const width of [1280,390])for(const confirm of [false,true]){
@@ -54,6 +54,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.evaluate(png=>{const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'source.png',{type:'image/png'}));document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},fixture.png);
    await page.waitForFunction(()=>composerImages()[0]?.data);
    await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored&&!composerImages()[0]?.staging);
+   // Keep the simulated second source in every catalog response: an unregistered
+   // currentMachine is correctly replaced by catalog reconciliation otherwise.
+   const sourceMachine=await page.evaluate(()=>currentMachine),catalog=await (await context.request.get(base+'/api/codex/projects?machine='+encodeURIComponent(sourceMachine))).json();
+   catalog.machines=[...(catalog.machines||[]),{id:'host/other-device',label:'Synthetic other device'}];
+   await page.route('**/api/codex/projects*',route=>{
+    const other=new URL(route.request().url()).searchParams.get('machine')==='host/other-device';
+    return route.fulfill({json:{...catalog,machine:other?'host/other-device':sourceMachine}});
+   });
    const original=await page.evaluate(()=>({key:imageDraftKey(),scope:draftDiskScope(imageDraftKey()),id:composerImages()[0].id,image:{...composerImages()[0]}}));
    await page.locator('#reply').fill('source machine held response');
    let release,notify;const gate=new Promise(r=>release=r),ready=new Promise(r=>notify=r);let posts=0;
@@ -61,7 +69,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.click('#send');if(await page.locator('#confirmDialog').evaluate(d=>d.open))await page.click('#confirmSend');
    const accepted=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('held POST not received')),10000);ready.then(value=>{clearTimeout(timer);resolve(value)})});
    const before=await page.evaluate(()=>({machine:currentMachine,epoch:machineEpoch,thread:selectedThread.id}));
-   await page.evaluate(image=>{currentMachine='host/other-device';machineEpoch++;document.getElementById('reply').value='new device unsent draft';imageDrafts.set(imageDraftKey(),[{...image,id:'e'.repeat(32)}]);renderImageAttachments()},original.image);
+   await page.evaluate(image=>{currentMachine='host/other-device';machineEpoch++;machines.push({id:currentMachine,label:'Synthetic other device'});selectedThread={...selectedThread,_machine:currentMachine};selectedProject={...selectedProject,_machine:currentMachine};document.getElementById('reply').value='new device unsent draft';imageDrafts.set(imageDraftKey(),[{...image,id:'e'.repeat(32)}]);renderImageAttachments()},original.image);
    await page.waitForFunction(key=>{const entry=imageDrafts.get(key)?.[0];return entry&&!entry.file&&!entry.staging},original.key);await page.evaluate(()=>trimStoredDraftMetadata());assert.equal(await page.evaluate(key=>imageDrafts.has(key),original.key),false,'inactive confirmed metadata may be evicted without losing its persisted original');
    release();await page.waitForFunction(()=>!directBusy&&!document.getElementById('confirmSend').disabled);
    await page.evaluate(()=>draftAssetStore.writes);assert.equal(await page.evaluate(scope=>draftAssetStore.list(scope).then(rows=>rows.length),original.scope),0,'accepted source draft is consumed even after memory metadata eviction');
@@ -73,9 +81,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.evaluate(()=>pollTrackedJobs());
    assert.equal(await page.locator('#reply').inputValue(),'new device unsent draft','old source job failure must not restore over new-device draft');
    if((await page.locator('#live').innerText()).includes('synthetic queued failure '+accepted.job_id))console.error('source-switch diagnostic',await page.evaluate(id=>({machine:currentMachine,epoch:machineEpoch,thread:selectedThread?{id:selectedThread.id,machine:selectedThread._machine}:null,machines,selectedMachines:[...selectedMachines],job:trackedJobs[id],live:document.getElementById('live').textContent}),accepted.job_id));
-   assert(!(await page.locator('#live').innerText()).includes('synthetic queued failure '+accepted.job_id));
+   const finalSource=await page.evaluate(()=>({machine:currentMachine,live:document.getElementById('live').textContent}));assert.equal(finalSource.machine,'host/other-device','fixture remains on the registered second source');assert(!finalSource.live.includes('synthetic queued failure '+accepted.job_id));
 
-   await context.close();
+   await page.unrouteAll({behavior:'wait'});await context.close();
   }
   // A genuine bridge rejection keeps the original draft and image for correction/retry.
   for(const confirm of [false,true]){
@@ -96,7 +104,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert((await page.locator('body').innerText()).includes('发送失败'));
    assert.equal(await page.locator('#reply').inputValue(),'keep rejected draft');assert.equal(await page.evaluate(()=>composerImages().length),1);
    await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored);assert.equal(await page.evaluate(()=>draftAssetStore.list(draftDiskScope(imageDraftKey())).then(rows=>rows.length)),1,'HTTP rejection preserves the persistent original');
-   await context.close();
+   await page.unrouteAll({behavior:'wait'});await context.close();
   }
   for(const width of [1280,390]){
    const context=await browser.newContext({viewport:{width,height:900}});
@@ -111,7 +119,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(await page.locator('#quickReply').inputValue(),'');assert(!(await page.locator('body').innerText()).includes('发送失败'));
    assert.equal(await page.evaluate(id=>trackedJobs[id].threadId,accepted.job_id),accepted.thread_id);
    child.stdin.write(JSON.stringify({op:'settle'})+'\n');await next();
-   await context.close();
+   await page.unrouteAll({behavior:'wait'});await context.close();
   }
   // Server accepted, but its response body was lost: report uncertainty, never retry automatically.
   for(const confirm of [false,true]){
@@ -130,7 +138,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert((await page.locator('body').innerText()).includes('发送状态未确认'));assert.equal(await page.locator('#reply').inputValue(),'lost response body');assert.equal(posts,1);
    assert.equal(await page.evaluate(()=>composerImages().length),1);assert.equal(await page.evaluate(()=>draftAssetStore.list(draftDiskScope(imageDraftKey())).then(rows=>rows.length)),1,'uncertain ACK cannot delete the only local original');
    assert.equal((await context.request.get(base+'/api/codex/jobs/'+accepted.job_id+'?machine=host')).status(),200);
-   await context.close();
+   await page.unrouteAll({behavior:'wait'});await context.close();
   }
   console.log('PASS actual 202/storage faults/asset recovery/source switch, direct-confirm/quick-chat, 400 preservation and lost ACK uncertainty; no duplicate POST or models');
  }finally{

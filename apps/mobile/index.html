@@ -1606,9 +1606,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // refresh replaces an out-of-date copy too, keeping replies the computer has not confirmed; the open session is left to its own sync.
   function prefetchThread(id,refresh=false){
     if(!id||prefetchCache.has(id)||document.hidden||(refresh?id===selectedThread?.id||cacheFresh(id):threadCache.has(id)))return null;
-    const listed=listedTime(id),mId=threadMachineOf(id);
+    const listed=listedTime(id),mId=threadMachineOf(id),owner=accountPreferencesUser,epoch=machineEpoch;
     const req=api(historyPath(id,'?limit='+initialHistoryLimit),cliBridge()?{}:{machine:mId})
       .then(data=>{
+        if(owner!==accountPreferencesUser||epoch!==machineEpoch)return null;
         if(mId===currentMachine&&data&&Array.isArray(data.messages)&&(refresh?selectedThread?.id!==id:!threadCache.has(id))){
           const messages=usesComposerQueue(id)?withoutWaitingCopies(data.messages,waitingInstructions(data)):data.messages;
           reconcilePending(id,messages);const localPending=(cachedThreadEntry(id)?.messages||[]).filter(item=>item.pending);
@@ -1616,7 +1617,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         }
         return data})
       .catch(()=>null)
-      .finally(()=>prefetchCache.delete(id));
+      .finally(()=>{if(prefetchCache.get(id)===req)prefetchCache.delete(id)});
     prefetchCache.set(id,req);return req;
   }
   // A copy saved under another history_rev was read in a format the bridge no longer uses, however recent it is.
@@ -1747,7 +1748,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   const olderPendingReads=new Map();
   async function reconcileOlderPending(threadId,cursor){
     if(!cursor||selectedThread?.id!==threadId)return;
-    const epoch=machineEpoch,machine=currentMachine,key=machine+'\0'+threadId;
+    const epoch=machineEpoch,machine=currentMachine,owner=accountPreferencesUser,key=owner+'\0'+machine+'\0'+threadId;
     const eligible=()=>new Set((cachedThreadEntry(threadId)?.messages||[]).filter(item=>{
       const job=trackedJobs[item.id?.replace(/^local:/,'')];
       return item.pending&&(!job||!['waiting','queued','running'].includes(job.status));
@@ -1761,7 +1762,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       for(let page=0;page<10&&lane.cursor;page++){
         if(seen.has(lane.cursor)){lane.cursor=null;break}seen.add(lane.cursor);
         const data=await api(historyPath(threadId,'?limit=20&cursor='+encodeURIComponent(lane.cursor)));
-        if(epoch!==machineEpoch||selectedThread?.id!==threadId)return;
+        if(owner!==accountPreferencesUser||epoch!==machineEpoch||selectedThread?.id!==threadId)return;
         const currentIds=eligible();
         reconcilePending(threadId,data.messages||[],new Set([...ids].filter(id=>currentIds.has(id))));
         const cached=cachedThreadEntry(threadId);if(cached)cacheThread(threadId,cached);
@@ -3846,12 +3847,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const cachedEntry=cachedThreadEntry(selectedThread.id);
     if(automatic&&(cachedEntry?.partial||(cachedEntry?.rev||0)!==listedRev(selectedThread.id)))automatic=false;
     historyBusy++;
-    const id=selectedThread.id,version=++historyVersion,listed=listedTime(id);
+    const id=selectedThread.id,version=++historyVersion,listed=listedTime(id),context=eventContextIdentity();
+    const current=()=>version===historyVersion&&selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting;
     try{
       const query=automatic?'?limit=3':older?'?limit='+initialHistoryLimit+'&cursor='+encodeURIComponent(historyCursor):'?limit='+initialHistoryLimit;
       const prefetched=(!older&&!automatic)?prefetchCache.get(id):null;
       const data=(prefetched&&(await prefetched))||await api(historyPath(id,query));
-      if(version!==historyVersion||selectedThread?.id!==id)return;
+      if(!current())return;
       if(!cliBridge()||usesComposerQueue(id)){
         const waitingJobs=new Set();
         if(usesComposerQueue(id)){
@@ -3959,7 +3961,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         box.replaceChildren(fragment);scrollToBottom(false);
         if(deferredItems.length){
           requestAnimationFrame(()=>{
-            if(version!==historyVersion||selectedThread?.id!==id)return;
+            if(!current())return;
             const beforeH=viewport.scrollHeight,beforeTop=viewport.scrollTop,headFrag=document.createDocumentFragment();
             for(const item of deferredItems)bubble(bubbleRole(item.role),item.text,headFrag,item.id,item.phase,!!item.streaming,false,item.attachments);
             box.prepend(headFrag);
@@ -3972,7 +3974,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const previous=older?cachedThreadEntry(id)?.messages||[]:[];
       const seen=new Set(data.messages.map(item=>item.id));
       cacheThread(id,{messages:[...data.messages,...localPending,...previous.filter(item=>!seen.has(item.id))],nextCursor:historyCursor,updatedAt:older?cachedThreadEntry(id)?.updatedAt||0:listed,rev:older?cachedThreadEntry(id)?.rev||0:listedRev(id)});storeThread(id);renderQuestions();markViewed(id);
-    }catch(error){if(version!==historyVersion||selectedThread?.id!==id)return;if(automatic)renderThreadSubtitle('暂时未同步，正在重试');else bubble('system','读取历史失败：'+error.message,$('live'));retrySync({history:true})}
+    }catch(error){if(!current())return;if(automatic)renderThreadSubtitle('暂时未同步，正在重试');else bubble('system','读取历史失败：'+error.message,$('live'));retrySync({history:true})}
     finally{historyBusy--;scheduleSync()}
   }
   let recentTimes='';
