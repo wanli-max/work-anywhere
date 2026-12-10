@@ -370,7 +370,7 @@ class Notifier:
             self.sleep(POLL_SECONDS)
 
 
-SERVICE_WORKER = r"""// Work Anywhere: caches the app shell on device for instant mobile launch (Stale-While-Revalidate),
+SERVICE_WORKER = r"""// Work Anywhere: keeps an offline shell while checking the network first for page navigations,
 // shows cloud push notices when pinged, and opens the target session on tap.
 const SHELL_CACHE='wa-shell-v1';
 const SHELL_ASSETS=['/','/assets/markdown-it.min.js?v=1'];
@@ -411,15 +411,17 @@ self.addEventListener('fetch',event=>{
     const cached=await cache.match(cacheKey);
     if(isAsset&&cached)return cached;
     const netFetch=fetch(req,{cache:'no-cache'}).then(async res=>{
-      if(res&&res.ok&&res.type==='basic'&&!res.redirected){
-        await cache.put(cacheKey,res.clone());
-      }else if(isShellDoc&&res&&(res.redirected||res.status===401||res.status===403)){
-        await cache.delete('/');
-      }
+      // Cache failures must not turn an auth response into an offline fallback.
+      try{
+        if(res&&res.ok&&res.type==='basic'&&!res.redirected){
+          await cache.put(cacheKey,res.clone());
+        }else if(isShellDoc&&res&&(res.redirected||res.type==='opaqueredirect'||res.status===401||res.status===403)){
+          await cache.delete('/');
+        }
+      }catch(_){}
       return res;
     }).catch(()=>null);
-    if(cached){event.waitUntil(netFetch);return cached;}
-    return (await netFetch)||new Response('离线，请检查网络连接',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+    return (await netFetch)||cached||new Response('离线，请检查网络连接',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
   })());
 });
 self.addEventListener('push',event=>event.waitUntil((async()=>{

@@ -7,7 +7,7 @@ const { execFileSync } = require('child_process');
 
 const api = path.join(__dirname, '..', 'services', 'api');
 const source = execFileSync(process.env.PYTHON || '/home/jghuang/anaconda3/bin/python3',
-  ['-I', '-c', 'import sys;sys.path.insert(0,sys.argv[1]);import push;print(push.SERVICE_WORKER)', api], { encoding: 'utf8' });
+  ['-I', '-X', 'utf8', '-c', 'import sys;sys.path.insert(0,sys.argv[1]);import push;print(push.SERVICE_WORKER)', api], { encoding: 'utf8' });
 
 async function push({ visible, notices }) {
   const handlers = {}, shown = [];
