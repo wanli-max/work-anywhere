@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,54 @@ class ForwardStoreTests(unittest.TestCase):
         package['private_adapter_data'] = 'must not leave source'
         package['messages'][0]['private_native_prompt'] = 'must not enter recipient text'
         return self.store.create_draft('alice', uuid.uuid4().hex, {'message_ids': ['message-1', 'message-2']}, package, assets)
+
+    def test_cleanup_waits_for_forward_copy_and_preserves_live_recipient_assets(self):
+        draft=self.draft()
+        old=self.draft()
+        with self.store._db(write=True) as db:
+            db.execute('UPDATE drafts SET expires=? WHERE id=?',(self.now-1,old['id']))
+        entered=threading.Event();release=threading.Event();cleanup_started=threading.Event()
+        original=self.store._update_stats
+        connect=sqlite3.connect;cleanup_thread=[None]
+        def traced_connect(*args,**kwargs):
+            db=connect(*args,**kwargs)
+            if threading.get_ident()==cleanup_thread[0]:
+                db.set_trace_callback(lambda sql: cleanup_started.set() if sql=='BEGIN IMMEDIATE' else None)
+            return db
+        def hold(*args,**kwargs):
+            original(*args,**kwargs)
+            entered.set()
+            if not release.wait(5):raise AssertionError('copy release timed out')
+        def cleanup():
+            cleanup_thread[0]=threading.get_ident()
+            ForwardStore(self.store.directory).cleanup(now=self.now+1)
+        operation=uuid.uuid4().hex
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with patch.object(self.store,'_update_stats',side_effect=hold), patch('forward_store.sqlite3.connect',side_effect=traced_connect):
+                sending=pool.submit(self.store.send_draft,'alice','bob',operation,draft['id'],now=self.now)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    cleaning=pool.submit(cleanup)
+                    self.assertTrue(cleanup_started.wait(5))
+                    self.assertFalse(sending.done())
+                finally:release.set()
+                message,created=sending.result(timeout=10)
+                cleaning.result(timeout=10)
+        self.assertTrue(created)
+        restarted=ForwardStore(self.store.directory)
+        for meta,expected in zip(message['forward_package']['assets'],(b'original bytes',b'other bytes')):
+            self.assertEqual(restarted.asset('bob','message',message['id'],meta['id'],now=self.now+1)[1],expected)
+            for user in ('alice','carol'):
+                with self.assertRaises(ForwardError):restarted.asset(user,'message',message['id'],meta['id'],now=self.now+1)
+        replay,created=restarted.send_draft('alice','bob',operation,draft['id'],now=self.now+2)
+        self.assertFalse(created);self.assertEqual(replay['id'],message['id'])
+        self.assertEqual(restarted.recipients('alice',['bob'])[0]['successes'],1)
+        with restarted._db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM assets WHERE owner_kind='draft'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM assets WHERE owner_kind='message'").fetchone()[0],2)
+        restarted.cleanup(now=message['attachments_expires_at']+1)
+        self.assertTrue(restarted.list_messages('bob',now=message['attachments_expires_at']+1)[0]['attachments_expired'])
+        with self.assertRaises(ForwardError):restarted.asset('bob','message',message['id'],message['forward_package']['assets'][0]['id'],now=message['attachments_expires_at']+1)
 
     def test_internal_reply_metadata_is_atomic_persistent_and_part_of_retry_identity(self):
         draft = self.draft(); operation = uuid.uuid4().hex
