@@ -62,6 +62,8 @@ class FileAttachmentTests(unittest.TestCase):
         try:
             bridge = fixture.bridge
             bridge.MULTI = True
+            capability = patch.object(bridge.native_sessions, "codex_attachment_ids_available", return_value=True)
+            capability.start(); fixture.addCleanup(capability.stop)
             image = {'data': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='}
             with bridge.LOCK:
                 response = bridge.submit(None, {'text': 'read image', 'images': [image], 'confirmed': True},

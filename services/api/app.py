@@ -50,6 +50,8 @@ ATTACHMENT_SPOOL_DIR = Path(os.environ.get('VOICEIDE_ATTACHMENT_SPOOL', str(PREF
 # Four concurrent 20 MiB downloads were measured in isolation. Keep both
 # staging and slow-client responses inside the same process-wide budget.
 ATTACHMENT_TRANSFERS = threading.BoundedSemaphore(4)
+# Keep ordinary small messages available while bounding large JSON/base64 parses.
+LARGE_MESSAGE_UPLOADS = threading.BoundedSemaphore(2)
 RUNNER = ROOT / "services" / "runner" / "codex_runner.py"
 CODEX_BINARY = os.environ.get("VOICEIDE_CODEX_BINARY", "/var/lib/voiceide/bin/codex")
 CONTAINER_IMAGE = os.environ.get("VOICEIDE_CONTAINER_IMAGE", "docker.io/library/ubuntu:24.04")
@@ -1382,85 +1384,96 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             m_chk, _, m_err = self.machine_target()
             if m_err:
                 return self.send_json(*m_err)
+            upload_slot = False
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length > 32 * 1024 * 1024:
-                    return self.send_json(413, {"error": "请求过大（上限 32 MiB）"})
-                if length < 1:
-                    raise ValueError("Invalid length")
-                payload = json.loads(self.rfile.read(length))
-                # 新建会话 (CLI workspace): a name and no text creates an empty session; its first message starts the CLI.
-                if new_match and isinstance(payload, dict) and "text" not in payload and "title" in payload:
-                    title = payload["title"]
-                    if not isinstance(title, str) or len(title.strip()) > 80 or re.search(r"[\x00-\x1f\x7f]", title):
-                        return self.send_json(400, {"error": "会话名称最多 80 字，且只能一行"})
-                    payload = {"title": title.strip(), **{key: payload[key] for key in ("model", "permission") if key in payload}}
-                elif not isinstance(payload, dict) or payload.get("confirmed") is not True or not isinstance(payload.get("text"), str):
-                    raise ValueError("Confirmation required")
-            except (ValueError, TypeError):
-                return self.send_json(400, {"error": "Invalid task"})
-            share = m_chk.get("shared_share")
-            chosen_provider = share["providers"][0] if share else "codex"
-            bridge_path = ("/quick-chat" if quick_chat else
-                           "/threads/" + match.group(1) + "/turns" if match else
-                           "/projects/" + new_match.group(1) + "/threads")
-            if share:
-                if match:
-                    denied = self._check_shared_thread(m_chk, match.group(1))
-                    if denied:
-                        return self.send_json(*denied)
-                elif new_match:
-                    req_pid = new_match.group(1)
-                    sandbox = effective_project_name(share, self.workspace()[0])
-                    virtual_prov = next(
-                        (p for p in share["providers"] if virtual_team_project_id(share["id"], p) == req_pid),
-                        None,
-                    )
-                    p_code, p_data = bridge_request("/projects", base=m_chk["base"], token_file=m_chk["token_file"])
-                    proj_list = p_data.get("projects") if p_code == 200 and isinstance(p_data, dict) else []
-                    orig_prov = (p_data.get("provider") if isinstance(p_data, dict) else None) or "codex"
-                    if virtual_prov:
-                        real_sandbox = next(
-                            (
-                                p for p in proj_list
-                                if isinstance(p, dict)
-                                and p.get("name") == sandbox
-                                and (p.get("provider") or (orig_prov if orig_prov != "multi" else "codex")) == virtual_prov
-                            ),
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > 32 * 1024 * 1024:
+                        return self.send_json(413, {"error": "请求过大（上限 32 MiB）"})
+                    if length < 1:
+                        raise ValueError("Invalid length")
+                    if length > 1024 * 1024:
+                        if not LARGE_MESSAGE_UPLOADS.acquire(timeout=1):
+                            self.close_connection = True  # This request body has not been consumed.
+                            return self.send_json(503, {'code': 'attachment_upload_busy',
+                                'error': '大消息上传较多，本次未提交，请稍后重试；草稿和附件保留'})
+                        upload_slot = True
+                    payload = json.loads(self.rfile.read(length))
+                    # 新建会话 (CLI workspace): a name and no text creates an empty session; its first message starts the CLI.
+                    if new_match and isinstance(payload, dict) and "text" not in payload and "title" in payload:
+                        title = payload["title"]
+                        if not isinstance(title, str) or len(title.strip()) > 80 or re.search(r"[\x00-\x1f\x7f]", title):
+                            return self.send_json(400, {"error": "会话名称最多 80 字，且只能一行"})
+                        payload = {"title": title.strip(), **{key: payload[key] for key in ("model", "permission") if key in payload}}
+                    elif not isinstance(payload, dict) or payload.get("confirmed") is not True or not isinstance(payload.get("text"), str):
+                        raise ValueError("Confirmation required")
+                except (ValueError, TypeError):
+                    return self.send_json(400, {"error": "Invalid task"})
+                share = m_chk.get("shared_share")
+                chosen_provider = share["providers"][0] if share else "codex"
+                bridge_path = ("/quick-chat" if quick_chat else
+                               "/threads/" + match.group(1) + "/turns" if match else
+                               "/projects/" + new_match.group(1) + "/threads")
+                if share:
+                    if match:
+                        denied = self._check_shared_thread(m_chk, match.group(1))
+                        if denied:
+                            return self.send_json(*denied)
+                    elif new_match:
+                        req_pid = new_match.group(1)
+                        sandbox = effective_project_name(share, self.workspace()[0])
+                        virtual_prov = next(
+                            (p for p in share["providers"] if virtual_team_project_id(share["id"], p) == req_pid),
                             None,
                         )
-                        chosen_provider = virtual_prov
-                        if real_sandbox and real_sandbox.get("id"):
-                            bridge_path = "/projects/" + real_sandbox["id"] + "/threads"
+                        p_code, p_data = bridge_request("/projects", base=m_chk["base"], token_file=m_chk["token_file"])
+                        proj_list = p_data.get("projects") if p_code == 200 and isinstance(p_data, dict) else []
+                        orig_prov = (p_data.get("provider") if isinstance(p_data, dict) else None) or "codex"
+                        if virtual_prov:
+                            real_sandbox = next(
+                                (
+                                    p for p in proj_list
+                                    if isinstance(p, dict)
+                                    and p.get("name") == sandbox
+                                    and (p.get("provider") or (orig_prov if orig_prov != "multi" else "codex")) == virtual_prov
+                                ),
+                                None,
+                            )
+                            chosen_provider = virtual_prov
+                            if real_sandbox and real_sandbox.get("id"):
+                                bridge_path = "/projects/" + real_sandbox["id"] + "/threads"
+                            else:
+                                bridge_path = "/quick-chat"
+                                payload = {**payload, "provider": virtual_prov}
                         else:
-                            bridge_path = "/quick-chat"
-                            payload = {**payload, "provider": virtual_prov}
-                    else:
-                        target_proj = next((p for p in proj_list if isinstance(p, dict) and p.get("id") == req_pid), None)
-                        p_prov = (
-                            (target_proj.get("provider") if target_proj else None)
-                            or (orig_prov if orig_prov != "multi" else "codex")
-                        )
-                        if not target_proj or not is_guest_sandbox_project(target_proj.get("name", ""), sandbox) or p_prov not in share["providers"]:
-                            return self.send_json(403, {"error": "只能在团队共享工作区内新建会话"})
-                        chosen_provider = p_prov
-                elif quick_chat:
-                    req_prov = payload.get("provider") or share["providers"][0]
-                    if req_prov not in share["providers"]:
-                        return self.send_json(403, {"error": "该工具未在共享授权范围内"})
-                    payload = {**payload, "provider": req_prov}
-                    chosen_provider = req_prov
-            code, data = self.bridge_request(bridge_path, payload)
-            if share and code == 404 and bridge_path == "/quick-chat":
-                return self.send_json(400, {"error": "对方电脑的桥接版本较旧，请提醒对方更新并重启桥接后再新建团队会话"})
-            if share and code in (200, 202) and isinstance(data, dict):
-                caller = self.workspace()[0]
-                tid = data.get("thread_id") or (match.group(1) if match else "")
-                if tid:
-                    self.team_store.record_thread(tid, share, chosen_provider, guest_user=caller)
-                if data.get("job_id"):
-                    self.team_store.record_job(data["job_id"], share, tid, guest_user=caller)
-            return self.send_json(code, data)
+                            target_proj = next((p for p in proj_list if isinstance(p, dict) and p.get("id") == req_pid), None)
+                            p_prov = (
+                                (target_proj.get("provider") if target_proj else None)
+                                or (orig_prov if orig_prov != "multi" else "codex")
+                            )
+                            if not target_proj or not is_guest_sandbox_project(target_proj.get("name", ""), sandbox) or p_prov not in share["providers"]:
+                                return self.send_json(403, {"error": "只能在团队共享工作区内新建会话"})
+                            chosen_provider = p_prov
+                    elif quick_chat:
+                        req_prov = payload.get("provider") or share["providers"][0]
+                        if req_prov not in share["providers"]:
+                            return self.send_json(403, {"error": "该工具未在共享授权范围内"})
+                        payload = {**payload, "provider": req_prov}
+                        chosen_provider = req_prov
+                code, data = self.bridge_request(bridge_path, payload)
+                if share and code == 404 and bridge_path == "/quick-chat":
+                    return self.send_json(400, {"error": "对方电脑的桥接版本较旧，请提醒对方更新并重启桥接后再新建团队会话"})
+                if share and code in (200, 202) and isinstance(data, dict):
+                    caller = self.workspace()[0]
+                    tid = data.get("thread_id") or (match.group(1) if match else "")
+                    if tid:
+                        self.team_store.record_thread(tid, share, chosen_provider, guest_user=caller)
+                    if data.get("job_id"):
+                        self.team_store.record_job(data["job_id"], share, tid, guest_user=caller)
+                return self.send_json(code, data)
+            finally:
+                if upload_slot:
+                    LARGE_MESSAGE_UPLOADS.release()
         if path != "/api/tasks":
             return self.send_json(404, {"error": "Not found"})
         if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
