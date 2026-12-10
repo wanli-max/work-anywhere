@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import test_desktop_queue as fixture
 from test_attachment_store import AID, PNG, image
+from attachment_recovery_checks import check_resource_recovery
 
 bridge=fixture.bridge
 THREAD,OTHER=fixture.THREAD,fixture.OTHER
@@ -86,6 +87,8 @@ class DesktopAssetTests(unittest.TestCase):
         self.assertNotIn('_bridge_delivery',row)
         self.assertNotIn(str(self.root).encode(),raw)
         self.assertEqual(bridge.asset_store().for_message(THREAD,'turn:receipt')[0]['id'],AID)
+        check_resource_recovery(self, bridge.asset_store().directory, THREAD, AID, PNG,
+            lambda: self.call('/threads/' + THREAD + '/attachments/' + AID))
 
     def test_ordinary_text_tampered_receipt_and_other_thread_do_not_claim_assets(self):
         accepted=self.submit();prompt=self.dispatch(accepted)

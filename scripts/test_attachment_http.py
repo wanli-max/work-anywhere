@@ -21,6 +21,7 @@ sys.path[:0] = [str(ROOT / 'services/api'), str(ROOT / 'services/bridge')]
 import test_claude_bridge as fixture
 from test_attachment_store import PNG, AID, image
 from relays import Relays
+from attachment_recovery_checks import check_resource_recovery
 
 
 class AttachmentHTTPTests(unittest.TestCase):
@@ -149,6 +150,13 @@ class AttachmentHTTPTests(unittest.TestCase):
         self.assertEqual(self.call(path.replace(self.thread, str(uuid.uuid4())) + '?machine=host/device')[0], 404)
         self.assertEqual(self.call('/threads/' + self.thread + '/attachments/' + AID,
                                    server=self.bridge, token='wrong')[0], 403)
+
+    def test_cold_attachment_missing_corrupt_and_repaired_source(self):
+        accepted = self.submit_image()
+        asset_id = accepted['attachments'][0]['id']
+        path = self.base + '/attachments/' + asset_id + '?machine=host/device'
+        check_resource_recovery(self, self.b.asset_store().directory, self.thread, asset_id, PNG,
+            lambda: self.call(path))
 
     def test_shared_machine_requires_thread_ownership_and_revocation_is_immediate(self):
         self.submit_image()

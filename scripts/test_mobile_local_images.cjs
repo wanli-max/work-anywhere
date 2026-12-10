@@ -1,11 +1,13 @@
 // Actual HTTP/relay/files, synthetic assistant transcript; never calls a model.
 const {spawn}=require('child_process'),readline=require('readline'),assert=require('assert'),fs=require('fs');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const {createHash}=require('node:crypto');
 (async()=>{
  const child=spawn('python',['-u','scripts/test_local_image_http.py','--browser-fixture'],{stdio:['pipe','pipe','pipe']});
  let stderr='',browser;child.stderr.on('data',s=>stderr+=s);const queued=[],waiting=[];
  readline.createInterface({input:child.stdout}).on('line',s=>{try{const v=JSON.parse(s);if(waiting.length)waiting.shift()(v);else queued.push(v)}catch{}});
  const next=()=>queued.length?Promise.resolve(queued.shift()):new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(stderr.slice(-2000))),15000);waiting.push(v=>{clearTimeout(timer);resolve(v)})});
+ const command=async op=>{const result=next();child.stdin.write(JSON.stringify({op})+'\n');return result};
  try{
   const fixture=await next(),base='http://127.0.0.1:'+fixture.port;
   browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});
@@ -42,11 +44,23 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert(!(await page.locator('#late-image-test').innerText()).includes('old-context-must-not-appear'));
    assert((await page.locator('#late-image-test img').getAttribute('src')).includes('host%2Foffline'));
    await page.evaluate(()=>document.getElementById('late-image-test').remove());await page.unroute(delayed);
+   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.clearBrowserCache');await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});
+   await page.fill('#reply','unsent offline recovery draft');await command('offline');
+   await image.evaluate(img=>{img.src=img.src+'&offline-recovery=1'});
+   const imageState=image.locator('xpath=following-sibling::span[1]');
+   await imageState.locator('button').waitFor({state:'visible'});
+   await page.waitForFunction(()=>document.querySelector('img[data-local-image-path="测试 image.png"]')?._imageState?.textContent.match(/离线|未连接|无法连接|连接失败/));
+   await command('online');
+   const restored=page.waitForResponse(r=>r.status()===200&&r.url().includes('/image?')&&decodeURIComponent(r.url()).includes('测试 image.png'));
+   await imageState.locator('button').click();
+   assert.equal(createHash('sha256').update(await (await restored).body()).digest('hex'),fixture.image_sha256);
+   await page.waitForFunction(()=>document.querySelector('img[data-local-image-path="测试 image.png"]')?.naturalWidth===320);
+   assert.equal(await page.locator('#reply').inputValue(),'unsent offline recovery draft');
    await page.reload();await page.waitForFunction(()=>document.querySelector('img[data-local-image-path="测试 image.png"]')?.naturalWidth===320);
    if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/local-images-'+width+'.png',fullPage:true})}
    assert.deepEqual(errors,[]);await context.close();
   }
-  console.log('PASS 1280/390 actual scoped local image, aspect, missing/retry, reload and inert code/user paths; no models');
+  console.log('PASS 1280/390 actual scoped image, cleared browser cache, offline/reconnect retry SHA256, draft retention, aspect and reload; no models');
  }finally{
   if(browser)await browser.close();child.stdin.end(JSON.stringify({op:'stop'})+'\n');
   await new Promise(resolve=>{if(child.exitCode!==null)return resolve();const timer=setTimeout(()=>{child.kill();resolve()},8000);child.once('exit',()=>{clearTimeout(timer);resolve()})});

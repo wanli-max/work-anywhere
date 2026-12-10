@@ -155,12 +155,20 @@ def browser_fixture():
         for job in case.b.STATE['jobs'].values(): job['status']='completed'
         case.b.STATE['threads'][case.thread]['native_path']=str(native)
         with case.b.LOCK: case.b.save({})
+        import hashlib
         print(json.dumps({'port':case.api.server_address[1], 'thread':case.thread,
+            'image_sha256': hashlib.sha256((root / '测试 image.png').read_bytes()).hexdigest(),
             'session':case.api_module.Handler.session_store.create('alice',False)}),flush=True)
         for line in sys.stdin:
             op=json.loads(line)['op']
             if op=='repair':
                 (root / 'missing.png').write_bytes(fixture.checkerboard_png())
+                print(json.dumps({'ok':True}),flush=True)
+            elif op=='offline':
+                case.relays.items['device']['local_port'] = 1
+                print(json.dumps({'ok':True}),flush=True)
+            elif op=='online':
+                case.relays.items['device']['local_port'] = case.bridge.server_port
                 print(json.dumps({'ok':True}),flush=True)
             elif op=='stop': break
     finally: case.doCleanups()

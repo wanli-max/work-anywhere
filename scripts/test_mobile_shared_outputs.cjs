@@ -43,6 +43,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const prepared=await page.evaluate(()=>forwardPrepared);assert.deepEqual(prepared.package.issues,[]);
    for(const asset of prepared.package.assets){const resource=await context.request.get(base+'/api/inbox/drafts/'+prepared.id+'/attachments/'+asset.id);assert.equal(resource.status(),200);assert.deepEqual(await resource.body(),Buffer.from(asset.kind==='image'?fixture.png:fixture.pdf,'base64'))}
    await page.selectOption('#forwardTo','carol');await page.fill('#forwardNote','shared-output-'+width);
+   const sourceCDP=await context.newCDPSession(page);await sourceCDP.send('Network.enable');await sourceCDP.send('Network.clearBrowserCache');await sourceCDP.send('Network.setCacheDisabled',{cacheDisabled:true});
    await command('offline');assert.deepEqual(await (await context.request.get(base+originalURL)).body(),Buffer.from(fixture.png,'base64'));await page.click('#forwardSend');await page.waitForFunction(()=>!document.getElementById('forwardDialog').open);
    assert.equal(await page.locator('#reply').inputValue(),'keep unrelated draft');
    const recipient=await browser.newContext({viewport:{width,height:900}});
@@ -56,10 +57,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const link=inbox.locator('#inboxDetailBody .markdown a').filter({hasText:'报告'});const url=await link.getAttribute('href');assert(url.startsWith('/api/inbox/'));
    const pdf=await recipient.request.get(base+url);assert.deepEqual(await pdf.body(),Buffer.from(fixture.pdf,'base64'));
    await image.scrollIntoViewIfNeeded();if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await inbox.screenshot({path:process.env.TEST_SCREENSHOTS+'/shared-output-inbox-'+width+'.png',fullPage:true})}
+   const recipientCDP=await recipient.newCDPSession(inbox);await recipientCDP.send('Network.enable');await recipientCDP.send('Network.clearBrowserCache');await recipientCDP.send('Network.setCacheDisabled',{cacheDisabled:true});
    await inbox.reload();await inbox.waitForFunction(()=>document.getElementById('inboxDialog')?.open);await inbox.locator('.inbox-item').filter({hasText:'shared-output-'+width}).click();await inbox.waitForFunction(()=>document.querySelector('#inboxDetailBody img')?.naturalWidth===320);
    assert.deepEqual(sourceReads,[]);assert.deepEqual(errors,[]);await recipient.close();await context.close();
   }
-  console.log('PASS shared guest project assistant PNG/PDF -> private preview -> recipient, original raw path denied, source offline/reload at 1280/390; no models');
+  console.log('PASS shared guest project assistant PNG/PDF -> private preview -> recipient, original raw path denied, source offline and cleared-cache recipient reload at 1280/390; no models');
  }finally{
   if(browser)await browser.close();child.stdin.end(JSON.stringify({op:'stop'})+'\n');
   await new Promise(resolve=>{if(child.exitCode!==null)return resolve();const timer=setTimeout(()=>{child.kill();resolve()},8000);child.once('exit',()=>{clearTimeout(timer);resolve()})});

@@ -16,6 +16,9 @@ import test_attachment_http as fixture
 TID = '11111111-1111-4111-a111-111111111111'
 
 
+from attachment_recovery_checks import check_resource_recovery
+
+
 class StandaloneAttachments(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(); self.addCleanup(directory.cleanup)
@@ -63,6 +66,9 @@ class StandaloneAttachments(unittest.TestCase):
         recovered = self.call('/jobs/' + job['id'])[1]
         self.assertEqual(recovered['input_text'], self.payload()['text']); self.assertEqual(recovered['attachments'], job['attachments'])
         self.assertNotIn('image_paths', recovered)
+        with patch.object(self.module, 'BRIDGE', loaded):
+            check_resource_recovery(self, self.module.asset_store().directory, TID, 'a' * 32,
+                fixture.checkerboard_png(), lambda: self.call(resource))
 
     def test_synthetic_cli_public_body_and_file_bytes(self):
         payload = self.payload()
