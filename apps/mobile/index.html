@@ -1535,7 +1535,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   let projects=[],selectedThread=null,selectedProject=null,historyCursor=null,historyVersion=0,historyBusy=0,projectBusy=false,projectFingerprint='';
   const threadCache=new Map(),prefetchCache=new Map(),initialHistoryLimit=5,maxCachedThreads=20;
   function persistLastThread(id,entry){
-    if(!id||!entry||selectedThread?.id!==id)return;
+    if(!id||!entry||selectedThread?.id!==id||entry.cacheMachine!==currentMachine||entry.cacheUser!==accountPreferencesUser)return;
     try{
       const recent=entry.messages.slice(-12);
       let partial=Boolean(entry.partial)||recent.length<entry.messages.length;
@@ -1545,7 +1545,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         return {id:m.id,role:m.role,phase:m.phase,text:m.pending?text:text.slice(0,8000),...(m.attachments?.length?{attachments:messageAssets(m.attachments)}:{}),...(m.pending?{pending:true,...(m.priorUserIds?{priorUserIds:m.priorUserIds}:{})}:{})};
       });
       const project=selectedProject&&{id:selectedProject.id,name:selectedProject.name,root:selectedProject.root,provider:selectedProject.provider};
-      const snapshot={id,project,thread:selectedThread,nextCursor:entry.nextCursor,rev:entry.rev||0,partial,messages:tail};
+      const snapshot={id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,project,thread:selectedThread,nextCursor:entry.nextCursor,rev:entry.rev||0,partial,messages:tail};
       const limit=65536;
       let payload=JSON.stringify(snapshot);
       if(payload.length>limit){
@@ -1597,17 +1597,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     try{localStorage.setItem('workanywhere-form-notices',JSON.stringify(formNotices))}catch{}
     queueMicrotask(()=>{renderSidebar();if(selectedThread?.id===id)renderActivity()});
   }
-  function cacheThread(id,entry){threadCache.delete(id);threadCache.set(id,entry);if(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);persistLastThread(id,entry);syncFormNotice(id,entry)}
+  function cachedThreadEntry(id,machine=currentMachine){const entry=threadCache.get(id);return entry?.cacheMachine===machine&&entry?.cacheUser===accountPreferencesUser?entry:undefined}
+  function cacheThread(id,entry,machine=currentMachine){entry={...entry,cacheMachine:machine,cacheUser:accountPreferencesUser};threadCache.delete(id);threadCache.set(id,entry);if(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);persistLastThread(id,entry);syncFormNotice(id,entry)}
   // refresh replaces an out-of-date copy too, keeping replies the computer has not confirmed; the open session is left to its own sync.
   function prefetchThread(id,refresh=false){
     if(!id||prefetchCache.has(id)||document.hidden||(refresh?id===selectedThread?.id||cacheFresh(id):threadCache.has(id)))return null;
     const listed=listedTime(id),mId=threadMachineOf(id);
     const req=api(historyPath(id,'?limit='+initialHistoryLimit),cliBridge()?{}:{machine:mId})
       .then(data=>{
-        if(data&&Array.isArray(data.messages)&&(refresh?selectedThread?.id!==id:!threadCache.has(id))){
+        if(mId===currentMachine&&data&&Array.isArray(data.messages)&&(refresh?selectedThread?.id!==id:!threadCache.has(id))){
           const messages=usesComposerQueue(id)?withoutWaitingCopies(data.messages,waitingInstructions(data)):data.messages;
-          reconcilePending(id,messages);const localPending=(threadCache.get(id)?.messages||[]).filter(item=>item.pending);
-          cacheThread(id,{messages:[...messages,...localPending],nextCursor:data.next_cursor,updatedAt:listed,rev:listedRev(id)});storeThread(id);
+          reconcilePending(id,messages);const localPending=(cachedThreadEntry(id)?.messages||[]).filter(item=>item.pending);
+          cacheThread(id,{messages:[...messages,...localPending],nextCursor:data.next_cursor,updatedAt:listed,rev:listedRev(id)},mId);storeThread(id);
         }
         return data})
       .catch(()=>null)
@@ -1615,7 +1616,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     prefetchCache.set(id,req);return req;
   }
   // A copy saved under another history_rev was read in a format the bridge no longer uses, however recent it is.
-  function cacheFresh(id){const entry=threadCache.get(id);return !entry?.partial&&entry?.updatedAt>=listedTime(id)&&(entry.rev||0)===listedRev(id)}
+  function cacheFresh(id){const entry=cachedThreadEntry(id);return !entry?.partial&&entry?.updatedAt>=listedTime(id)&&(entry.rev||0)===listedRev(id)}
   // After each list refresh: running, then unread, then the five most recent sessions, two requests at a time and none while hidden.
   let prefetchQueue=[],prefetchActive=0;
   async function prefetchRecent(){
@@ -1649,8 +1650,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     });
   }
   function storeThread(id){
-    const entry=threadCache.get(id);if(!entry||entry.partial)return;
-    const record={id,messages:entry.messages.filter(item=>!item.pending),nextCursor:entry.nextCursor??null,updatedAt:entry.updatedAt||0,rev:entry.rev||0,usedAt:lastUsedAt=Math.max(Date.now(),lastUsedAt+1)};
+    const entry=cachedThreadEntry(id);if(!entry||entry.partial)return;
+    const record={id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,messages:entry.messages.filter(item=>!item.pending),nextCursor:entry.nextCursor??null,updatedAt:entry.updatedAt||0,rev:entry.rev||0,usedAt:lastUsedAt=Math.max(Date.now(),lastUsedAt+1)};
     let size=Infinity;try{size=JSON.stringify(record).length}catch{}
     void threadDb().then(db=>{
       if(!db)return;
@@ -1671,7 +1672,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const request=db.transaction('threads').objectStore('threads').index('usedAt').getAll();
       request.onsuccess=()=>{
         const current=[...threadCache];threadCache.clear();
-        for(const record of request.result){threadCache.set(record.id,{messages:record.messages,nextCursor:record.nextCursor,updatedAt:record.updatedAt,rev:record.rev||0});lastUsedAt=Math.max(lastUsedAt,record.usedAt||0)}
+        for(const record of request.result){if(record.cacheUser!==accountPreferencesUser||typeof record.cacheMachine!=='string')continue;threadCache.set(record.id,{cacheMachine:record.cacheMachine,cacheUser:record.cacheUser,messages:record.messages,nextCursor:record.nextCursor,updatedAt:record.updatedAt,rev:record.rev||0});lastUsedAt=Math.max(lastUsedAt,record.usedAt||0)}
         for(const [id,entry] of current){threadCache.delete(id);threadCache.set(id,entry)}
         while(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);
         resolve();
@@ -1693,7 +1694,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   // show=false only caches the message, for a session that is no longer the one on screen.
   function rememberSent(threadId,text,job,show=true,priorUserIds,attachments=[]){
-    const cached=threadCache.get(threadId)||{messages:[],nextCursor:null};
+    const cached=cachedThreadEntry(threadId)||{messages:[],nextCursor:null};
     if(cached.messages.some(item=>item.id==='local:'+job||item.id===job+':user'))return;
     cached.messages.push({id:'local:'+job,role:'user',text,pending:true,attachments:messageAssets(attachments),...(priorUserIds?{priorUserIds:[...priorUserIds]}:{})});cacheThread(threadId,cached);
     if(show)bubble('user',text,$('messages'),'local:'+job,null,false,false,attachments);
@@ -1701,7 +1702,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // An identical prompt can be submitted more than once. A native row belongs to just one local submission.
   function claimSentRow(threadId,text,rowId,jobId){
     // Receipt ownership must survive another historical scan and a page reload.
-    for(const local of threadCache.get(threadId)?.messages||[]){
+    for(const local of cachedThreadEntry(threadId)?.messages||[]){
       if(local.pending&&local.id!=='local:'+jobId&&local.text===text){
         local.priorUserIds||=[];if(!local.priorUserIds.includes(rowId))local.priorUserIds.push(rowId);
       }
@@ -1712,7 +1713,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   function echoSent(threadId,text,jobId,priorUserIds,show,attachments=[]){
-    const cached=threadCache.get(threadId);
+    const cached=cachedThreadEntry(threadId);
     if(!show&&!cached)return;
     const native=cached?.messages.find(item=>item.role==='user'&&!item.pending&&
       (item.id===jobId+':user'||(priorUserIds&&item.text===text&&sameMessageAssets(item.attachments,attachments)&&!priorUserIds.includes(item.id))));
@@ -1721,7 +1722,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(show&&stickToBottom)scrollToBottom(false);
   }
   function reconcilePending(threadId,incoming,historicalIds=null){
-    const cached=threadCache.get(threadId);if(!cached)return;
+    const cached=cachedThreadEntry(threadId);if(!cached)return;
     const known=new Set(cached.messages.filter(item=>!item.pending).map(item=>item.id));
     for(const item of incoming){
       if(item.role!=='user'||typeof item.id!=='string'||known.has(item.id))continue;
@@ -1743,7 +1744,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   async function reconcileOlderPending(threadId,cursor){
     if(!cursor||selectedThread?.id!==threadId)return;
     const epoch=machineEpoch,machine=currentMachine,key=machine+'\0'+threadId;
-    const eligible=()=>new Set((threadCache.get(threadId)?.messages||[]).filter(item=>{
+    const eligible=()=>new Set((cachedThreadEntry(threadId)?.messages||[]).filter(item=>{
       const job=trackedJobs[item.id?.replace(/^local:/,'')];
       return item.pending&&(!job||!['waiting','queued','running'].includes(job.status));
     }).map(item=>item.id));
@@ -1759,7 +1760,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         if(epoch!==machineEpoch||selectedThread?.id!==threadId)return;
         const currentIds=eligible();
         reconcilePending(threadId,data.messages||[],new Set([...ids].filter(id=>currentIds.has(id))));
-        const cached=threadCache.get(threadId);if(cached)cacheThread(threadId,cached);
+        const cached=cachedThreadEntry(threadId);if(cached)cacheThread(threadId,cached);
         lane.cursor=data.next_cursor||null;
         if(![...ids].some(id=>eligible().has(id)))break;
       }
@@ -2445,7 +2446,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     else streamRafId=setTimeout(tickStreamReveal,16);
   }
   function upsertStreamCache(threadId,message){
-    const cached=threadCache.get(threadId)||{messages:[],nextCursor:historyCursor};
+    const cached=cachedThreadEntry(threadId)||{messages:[],nextCursor:historyCursor};
     const index=cached.messages.findIndex(item=>item.id===message.id);
     if(index>=0)cached.messages[index]=message;else cached.messages.push(message);
     cacheThread(threadId,cached);
@@ -2506,7 +2507,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         node._shownLen=finalText.length;
         updateBubble(node,role,finalText,data.phase||'',false);
         if(data.attachments)setBubbleAttachments(node,data.attachments);
-        const cached=threadCache.get(activeThreadId)||{messages:[],nextCursor:historyCursor};
+        const cached=cachedThreadEntry(activeThreadId)||{messages:[],nextCursor:historyCursor};
         const index=cached.messages.findIndex(item=>item.id===oldId||item.id===targetId);
         const next={id:targetId,role,phase:data.phase||'',text:finalText,...(node._attachments?.length?{attachments:node._attachments}:{})};
         if(index>=0)cached.messages[index]=next;else cached.messages.push(next);
@@ -2524,7 +2525,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         else{node.dataset.streaming='done';node._shownLen=node._rawText.length;updateBubble(node,role,node._rawText,node.dataset.phase||'',false)}
       }
       // The saved copy must not bring them back as still being written when the session is reopened.
-      const cached=threadCache.get(activeThreadId);
+      const cached=cachedThreadEntry(activeThreadId);
       if(cached?.messages.some(item=>item.streaming)){
         cached.messages=cached.messages.filter(item=>!item.streaming||(item.text||'').trim()).map(item=>item.streaming?{...item,streaming:false}:item);
         cacheThread(activeThreadId,cached);storeThread(activeThreadId);
@@ -3416,9 +3417,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       rebuildMergedProjects();
       if(anyData)configureWorkspace(anyData);
       const savedThread=JSON.parse(localStorage.getItem(machineKey('workanywhere-swr-thread'))||'null');
-      if(savedThread?.id&&Array.isArray(savedThread.messages)){
+      if(savedThread?.id&&Array.isArray(savedThread.messages)&&savedThread.cacheMachine===currentMachine&&savedThread.cacheUser===accountPreferencesUser){
         const partial=savedThread.partial!==false;
-        threadCache.set(savedThread.id,{messages:savedThread.messages,partial,rev:savedThread.rev||0,nextCursor:partial?null:savedThread.nextCursor||null});
+        threadCache.set(savedThread.id,{cacheMachine:currentMachine,cacheUser:accountPreferencesUser,messages:savedThread.messages,partial,rev:savedThread.rev||0,nextCursor:partial?null:savedThread.nextCursor||null});
       }
       const remembered=sessionStorage.getItem(machineKey('working996-thread'));
       if(remembered&&savedThread?.id===remembered&&savedThread.thread?.id===remembered&&savedThread.project?.id&&!findThread(remembered)){
@@ -3792,6 +3793,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     finally{projectBusy=false;scheduleSync()}
   }
   async function openThread(project,thread){
+    if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);
     clearForwardSelection();closeAttachmentMenu();
     cancelRewrite();hideSlashMenu();
     // The desktop workspace lists several machines' sessions: opening one moves to its machine. The CLI lists one machine's.
@@ -3837,7 +3839,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   async function loadHistory(older=false,automatic=false){
     if(!selectedThread||(older&&!historyCursor)||(automatic&&(document.hidden||jobId||historyBusy)))return;
     // A shortened preview or an older history format needs a whole first page and its matching cursor.
-    const cachedEntry=threadCache.get(selectedThread.id);
+    const cachedEntry=cachedThreadEntry(selectedThread.id);
     if(automatic&&(cachedEntry?.partial||(cachedEntry?.rev||0)!==listedRev(selectedThread.id)))automatic=false;
     historyBusy++;
     const id=selectedThread.id,version=++historyVersion,listed=listedTime(id);
@@ -3863,13 +3865,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
             /:(user|waiting)$/.test(mid)&&waitingJobs.has(mid.replace(/:(user|waiting)$/,'')));
           data.messages=data.messages.filter(item=>!hide(item.id));
           for(const node of [...$('messages').children])if(hide(node.dataset.messageId))node.remove();
-          const cached=threadCache.get(id);if(cached)cached.messages=cached.messages.filter(item=>!hide(item.id));
+          const cached=cachedThreadEntry(id);if(cached)cached.messages=cached.messages.filter(item=>!hide(item.id));
         }
       }
       const unconfirmed=new Set(data.unconfirmed_end_ids||[]);
       if(unconfirmed.size){
         for(const node of [...$('messages').children])if(unconfirmed.has(node.dataset.messageId))node.remove();
-        const cached=threadCache.get(id);if(cached)cached.messages=cached.messages.filter(item=>!unconfirmed.has(item.id));
+        const cached=cachedThreadEntry(id);if(cached)cached.messages=cached.messages.filter(item=>!unconfirmed.has(item.id));
       }
       const runningNow=!older&&Boolean(selectedThread&&isRunning(selectedThread));
       if(Array.isArray(data.messages)){
@@ -3883,12 +3885,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(automatic)renderThreadSubtitle();
       const box=$('messages'),viewport=$('history'),nearBottom=viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<120;
       // The latest page is merged only when it reaches the cached messages or is the whole history; otherwise it replaces them as a new first page, so no turns go missing in between.
-      const cachedIds=new Set((threadCache.get(id)?.messages||[]).map(item=>item.id));
+      const cachedIds=new Set((cachedThreadEntry(id)?.messages||[]).map(item=>item.id));
       if(automatic&&data.messages.some(item=>item.role==='assistant'||item.phase?.startsWith('turn_')))clearLiveStatus();
       if(automatic&&(!data.next_cursor||data.messages.some(item=>cachedIds.has(item.id)))){
         const existing=new Map([...box.children].map(node=>[node.dataset.messageId,node]));let changed=false;
         const streamingNodes=[...box.children].filter(node=>node.dataset.streaming);
-        const cached=threadCache.get(id)||{messages:[],nextCursor:historyCursor};
+        const cached=cachedThreadEntry(id)||{messages:[],nextCursor:historyCursor};
         const cachedById=new Map(cached.messages.map((item,index)=>[item.id,index]));
         for(const item of data.messages){
           const role=bubbleRole(item.role);
@@ -3930,7 +3932,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         return;
       }
       const oldHeight=viewport.scrollHeight,oldTop=viewport.scrollTop,fragment=document.createDocumentFragment();
-      const localPending=older?[]:(threadCache.get(id)?.messages||[]).filter(item=>item.pending);
+      const localPending=older?[]:(cachedThreadEntry(id)?.messages||[]).filter(item=>item.pending);
       const liveBefore=older?[]:[...box.children].filter(node=>node.dataset.streaming==='1');
       const incomingIds=new Set(data.messages.map(item=>item.id));
       const allItems=[...data.messages,...localPending];
@@ -3963,9 +3965,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         }
       }
       historyCursor=data.next_cursor;$('older').classList.toggle('hidden',!historyCursor);
-      const previous=older?threadCache.get(id)?.messages||[]:[];
+      const previous=older?cachedThreadEntry(id)?.messages||[]:[];
       const seen=new Set(data.messages.map(item=>item.id));
-      cacheThread(id,{messages:[...data.messages,...localPending,...previous.filter(item=>!seen.has(item.id))],nextCursor:historyCursor,updatedAt:older?threadCache.get(id)?.updatedAt||0:listed,rev:older?threadCache.get(id)?.rev||0:listedRev(id)});storeThread(id);renderQuestions();markViewed(id);
+      cacheThread(id,{messages:[...data.messages,...localPending,...previous.filter(item=>!seen.has(item.id))],nextCursor:historyCursor,updatedAt:older?cachedThreadEntry(id)?.updatedAt||0:listed,rev:older?cachedThreadEntry(id)?.rev||0:listedRev(id)});storeThread(id);renderQuestions();markViewed(id);
     }catch(error){if(version!==historyVersion||selectedThread?.id!==id)return;if(automatic)renderThreadSubtitle('暂时未同步，正在重试');else bubble('system','读取历史失败：'+error.message,$('live'));retrySync({history:true})}
     finally{historyBusy--;scheduleSync()}
   }
@@ -4983,7 +4985,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!Object.hasOwn(providerNames,target?.provider))throw new Error('会话后端身份尚未确认，请刷新会话后重试；消息未发送。');
     request.speedChoice=speedPayload(target.provider,request.model||target.model);
     if(request.kind==='reply'){
-      request.priorUserIds=(threadCache.get(request.threadId)?.messages||[])
+      request.priorUserIds=(cachedThreadEntry(request.threadId)?.messages||[])
         .filter(item=>item.role==='user'&&!item.pending&&item.text===request.text).map(item=>item.id);
     }
     const path=submitPath(request),body=JSON.parse(submitBody(mode,request));
@@ -5005,7 +5007,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function afterSteer(data,request){
     const threadId=data.thread_id||request.threadId;
     consumeAcceptedDraft(request);stickToBottom=true;
-    const arrived=(threadCache.get(threadId)?.messages||[]).some(item=>item.role==='user'&&!item.pending&&!request.priorUserIds?.includes(item.id)&&item.text===request.text);
+    const arrived=(cachedThreadEntry(threadId)?.messages||[]).some(item=>item.role==='user'&&!item.pending&&!request.priorUserIds?.includes(item.id)&&item.text===request.text);
     if(!arrived)rememberSent(threadId,request.text,'steer:'+data.message_id,true,undefined,data.attachments);
     scrollToBottom(false);startEvents();queueSync({history:true,projects:true});
   }
@@ -5138,7 +5140,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     return messages.filter(m=>!ids.has(m.id));
   }
   function cachedConversation(id){
-    const entry=threadCache.get(id);
+    const entry=cachedThreadEntry(id);
     // Saved history from earlier versions can still contain the bridge's waiting placeholders.
     if(entry&&usesComposerQueue(id))entry.messages=withoutWaitingCopies(entry.messages,waitingInstructions(entry));
     return entry;
@@ -5172,7 +5174,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     items.forEach(([id,job],index)=>{
       const card=document.createElement('div');card.className='queued-instruction';card.dataset.jobId=id;
       const label=document.createElement('span');label.className='queued-instruction-label';label.textContent=separate&&items.length===1?'排队中':'排队 '+(index+1);
-      const text=document.createElement('div');text.className='queued-instruction-text';text.textContent=job.text||threadCache.get(job.threadId)?.messages.find(item=>item.id==='local:'+id)?.text||'等待执行';
+      const text=document.createElement('div');text.className='queued-instruction-text';text.textContent=job.text||cachedThreadEntry(job.threadId)?.messages.find(item=>item.id==='local:'+id)?.text||'等待执行';
       card.append(label,text);wrap.append(card);
       text.title=text.textContent;
       text.tabIndex=0;text.setAttribute('role','button');text.setAttribute('aria-label','编辑第 '+(index+1)+' 条排队指令');
@@ -5255,7 +5257,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         // Stopped before it ran: its text went back to the box, so the queued bubble goes.
         const gone=node=>node.dataset.messageId==='local:'+id||node.dataset.messageId?.startsWith(id+':');
         for(const node of [...$('messages').children])if(gone(node))node.remove();
-        const cached=info.threadId&&threadCache.get(info.threadId);if(cached)cached.messages=cached.messages.filter(item=>!gone({dataset:{messageId:item.id}}));
+        const cached=info.threadId&&cachedThreadEntry(info.threadId);if(cached)cached.messages=cached.messages.filter(item=>!gone({dataset:{messageId:item.id}}));
         if(pendingNewJobId===id){pendingNewJobId=null;pendingNewThreadId=null}
         continue;
       }
@@ -5270,12 +5272,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         if(info.isNew&&!selectedThread){$('threadTitle').textContent='新任务未能确认';$('threadProject').textContent='可以返回会话列表查看或重新新建任务'}
       }else if(visible&&!cliMode())$('jobStatus').textContent=data.status==='completed'?'已完成，可以继续发送':'已送达电脑，回复自动同步';
       if(pendingNewJobId===id){pendingNewJobId=null;pendingNewThreadId=null}
-      if(info.formId&&current())syncFormNotice(info.threadId,threadCache.get(info.threadId));if(current()&&selectedThread?.id===info.threadId)renderQuestions();queueSync({projects:true,history:true});
+      if(info.formId&&current())syncFormNotice(info.threadId,cachedThreadEntry(info.threadId));if(current()&&selectedThread?.id===info.threadId)renderQuestions();queueSync({projects:true,history:true});
     }
   }
   function renderQuestions(){
-    syncFormNotice(selectedThread?.id,threadCache.get(selectedThread?.id));
-    const messages=threadCache.get(selectedThread?.id)?.messages||[];
+    syncFormNotice(selectedThread?.id,cachedThreadEntry(selectedThread?.id));
+    const messages=cachedThreadEntry(selectedThread?.id)?.messages||[];
     // Completion clears the pending status, but leaves unanswered forms available.
     const lastUser=messages.reduce((last,item,index)=>item.role==='user'&&!item.pending?index:last,-1);
     messages.forEach((item,index)=>{
@@ -5305,7 +5307,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   // A step the running turn waits on (permission below full access): what it wants to do, and 允许 / 本会话都允许 / 拒绝.
   function renderApprovals(){
-    for(const item of threadCache.get(selectedThread?.id)?.messages||[]){
+    for(const item of cachedThreadEntry(selectedThread?.id)?.messages||[]){
       if(item.role!=='approval'||!item.approval)continue;
       const node=[...$('messages').children].find(node=>node.dataset.messageId===item.id);if(!node||node.querySelector('.approval-card'))continue;
       const request=item.approval,card=document.createElement('div'),title=document.createElement('div');
@@ -5342,7 +5344,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }catch(error){
       // Answered elsewhere or the turn is over: the request leaves the cache and its card becomes a short note.
       if(error.status===409){
-        const node=card.closest('[data-message-id]'),cached=threadCache.get(thread);card.remove();
+        const node=card.closest('[data-message-id]'),cached=cachedThreadEntry(thread);card.remove();
         if(node)updateBubble(node,'system','这个请求已经处理过，或者这一轮已经结束');
         if(cached&&node){cacheThread(thread,{...cached,messages:cached.messages.filter(item=>item.id!==node.dataset.messageId)});storeThread(thread)}
       }
