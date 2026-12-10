@@ -32,6 +32,7 @@ from image_http import serve_image
 from reply_identity import ReplyIdentityStore
 import forward_delivery
 import question_replies
+import legacy_images
 from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import codex_native
@@ -749,6 +750,7 @@ def history(thread_id: str, cursor: str | None, limit: int = 20, *, export_text=
                     messages.append({"id": message_id, "role": "assistant", "phase": item.get("phase"),
                                      "text": text if export_text else text[:30000], 'questions': item.get('questions') or [],
                                      **({'_bridge_reply_text': text} if len(text) <= 32000 else {'_bridge_reply_oversize': True})})
+        legacy_images.bind_turn(thread_id, turn, messages[message_start:], asset_store(), HOME)
         ending = {"completed": "本轮已完成", "failed": "本轮执行失败", "interrupted": "本轮已中断"}.get(turn.get("status"))
         # A read-only app-server can report a live desktop turn as interrupted.
         # Its status alone is not proof of an ending; require a recorded end time.

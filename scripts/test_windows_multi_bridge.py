@@ -128,6 +128,8 @@ class WindowsAdapterTests(unittest.TestCase):
         self.assertEqual(one['projects'][0]['provider'],'gemini')
         self.assertEqual(len(one['projects']),len(two['projects']))
         self.assertTrue(one['image_paste']);self.assertTrue(one['file_attachments'])
+        self.assertEqual(one.get('shared_project_exports'),1)
+        self.assertEqual(one.get('message_image_exports'),1)
         self.assertEqual(desktop.PORT,19000)
 
     def test_explicit_external_project_grant_preserves_resolved_boundary(self):

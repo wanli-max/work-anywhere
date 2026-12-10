@@ -2127,7 +2127,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // Resource URLs are made from this message's immutable machine/thread context, never server-supplied paths.
   function sameMessageAssets(a,b){return JSON.stringify(messageAssets(a).map(x=>x.id))===JSON.stringify(messageAssets(b).map(x=>x.id))}
   function messageAssets(assets){
-    return (Array.isArray(assets)?assets:[]).filter(a=>a&&/^[0-9a-f]{32}$/.test(a.id)&&['image','file'].includes(a.kind)).map(a=>({id:a.id,kind:a.kind,name:String(a.name||'附件'),mime_type:String(a.mime_type||''),size:Number(a.size)||0,sha256:String(a.sha256||''),...(a.delivery==='file_tool'?{delivery:'file_tool'}:{})}));
+    return (Array.isArray(assets)?assets:[]).filter(a=>a&&/^[0-9a-f]{32}$/.test(a.id)&&['image','file'].includes(a.kind)).map(a=>({id:a.id,kind:a.kind,name:String(a.name||'附件'),mime_type:String(a.mime_type||''),size:Number(a.size)||0,sha256:String(a.sha256||''),...(a.delivery==='file_tool'?{delivery:'file_tool'}:{}),...(typeof a.unavailable==='string'&&a.unavailable?{unavailable:a.unavailable.slice(0,200)}:{})}));
   }
   function hydrateLocalImages(node){
     if(node.dataset.role!=='assistant'||!node._assetThread)return;
@@ -2182,7 +2182,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const card=document.createElement('div');card.className='message-asset';card.dataset.attachmentId=asset.id;
       const url=machineUrl('/api/codex/threads/'+encodeURIComponent(threadId)+'/attachments/'+asset.id,machine);
       const label=document.createElement('span');label.className='message-asset-name';label.textContent=asset.name;
-      if(asset.kind==='image'){
+      if(asset.unavailable){
+        const state=document.createElement('span');state.className='message-asset-state';state.setAttribute('role','status');
+        state.textContent=asset.unavailable+'。恢复来源后，重新加载这段历史可重试。';card.append(label,state);
+      }else if(asset.kind==='image'){
         const img=document.createElement('img'),state=document.createElement('span'),retry=document.createElement('button');
         img.alt=asset.name;img.loading='lazy';img.decoding='async';state.className='message-asset-state';state.textContent='图片加载中…';
         retry.type='button';retry.textContent='重试图片';retry.hidden=true;
