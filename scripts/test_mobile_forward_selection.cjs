@@ -4,6 +4,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const tid = '11111111-1111-4111-a111-111111111111';
 const job = 'a'.repeat(32);
+const syntheticImage=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAUAAAAC0CAIAAABqhmJGAAACJ0lEQVR4nO3TQQ0AIBDAsPOEJ9QiCg98yJImFbDPZu0DRM33AuCZgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEGZgCDMwhBkYwgwMYQaGMANDmIEhzMAQZmAIMzCEGRjCDAxhBoYwA0OYgSHMwBBmYAgzMIQZGMIMDGEGhjADQ5iBIczAEHYBsd3XWIj4MQYAAAAASUVORK5CYII=','base64');
 
 async function openCodex(browser, width=1280, desktop=false) {
   const page = await browser.newPage({ viewport: { width, height: 844 } });
@@ -46,6 +47,7 @@ async function openCodex(browser, width=1280, desktop=false) {
       return route.fulfill({ json: { job_id: job, thread_id: tid, status: 'waiting' } });
     }
     if (path.includes('/jobs/')) return route.fulfill({ json: { id: job, thread_id: tid, status: state.status } });
+    if(path.includes('/attachments/')){if(state.imageHold)await state.imageHold;return route.fulfill({contentType:'image/png',body:syntheticImage})}
     if (path.includes('/threads/')) {
       state.reads++;
       if(state.historyHold)await state.historyHold;
@@ -133,4 +135,36 @@ async function checkNotificationMachine(browser,width){
   assert.equal(await page.locator('#reply').inputValue(),'','different source does not inherit the old draft');
  }finally{await page.close()}
 }
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390]){await checkSelection(browser,width);await checkSelection(browser,width,true);await checkCachedStartup(browser,width);await checkCachedStartup(browser,width,true);await checkNotificationMachine(browser,width)}console.log('PASS desktop/CLI at 1280/390: selection, ordered bundle, cancel/retry, cached startup, late same-target notification and same-UUID machine routing')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+async function checkPointerRefresh(browser,width){
+ const {page,messages}=await openCodex(browser,width,true);
+ try{
+  const button=page.locator('[data-message-id="earlier"] .forward-message');
+  const box=await button.boundingBox();assert(box);
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+  messages.push({id:'new-answer',role:'assistant',text:'Background update'});
+  await page.evaluate(()=>loadHistory(false,true));
+  await page.evaluate(()=>refreshCopyGroups());
+  await page.mouse.up();
+  assert.equal(await page.locator('.forward-select:checked').count(),1,'history regrouping between pointer down/up must not swallow the click');
+  assert(await page.locator('#forwardSelectionBar').isVisible());
+ }finally{await page.close()}
+}
+async function checkImagePointer(browser,width){
+ const {page,state,messages}=await openCodex(browser,width,true);let releaseImage;
+ try{
+  await page.locator('.chat').evaluate(node=>Promise.all(node.getAnimations().map(animation=>animation.finished)));
+  state.imageHold=new Promise(resolve=>releaseImage=resolve);
+  messages[0].attachments=[{id:'c'.repeat(32),kind:'image',name:'synthetic.png',mime_type:'image/png',size:syntheticImage.length,sha256:'0'.repeat(64)}];
+  await page.evaluate(()=>loadHistory(false,true));
+  await page.locator('[data-message-id="earlier"] .message-asset img').waitFor({state:'attached'});
+  const button=page.locator('[data-message-id="earlier"] .forward-message'),box=await button.boundingBox();assert(box);
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();releaseImage();
+  await page.waitForFunction(()=>document.querySelector('[data-message-id="earlier"] .message-asset img')?.naturalWidth===320);
+  const after=await button.boundingBox();
+  assert(after&&Math.abs(after.x+after.width/2-box.x-box.width/2)<=1&&Math.abs(after.y+after.height/2-box.y-box.height/2)<=1,'attachment load keeps the action target center in place: '+JSON.stringify({width,before:box,after}));
+  await page.mouse.up();
+  assert.equal(await page.locator('.forward-select:checked').count(),1,'image completion between press and release must not swallow forwarding: '+JSON.stringify({width,before:box,after}));
+  fs.mkdirSync('artifacts/forward-image-actions',{recursive:true});await page.screenshot({path:'artifacts/forward-image-actions/actions-'+width+'.png'});
+ }finally{releaseImage?.();await page.close()}
+}
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390]){await checkSelection(browser,width);await checkSelection(browser,width,true);await checkCachedStartup(browser,width);await checkCachedStartup(browser,width,true);await checkNotificationMachine(browser,width);await checkPointerRefresh(browser,width);await checkImagePointer(browser,width)}console.log('PASS desktop/CLI at 1280/390: selection, ordered bundle, cancel/retry, cached startup, late same-target notification, same-UUID routing and pointer clicks during regroup/image completion')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
