@@ -61,6 +61,7 @@ THREAD_METADATA_READER = None
 THREAD_CACHE_LOCK = threading.Lock()
 PROJECTS_SNAPSHOT = None
 PROJECTS_SNAPSHOT_AT = 0.0
+PROJECTS_SNAPSHOT_GENERATION = 0
 PROJECTS_SNAPSHOT_LOCK = threading.Lock()
 PROJECTS_REFRESHING = False
 
@@ -107,20 +108,32 @@ def user_text(job):
     return job['draft_text'] if job.get('draft_text') is not None else job.get('input_text', '')
 
 
+def invalidate_projects_snapshot() -> None:
+    global PROJECTS_SNAPSHOT, PROJECTS_SNAPSHOT_AT, PROJECTS_SNAPSHOT_GENERATION, THREAD_CACHE_AT
+    with PROJECTS_SNAPSHOT_LOCK:
+        PROJECTS_SNAPSHOT_GENERATION += 1
+        PROJECTS_SNAPSHOT = None
+        PROJECTS_SNAPSHOT_AT = 0.0
+        with THREAD_CACHE_LOCK:
+            THREAD_CACHE_AT = 0.0
+
+
 def refresh_projects_async() -> None:
     global PROJECTS_SNAPSHOT, PROJECTS_SNAPSHOT_AT, PROJECTS_REFRESHING
     with PROJECTS_SNAPSHOT_LOCK:
         if PROJECTS_REFRESHING:
             return
         PROJECTS_REFRESHING = True
+        generation = PROJECTS_SNAPSHOT_GENERATION
 
     def _run():
         global PROJECTS_SNAPSHOT, PROJECTS_SNAPSHOT_AT, PROJECTS_REFRESHING
         try:
             snap = threads_snapshot()
             with PROJECTS_SNAPSHOT_LOCK:
-                PROJECTS_SNAPSHOT = snap
-                PROJECTS_SNAPSHOT_AT = time.monotonic()
+                if generation == PROJECTS_SNAPSHOT_GENERATION:
+                    PROJECTS_SNAPSHOT = snap
+                    PROJECTS_SNAPSHOT_AT = time.monotonic()
         except Exception:
             pass
         finally:
@@ -132,18 +145,22 @@ def refresh_projects_async() -> None:
 
 def get_projects_snapshot() -> dict:
     global PROJECTS_SNAPSHOT, PROJECTS_SNAPSHOT_AT
-    with PROJECTS_SNAPSHOT_LOCK:
-        snap = PROJECTS_SNAPSHOT
-        age = time.monotonic() - PROJECTS_SNAPSHOT_AT
-    if snap is not None:
-        if age >= 3.0:
-            refresh_projects_async()
-        return snap
-    fresh = threads_snapshot()
-    with PROJECTS_SNAPSHOT_LOCK:
-        PROJECTS_SNAPSHOT = fresh
-        PROJECTS_SNAPSHOT_AT = time.monotonic()
-    return fresh
+    while True:
+        with PROJECTS_SNAPSHOT_LOCK:
+            snap = PROJECTS_SNAPSHOT
+            age = time.monotonic() - PROJECTS_SNAPSHOT_AT
+            generation = PROJECTS_SNAPSHOT_GENERATION
+        if snap is not None:
+            if age >= 3.0:
+                refresh_projects_async()
+            return snap
+        fresh = threads_snapshot()
+        with PROJECTS_SNAPSHOT_LOCK:
+            if generation != PROJECTS_SNAPSHOT_GENERATION:
+                continue  # A rename committed while this snapshot was being read.
+            PROJECTS_SNAPSHOT = fresh
+            PROJECTS_SNAPSHOT_AT = time.monotonic()
+            return fresh
 MODEL_CACHE = None
 MODEL_CACHE_AT = 0.0
 MODEL_LOCK = threading.Lock()
@@ -565,6 +582,8 @@ def apply_recorded_runtime(projects: list[dict], private_threads: dict) -> None:
 
 def threads_snapshot(include_cwd: bool = False) -> dict:
     global THREAD_CACHE, THREAD_CACHE_AT
+    with PROJECTS_SNAPSHOT_LOCK:
+        generation = PROJECTS_SNAPSHOT_GENERATION
     projects = project_roots()
     public = list({p["id"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
     by_id = {p["id"]: p for p in public}
@@ -653,9 +672,11 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
         apply_recorded_runtime(public, private_threads)
     except (OSError, sqlite3.Error):
         pass
-    with THREAD_CACHE_LOCK:
-        THREAD_CACHE = private_threads
-        THREAD_CACHE_AT = time.monotonic()
+    with PROJECTS_SNAPSHOT_LOCK:
+        if generation == PROJECTS_SNAPSHOT_GENERATION:
+            with THREAD_CACHE_LOCK:
+                THREAD_CACHE = private_threads
+                THREAD_CACHE_AT = time.monotonic()
     goals_by_thread = codex_native.read_goals_sqlite(CODEX_HOME)
     with GOAL_RUNNERS_LOCK:
         active_goal_runners = {tid for tid, r in GOAL_RUNNERS.items() if not r["stop"].is_set() and r.get("proc") and r["proc"].poll() is None}
@@ -1486,8 +1507,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"error": "保存名称超时，请刷新核对后重试"})
             except (OSError, ValueError, RuntimeError, AttributeError) as exc:
                 return self.send_json(503, {"error": str(exc)[:300] or "无法保存名称，请稍后重试"})
-            PROJECTS_SNAPSHOT_AT = 0.0
-            THREAD_CACHE_AT = 0.0
+            invalidate_projects_snapshot()
             return self.send_json(200, {"ok": True, "title": title})
         if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
             return
