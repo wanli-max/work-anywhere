@@ -34,7 +34,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     }
     await compact();await page.screenshot({path:'artifacts/goal-compact/long-row-'+width+'-'+theme+'.png'});await page.locator('#goalObjectiveText').press('Enter');
     assert.equal(await page.locator('#goalFullObjective').innerText(),long);
-    assert.match(await page.locator('#goalStats').innerText(),/8\.27M tokens/);await page.screenshot({path:'artifacts/goal-compact/long-details-'+width+'-'+theme+'.png'});
+    assert.match(await page.locator('#goalStats').innerText(),/8\.27M tokens/);
+    const usageVisible=await page.evaluate(()=>{const usage=document.getElementById('goalStats').getBoundingClientRect(),details=document.getElementById('goalDetails').getBoundingClientRect();return usage.top>=details.top&&usage.bottom<=details.bottom&&usage.left>=details.left&&usage.right<=details.right});assert(usageVisible,'usage remains fully visible on initial expansion of a long Goal');await page.screenshot({path:'artifacts/goal-compact/long-details-'+width+'-'+theme+'.png'});
     for(const [tokens,expected] of [[0,'0 tokens'],[42,'42 tokens'],[1234,'1.2K tokens'],[1000000000,'1.00B tokens'],[null,'未提供']]){
      await command({op:'state',tokens_used:tokens});await page.locator('#goalRefreshBtn').click();
      await page.waitForFunction(expected=>document.getElementById('goalStats').textContent.includes(expected),expected);
