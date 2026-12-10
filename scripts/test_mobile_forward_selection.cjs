@@ -5,7 +5,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const tid = '11111111-1111-4111-a111-111111111111';
 const job = 'a'.repeat(32);
 
-async function openCodex(browser, width=1280) {
+async function openCodex(browser, width=1280, desktop=false) {
   const page = await browser.newPage({ viewport: { width, height: 844 } });
   page.setDefaultTimeout(3000);
   const text = '继续分析';
@@ -33,7 +33,12 @@ async function openCodex(browser, width=1280) {
       state.prepared=packet;return route.fulfill({json:packet});
     }
     if(path==='/api/inbox/send'){state.sent ||= [];state.sent.push(req.postDataJSON());if(state.failSend)return route.fulfill({status:503,json:{error:'test unavailable'}});return route.fulfill({json:{ok:true,id:'test'}})}
-    if (path === '/api/codex/projects') return route.fulfill({ json: { provider: 'multi', providers: [{ id: 'codex', ready: true }], projects: [
+    if (path === '/api/codex/projects' && state.projectsHold) await state.projectsHold;
+    if(path==='/api/codex/projects'&&state.withMirror){
+      const machine=new URL(req.url()).searchParams.get('machine')||'win';
+      return route.fulfill({json:{provider:'multi',desktop_ui:true,machine,machines:[{id:'win',label:'Windows'},{id:'mirror',label:'Mirror'}],providers:[{id:'codex',ready:true}],projects:[{id:'p',name:'Project',provider:'codex',threads:[{id:tid,title:machine==='mirror'?'Mirror source':'Windows source',provider:'codex',status:{type:'idle'},updated_at:100}]}]}});
+    }
+    if (path === '/api/codex/projects') return route.fulfill({ json: { provider: 'multi', desktop_ui:desktop, ...(desktop?{machine:'win',machines:[{id:'win',label:'Windows'}]}:{}), providers: [{ id: 'codex', ready: true }], projects: [
       { id: 'p', name: 'Project', provider: 'codex', threads: [{ id: tid, title: 'Codex sync', provider: 'codex', status: { type: 'idle' }, updated_at: 100 }] }
     ] } });
     if (path.endsWith('/turns')) {
@@ -43,6 +48,7 @@ async function openCodex(browser, width=1280) {
     if (path.includes('/jobs/')) return route.fulfill({ json: { id: job, thread_id: tid, status: state.status } });
     if (path.includes('/threads/')) {
       state.reads++;
+      if(state.historyHold)await state.historyHold;
       const older=new URL(req.url()).searchParams.get('cursor');
       if(older){state.oldReads=(state.oldReads||0)+1;if(state.olderError)return route.fulfill({status:503,json:{error:'synthetic offline'}});if(state.olderHold)await state.olderHold;return route.fulfill({json:{messages:state.olderMessages||[],next_cursor:null,queued_instructions:[]}})}
       const queue = state.status === 'waiting' ? [{ id: job, preview: text }] : [];
@@ -57,8 +63,8 @@ async function openCodex(browser, width=1280) {
   return { page, state, messages, text, errors };
 }
 
-async function checkSelection(browser,width){
- const {page,state,errors}=await openCodex(browser,width);
+async function checkSelection(browser,width,desktop=false){
+ const {page,state,errors}=await openCodex(browser,width,desktop);
  try{
   await page.locator('[data-message-id="answer"] .forward-message').click();
   await page.locator('#forwardSelectionBar').waitFor();
@@ -95,4 +101,36 @@ async function checkSelection(browser,width){
   assert.deepEqual(errors,[]);
  }finally{await page.close()}
 }
-(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390])await checkSelection(browser,width);console.log('PASS desktop/mobile multi-message selection, ordered single bundle, cancel and failed send retry')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+async function checkCachedStartup(browser,width,notification=false){
+ const {page,state}=await openCodex(browser,width,true);let releaseProjects,releaseHistory;
+ try{
+  state.projectsHold=new Promise(resolve=>releaseProjects=resolve);
+  state.historyHold=new Promise(resolve=>releaseHistory=resolve);
+  if(notification)await page.goto('http://workanywhere.test/?thread='+tid,{waitUntil:'domcontentloaded'});
+  else await page.reload({waitUntil:'domcontentloaded'});
+  await page.locator('[data-message-id="answer"] .forward-message').waitFor();
+  await page.locator('[data-message-id="answer"] .forward-message').click();
+  assert.equal(await page.locator('.forward-select:checked').count(),1,'cached message can enter selection');
+  await page.locator('#reply').fill('Keep this draft');
+  releaseHistory();releaseProjects();
+  await page.waitForFunction(()=>!projectBusy&&!historyBusy);
+  assert(await page.locator('#forwardSelectionBar').isVisible(),'startup refresh must retain active selection');
+  assert.equal(await page.locator('.forward-select:checked').count(),1,'fresh history must retain selected stable ID');
+  assert.match(await page.locator('#forwardSelectionCount').innerText(),/1/);
+  assert.equal(await page.locator('#reply').inputValue(),'Keep this draft','same-target recovery preserves the draft');
+ }finally{releaseHistory?.();releaseProjects?.();await page.close()}
+}
+async function checkNotificationMachine(browser,width){
+ const {page,state}=await openCodex(browser,width,true);
+ try{
+  state.withMirror=true;await page.evaluate(()=>loadProjects(true));
+  await page.locator('[data-message-id="answer"] .forward-message').click();
+  await page.locator('#reply').fill('Windows draft must not travel');
+  await page.evaluate(id=>openFromNotification(id,'mirror'),tid);
+  assert.equal(await page.locator('#threadTitle').innerText(),'Mirror source','same UUID notification opens the requested machine');
+  assert.equal(await page.locator('.forward-select:checked').count(),0,'different source clears the old selection');
+  assert.equal(await page.locator('#forwardSelectionBar').isVisible(),false);
+  assert.equal(await page.locator('#reply').inputValue(),'','different source does not inherit the old draft');
+ }finally{await page.close()}
+}
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});try{for(const width of [1280,390]){await checkSelection(browser,width);await checkSelection(browser,width,true);await checkCachedStartup(browser,width);await checkCachedStartup(browser,width,true);await checkNotificationMachine(browser,width)}console.log('PASS desktop/CLI at 1280/390: selection, ordered bundle, cancel/retry, cached startup, late same-target notification and same-UUID machine routing')}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
