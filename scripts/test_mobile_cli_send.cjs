@@ -60,7 +60,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(await confirmOpen(),false,'sending never opens the confirmation dialog');
  assert.equal(posts.length,1);
  assert.equal(posts[0].path,'/api/codex/threads/'+idle+'/turns');
- assert.deepEqual(posts[0].body,{text:'把测试也跑一遍',confirmed:true,model:'sonnet',mode:'steer'});
+ assert.deepEqual(posts[0].body,{text:'把测试也跑一遍',confirmed:true,model:'sonnet',mode:'insert'});
  assert.equal(await page.inputValue('#reply'),'');
 
  // A running session: an empty box's button stops it (typing turns it into 排队发送, see test_mobile_stop.cjs).
@@ -100,7 +100,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.waitForSelector('#composeError:not(.hidden)');
  assert.equal(await page.locator('#composeError').innerText(),'发送失败：这条会话正在本机工具中运行，请等待完成后再续聊');
  assert.equal(await page.inputValue('#reply'),'再试一次');
- assert.equal(posts.at(-1).body.mode,'steer','a running session takes it into its turn (运行中发送 · 直接插入, chosen in Settings)');
+ assert.equal(posts.at(-1).body.mode,'insert','a running session takes it into its turn (运行中发送 · 直接插入, chosen in Settings)');
  assert.deepEqual(dialogs,[],'no browser dialogs');
  await page.locator('#reply').press('End');await page.keyboard.type('！');
  assert.equal(await page.locator('#composeError').isVisible(),false,'typing clears the error');
@@ -157,7 +157,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   {id:'codex-others',name:'MiniTrading',provider:'codex',root:'/home/u/others/MiniTrading',threads:[{id:'66666666-6666-6666-6666-666666666666',title:'Codex others',provider:'codex',status:{type:'idle'},updated_at:150}]},
   {id:'gemini-notes',name:'notes',provider:'gemini',root:'/home/u/notes',threads:[{id:'77777777-7777-7777-7777-777777777777',title:'Gemini notes',provider:'gemini',status:{type:'idle'},updated_at:50}]},
   {id:'gemini-old',name:'old',provider:'gemini',root:'/home/u/old',threads:[{id:'88888888-8888-8888-8888-888888888888',title:'Gemini old',provider:'gemini',status:{type:'idle'},updated_at:10}]});
- await page.evaluate(()=>loadProjects(false));
+ await page.evaluate(()=>queueSync({projects:true}));
+ await page.waitForFunction(()=>projects.some(p=>p.name==='MiniTrading'&&p.provider==='claude'));
  // Picking another tool in the dialog and cancelling leaves the selected tool, the top bar and the list as they were.
  const pressedTool=()=>page.locator('#providerSwitch [aria-pressed="true"]').getAttribute('data-provider');
  // The list shows one group per folder of the selected tool.

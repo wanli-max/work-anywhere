@@ -2848,6 +2848,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function steersInto(thread){return runningSend()==='steer'&&thread?.provider!=='gemini'}
   // Claude decides at submission time whether its running process can accept input. The list may still show idle.
   function claudeCliReply(){return cliBridge()&&(selectedThread?.provider||selectedProject?.provider)==='claude'}
+  function cliReplyMode(){
+    if(claudeCliReply())return runningSend()==='steer'?'insert':'queue';
+    return composerBusy()&&steersInto(selectedThread)?'steer':'queue';
+  }
   // A web task runs or waits in the open CLI session, so what is typed goes into it or queues behind it.
   function composerBusy(){
     const thread=selectedThread;
@@ -4722,16 +4726,16 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     void submitDirect($('importFullContinuation'),composeError,'immediate');
   };
   $('openContinuation').onclick=()=>{const found=selectedThread&&latestContinuation(selectedThread.id);if(found)void openThread(found.project,found.thread)};
-  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':(claudeCliReply()||composerBusy())&&steersInto(selectedThread)?'steer':'queue'):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
+  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
   function showConfirmation(){
     cancelRewrite();rewriteError('');
     $('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;
     $('confirmText').value=pending.text;$('confirmText').setCustomValidity('');
     const reply=pending.kind==='reply',claude=reply&&claudeCliReply(),direct=$('confirmDirectDelivery');
     $('deliveryModes').classList.toggle('hidden',!reply);
-    direct.value=claude?'steer':'immediate';direct.nextElementSibling.textContent=claude?'直接插入':'立即执行';
+    direct.value=claude?'insert':'immediate';direct.nextElementSibling.textContent=claude?'直接插入':'立即执行';
     if(reply&&workspaceProvider==='multi'){
-      const mode=claude?(runningSend()==='steer'?'steer':'queue'):(isRunning(selectedThread)?'queue':'immediate');
+      const mode=claude?cliReplyMode():(isRunning(selectedThread)?'queue':'immediate');
       $('deliveryModes').querySelector('input[value="'+mode+'"]').checked=true;
     }
     $('confirmDialog').showModal();
@@ -4815,7 +4819,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(jobIsNew)setBubbleAttachments(bubble('user',request.text,live,null,null,false,true),data.attachments,data.thread_id);
     else if(!inQueue)echoSent(jobThreadId,request.text,jobId,request.priorUserIds,true,data.attachments);
     if(!inQueue){
-      const statusNode=bubble('system',data.steer==='queued'?'当前轮次暂时无法接收插入，这条消息已排队。':data.status==='waiting'?'任务已收到，等待执行':'正在送达 '+agentName+'…',live,null,null,false,true);
+      const statusNode=bubble('system',data.dispatch==='starting'?'正在启动 Claude…':data.steer==='queued'?'当前轮次暂时无法接收插入，这条消息已排队。':data.status==='waiting'?'任务已收到，等待执行':'正在送达 '+agentName+'…',live,null,null,false,true);
       statusNode.dataset.liveStatus='1';scrollToBottom(false);
     }
     if(!cliMode())$('jobStatus').textContent=agentName+' 正在执行…';
@@ -4854,7 +4858,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const send=nextMode=>api(path,{machine:request.source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,mode:nextMode})});
     let data;
     try{data=await send(mode)}
-    catch(error){if(mode==='steer'&&error.status===400&&/执行模式/.test(error.message))data=await send('queue');else throw error}
+    catch(error){
+      if(error.status!==400||!/执行模式/.test(error.message))throw error;
+      if(mode==='insert'){error.message='桥接不支持当前模型或直接插入方式。消息未排队，请检查桥接版本或手动选择排队。';throw error}
+      if(mode!=='steer')throw error;
+      data=await send('queue');
+    }
     recordAcceptedSubmission(data,request);return data;
   }
   // The running turn took the message: it shows as sent right away, and the turn's history brings it in where it went.

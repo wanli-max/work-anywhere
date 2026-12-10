@@ -1991,6 +1991,54 @@ class BridgeTests(unittest.TestCase):
         with b.LOCK:
             self.assertEqual(b.claim_job()['input_text'], 'queued before')
 
+    def test_explicit_claude_insert_waits_for_the_original_process_without_creating_a_job(self):
+        b = self.bridge
+        tid = self.submit()['thread_id']
+        started = threading.Event()
+        accepted = []
+        def wait_for_input(thread_id):
+            started.set()
+            original_wait(thread_id)
+        original_wait = b.wait_for_claude_input
+        with patch.object(b, 'wait_for_claude_input', wait_for_input):
+            sender = threading.Thread(target=lambda: accepted.append(self.submit(tid, text='follow up', mode='insert')))
+            sender.start()
+            self.assertTrue(started.wait(2))
+            with b.LOCK:
+                job = b.claim_job()
+                writes = []
+                b.RUNNING[job['id']] = {'steer': lambda text, mid: writes.append(text) or True}
+                b.LOCK.notify_all()
+            sender.join(3)
+        self.assertEqual(writes, ['follow up'])
+        self.assertEqual((accepted[0]['status'], accepted[0]['job_id']), ('steered', job['id']))
+        self.assertEqual(list(b.STATE['jobs']), [job['id']])
+        queued = self.submit(tid, text='separate turn', mode='queue')
+        self.assertEqual(queued['status'], 'waiting')
+        self.assertNotEqual(queued['job_id'], job['id'])
+        self.assertEqual(writes, ['follow up'])
+
+    def test_explicit_claude_insert_refusals_never_enqueue(self):
+        b = self.bridge
+        tid = self.submit()['thread_id']
+        with b.LOCK:
+            job = b.claim_job()
+        with patch.object(b, 'INSERT_START_WAIT', 0):
+            with self.assertRaisesRegex(RuntimeError, '未排队'):
+                self.submit(tid, mode='insert')
+        b.RUNNING[job['id']] = {'steer': lambda text, mid: False}
+        with self.assertRaisesRegex(RuntimeError, '未排队'):
+            self.submit(tid, text='closed input', mode='insert')
+        self.assertFalse(any(m.get('text') == 'closed input' for m in b.STATE['threads'][tid]['messages']))
+        with self.assertRaisesRegex(RuntimeError, '单独执行'):
+            self.submit(tid, text='/compact', mode='insert')
+        b.RUNNING[job['id']]['steer'] = lambda text, mid: True
+        self.submit(tid, text='unconfirmed on restart', mode='insert')
+        b.fail_interrupted_jobs()
+        self.assertEqual(list(b.STATE['jobs']), [job['id']])
+        self.assertTrue(any('unconfirmed on restart' in n['text'] for n in job['notes']))
+        self.assertEqual(self.submit(tid, mode='insert')['dispatch'], 'starting')
+
     def test_a_turn_that_cannot_take_a_message_queues_it(self):
         b = self.bridge
         # An idle session just starts a turn.
