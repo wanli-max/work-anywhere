@@ -1128,6 +1128,14 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
         native.HISTORY_CACHE.clear()
 
     def tearDown(self):
+        # Mocks may retain parser states until GC. Close only this fixture's
+        # handles before Windows removes its temporary files.
+        root = Path(self.tmp.name).resolve()
+        with native.HISTORY_CACHE_LOCK:
+            owned = [key[2] for key in list(native.CLAUDE_STATES)
+                     if Path(key[2]).resolve().is_relative_to(root)]
+        for path in owned:
+            native.forget(path)
         native.HISTORY_CACHE.clear()
         self.tmp.cleanup()
 
@@ -1308,7 +1316,10 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
 
     def test_session_title_and_folder_follow_rename_and_relocation(self):
         # /rename appends a custom-title row and moving into a worktree a relocated row, anywhere in the file.
-        home = Path.home()
+        home = Path(self.tmp.name).resolve()
+        roots = patch.object(native, 'CONFIGURED_PROJECT_ROOTS', [*native.CONFIGURED_PROJECT_ROOTS, str(home)])
+        roots.start()
+        self.addCleanup(roots.stop)
         worktree = home / '.wa-test-worktree'
         path = Path(self.tmp.name) / '00000000-0000-4000-8000-000000000003.jsonl'
         pasted = {'uuid': 'p1', 'parentUuid': None, 'type': 'user', 'cwd': str(home),
@@ -1449,6 +1460,7 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
         finally:
             self.path.chmod(0o600)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux procfs descriptor diagnostics')
     def test_session_file_is_closed_when_deleted_or_evicted(self):
         self.path.write_bytes(jsonl(claude_row('u1', None, 'user', 'Question')))
         native.history(self.item)
@@ -1465,6 +1477,7 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
             native.history({'provider': 'claude', 'native_id': 'o', 'native_path': str(other)})
         self.assertEqual(self.open_descriptors(self.path), [], 'an evicted session closes its file')
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux procfs descriptor diagnostics')
     def test_forget_closes_a_session_file_and_drops_its_cache(self):
         self.path.write_bytes(jsonl(claude_row('u1', None, 'user', 'Question')))
         native.history(self.item)
@@ -1474,6 +1487,7 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
         self.append(jsonl(claude_row('a1', 'u1', text='Answer')))
         self.assertEqual([m['id'] for m in self.assertMatchesFullRead()], ['u1', 'a1'])
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX replacement of a Python-open file; Windows eviction/reopen tested separately')
     def test_truncated_replaced_or_rewritten_file_is_read_from_the_start(self):
         self.path.write_bytes(jsonl(claude_row('u1', None, 'user', 'Question'), claude_row('a1', 'u1', text='Answer')))
         self.assertMatchesFullRead()
@@ -1620,6 +1634,42 @@ class IncrementalClaudeHistoryTests(unittest.TestCase):
         self.assertEqual(len(cached), 32)
         self.assertNotIn(paths[0], cached)
         self.assertIn(paths[-1], cached)
+
+    def test_native_image_bytes_are_not_cached_and_eviction_can_restore_identity(self):
+        import base64
+        import gc
+        import struct
+        import weakref
+        import zlib
+        def chunk(kind, body):
+            return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+        # A valid PNG with uncompressed image data exercises a large native row.
+        pixels = (b'\0' + b'\x10\x20\x30\xff' * 512) * 512
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 512, 512, 8, 6, 0, 0, 0))
+               + chunk(b'IDAT', zlib.compress(pixels, level=0)) + chunk(b'IEND', b''))
+        encoded = base64.b64encode(png).decode()
+        row = claude_row('image-only-user', None, 'user', '')
+        row['message']['content'] = [{'type': 'image', 'source': {
+            'type': 'base64', 'media_type': 'image/png', 'data': encoded}}]
+        self.path.write_bytes(jsonl(row))
+        original = native.history(self.item)
+        self.assertEqual([(m['id'], m['text']) for m in original], [('image-only-user', '')])
+        state = next(value for key, value in native.HISTORY_CACHE.items() if key[2] == str(self.path))
+        cached = json.dumps([state.nodes, state.outputs, state.messages])
+        self.assertLess(len(cached), 10000)
+        self.assertFalse(encoded in cached)
+        self.assertLess(state.weight, 10000)
+        state_ref, handle = weakref.ref(state), state.handle
+        del state
+        other = Path(self.tmp.name) / 'other-image-cache.jsonl'
+        other.write_bytes(jsonl(claude_row('other', None, 'user', 'Other session')))
+        with patch.object(native, 'HISTORY_CACHE_LIMIT', 1):
+            native.history({'provider': 'claude', 'native_id': 'other', 'native_path': str(other)})
+            gc.collect()
+            self.assertIsNone(state_ref())
+            self.assertTrue(handle.closed)
+            self.assertEqual(native.history(self.item), original)
+        self.assertTrue(self.path.is_file(), 'cache eviction must preserve the original native record')
 
     def test_claude_cache_weight_counts_the_text_of_every_node(self):
         # The rewound branch is not in the messages, but its text is kept in the node table.
