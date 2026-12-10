@@ -368,6 +368,7 @@
     .provider-switch [data-provider="claude"] svg{color:var(--prov-claude)}
     .provider-switch [data-provider="gemini"] svg{color:var(--prov-gemini)}
     .session-search{position:relative;margin:0 16px 8px}
+    .bubble.user .message-actions{display:flex;justify-content:flex-end}
     .message-attachments{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;max-width:100%}.message-asset{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;overflow-wrap:anywhere}.message-asset img{display:block;max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.message-asset-name,.message-asset-state{font-size:12px;line-height:1.5}.message-asset-state{color:var(--muted)}.message-asset button{align-self:flex-start;min-height:36px}.message-asset a{overflow-wrap:anywhere}
     .image-attachments{display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap}.image-attachment{position:relative}.image-attachment img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.image-attachment button{position:absolute;right:0;top:0;border:0;border-radius:50%;background:#222;color:white;width:24px;height:24px;padding:0}
     .attachment-picker{flex:none}.attachment-picker #attachmentAdd{width:32px;height:32px;min-height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:21px;line-height:1;touch-action:manipulation}.attachment-menu{position:fixed;z-index:200;width:210px;padding:6px;border:1px solid var(--line-strong);border-radius:14px;background:var(--card);box-shadow:0 8px 28px #0003}.attachment-menu button{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font-size:14px}.attachment-menu button:focus-visible{outline:2px solid var(--accent)}.attachment-menu button:hover{background:var(--field-bg)}.attachment-menu button:disabled{opacity:.55}.attachment-menu small{display:block;padding:0 12px 7px;color:var(--muted);font-size:11px}
@@ -2087,38 +2088,47 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   const forwardIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
   function attachCopyButton(item){
-    if(item.querySelector('.copy-message'))return;
+    const existing=item.querySelector('.copy-message');
+    if(existing){
+      existing.disabled=!(item._copyText??item._rawText);
+      existing.title=item._copyLabel||'复制最终结论';existing.setAttribute('aria-label',existing.title);return;
+    }
     const fwd=document.createElement('button');fwd.type='button';fwd.className='forward-message';fwd.innerHTML=forwardIcon;fwd.title='转发给其他用户';fwd.setAttribute('aria-label','转发给其他用户');
     fwd.onclick=()=>beginForwardSelection(item);
     const copy=document.createElement('button');copy.type='button';copy.className='copy-message';copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title);
     copy.disabled=!(item._copyText??item._rawText);
     copy.onclick=async()=>{try{const text=item._copyText??item._rawText;if(!text)throw new Error('No reply');await copyReply(text);copy.innerHTML=copySuccessIcon;copy.title='已复制';copy.setAttribute('aria-label','已复制')}catch{copy.title='复制失败，请重试';copy.setAttribute('aria-label','复制失败，请重试');copy.innerHTML=copyErrorIcon}setTimeout(()=>{copy.innerHTML=copyIcon;copy.title=item._copyLabel||'复制最终结论';copy.setAttribute('aria-label',copy.title)},1800)};
-    item.append(fwd,copy);
+    // Keep action targets above attachments whose late dimensions can expand the card.
+    const attachments=item.querySelector('.message-attachments');
+    const actions=document.createElement('div');actions.className='message-actions';
+    actions.append(fwd,copy);item.insertBefore(actions,attachments);
   }
   let copyGroupsPending=false;
   function refreshCopyGroups(){
     copyGroupsPending=false;
     for(const containerId of ['messages','live']){
       const box=$(containerId);if(!box)continue;
-      let group=[];
+      let group=[];const retained=new Set();
+      const attach=node=>{retained.add(node);attachCopyButton(node)};
       const flush=()=>{
         if(!group.length)return;
         const first=group[0];first._copyText=group.map(node=>node._rawText||'').filter(Boolean).join('\n\n');first._copyLabel='复制这组进度消息';
-        if(first._copyText||first._attachments?.length){attachCopyButton(first);const label=first.querySelector('.role');if(label){label.hidden=false;label.textContent=agentName}}
+        if(first._copyText||first._attachments?.length){attach(first);const label=first.querySelector('.role');if(label){label.hidden=false;label.textContent=agentName}}
         group=[];
       };
       for(const node of box.querySelectorAll('.bubble')){
         const role=node.dataset.role,phase=node.dataset.phase||'';
-        node.querySelector('.copy-message')?.remove();node.querySelector('.forward-message')?.remove();delete node._copyText;delete node._copyLabel;
-        if(role==='user'){flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attachCopyButton(node);continue}
+        delete node._copyText;delete node._copyLabel;
+        if(role==='user'){flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attach(node);continue}
         if(phase.startsWith('turn_')){flush();continue}
         if(role!=='assistant')continue;
         if(phase==='commentary'){const label=node.querySelector('.role');if(label&&!node.classList.contains('streaming')){label.hidden=true;label.textContent=''}}
         if(phase==='final_answer'){
-          flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attachCopyButton(node);
+          flush();if((node._rawText||node._attachments?.length)&&!node.classList.contains('streaming'))attach(node);
         }else group.push(node);
       }
       flush();
+      for(const node of box.querySelectorAll('.bubble'))if(!retained.has(node)){node.querySelector('.message-actions')?.remove();node.querySelector('.copy-message')?.remove();node.querySelector('.forward-message')?.remove()}
     }
     renderForwardSelection();
   }
