@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -45,6 +46,10 @@ from codex_runner import MAX_TASK_BYTES, read_project  # noqa: E402
 REGISTRY = Path(os.environ.get("VOICEIDE_REGISTRY", "/var/lib/voiceide/registry.json"))
 RUNTIME = Path(os.environ.get("VOICEIDE_RUNTIME", "/var/lib/voiceide/runtime"))
 PREFERENCES = Path(os.environ.get("VOICEIDE_PREFERENCES", "/var/lib/voiceide/preferences"))
+ATTACHMENT_SPOOL_DIR = Path(os.environ.get('VOICEIDE_ATTACHMENT_SPOOL', str(PREFERENCES.parent / 'attachment-spool')))
+# Four concurrent 20 MiB downloads were measured in isolation. Keep both
+# staging and slow-client responses inside the same process-wide budget.
+ATTACHMENT_TRANSFERS = threading.BoundedSemaphore(4)
 RUNNER = ROOT / "services" / "runner" / "codex_runner.py"
 CODEX_BINARY = os.environ.get("VOICEIDE_CODEX_BINARY", "/var/lib/voiceide/bin/codex")
 CONTAINER_IMAGE = os.environ.get("VOICEIDE_CONTAINER_IMAGE", "docker.io/library/ubuntu:24.04")
@@ -128,9 +133,10 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
             return 503, {"error": "本机 Codex 未连接", "online": False}
 
 
-def bridge_attachment(path: str, *, base: str, token_file: Path):
+def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
     """Read a bounded, explicitly bound resource; never proxy active web content."""
     limit = 20 * 1024 * 1024
+    temporary = None
     try:
         token = token_file.read_text(encoding="ascii").strip()
         request = urllib.request.Request(base + path, headers={"X-Voiceide-Bridge-Token": token})
@@ -140,11 +146,45 @@ def bridge_attachment(path: str, *, base: str, token_file: Path):
                 return 502, {"error": "附件服务返回了不支持的资源类型"}, None
             if response.headers.get("Content-Encoding") not in (None, "identity"):
                 return 502, {"error": "附件服务返回了不支持的编码"}, None
-            raw = response.read(limit + 1)
-            if len(raw) > limit:
-                return 502, {"error": "附件资源超过大小限制"}, None
+            declared = response.headers.get('Content-Length')
+            if declared is not None:
+                if not declared.isascii() or not declared.isdecimal() or int(declared) > limit:
+                    return 502, {'error': '附件资源大小无效或超过限制'}, None
+                declared = int(declared)
+            if spool:
+                try:
+                    ATTACHMENT_SPOOL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    temporary = tempfile.TemporaryFile(mode='w+b', dir=ATTACHMENT_SPOOL_DIR)
+                except OSError:
+                    return 503, {'error': '附件临时传输存储不可用，请稍后重试'}, None
+                size = 0
+                while True:
+                    chunk = response.read(min(65536, limit + 1 - size))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        return 502, {"error": "附件资源超过大小限制"}, None
+                    try:
+                        temporary.write(chunk)
+                    except OSError:
+                        return 503, {'error': '附件临时传输存储不可用，请稍后重试'}, None
+                if declared is not None and size != declared:
+                    return 502, {'error': '附件来源传输不完整，请重试'}, None
+                try:
+                    temporary.seek(0)
+                except OSError:
+                    return 503, {'error': '附件临时传输存储不可用，请稍后重试'}, None
+                raw = temporary
+            else:
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    return 502, {"error": "附件资源超过大小限制"}, None
             disposition = response.headers.get("Content-Disposition")
-            return response.status, raw, (mime, disposition)
+            status = response.status
+        if spool:
+            temporary = None  # transfer only after the upstream response has closed
+        return status, raw, (mime, disposition)
     except urllib.error.HTTPError as exc:
         try:
             data = json.loads(exc.read(65536))
@@ -154,6 +194,9 @@ def bridge_attachment(path: str, *, base: str, token_file: Path):
             return exc.code, {"error": "附件读取失败"}, None
     except (OSError, ValueError, urllib.error.URLError):
         return 503, {"error": "附件所在机器未连接", "online": False}, None
+    finally:
+        if temporary is not None:
+            temporary.close()
 
 
 def known_task(task_id: str) -> bool:
@@ -523,6 +566,41 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             return False
         return True
 
+    def _serve_bound_attachment(self, machine, thread_id, asset_id):
+        if not ATTACHMENT_TRANSFERS.acquire(timeout=1):
+            return self.send_json(503, {'code': 'attachment_transfer_busy',
+                'error': '附件下载较多，请稍后重试；附件原件未删除'})
+        try:
+            status, body, resource = bridge_attachment(
+                '/threads/' + thread_id + '/attachments/' + asset_id,
+                base=machine['base'], token_file=machine['token_file'], spool=True)
+            if resource is None:
+                return self.send_json(status, body)
+            mime, disposition = resource
+            return self._write_attachment_file(status, mime, body, disposition)
+        finally:
+            ATTACHMENT_TRANSFERS.release()
+
+    def _write_attachment_file(self, status, mime, source, disposition=None):
+        """Own and close the bounded spool even if the client disconnects."""
+        with source:
+            source.seek(0, 2)
+            size = source.tell()
+            source.seek(0)
+            self.send_response(status)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(size))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            if disposition:
+                self.send_header('Content-Disposition', disposition)
+            self.end_headers()
+            while True:
+                chunk = source.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
     def _write_body(self, status: int, content_type: str, body: bytes, cache_control: str = "no-store",
                     extra_headers: list[tuple[str, str]] | None = None) -> None:
         accept = self.headers.get("Accept-Encoding", "")
@@ -786,16 +864,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_thread(machine, attachment[1])
             if denied:
                 return self.send_json(*denied)
-            status, body, resource = bridge_attachment(
-                '/threads/' + attachment[1] + '/attachments/' + attachment[2],
-                base=machine['base'], token_file=machine['token_file'])
-            if resource is None:
-                return self.send_json(status, body)
-            mime, disposition = resource
-            headers = [("X-Content-Type-Options", "nosniff")]
-            if disposition:
-                headers.append(("Content-Disposition", disposition))
-            return self._write_body(status, mime, body, "no-store", headers)
+            return self._serve_bound_attachment(machine, attachment[1], attachment[2])
         image_match = re.fullmatch(r'/api/codex/threads/([0-9a-f-]{36})/image', path)
         if image_match:
             machine, _, error = self.machine_target()
