@@ -1,15 +1,68 @@
 """Read Claude's installed/marketplace metadata without loading or invoking plugins.
 
-Only explicit user-scope installation records are exposed. Project/local records
-are omitted until their project authorization can be verified independently.
+User records follow the CLI account. Project/local records additionally require
+a matching installation-index scope and project path; unknown records stay hidden.
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 
 PLUGIN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}\Z')
-SELECTION_REASON = '当前桥接尚未支持显式引用 Claude 插件；未安装、启用或运行插件。'
+SELECTION_REASON = '网页暂不支持显式引用 Claude 插件。'
+
+
+def _project_scopes(directory):
+    """Confirm scope from the CLI account index, never a browser-supplied path."""
+    home = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+    if not home.is_absolute():
+        return {}, False
+    index = home / 'plugins' / 'installed_plugins.json'
+    try:
+        if index.stat().st_size > 8 * 1024 * 1024:
+            return {}, False
+        raw = index.read_bytes()
+        if len(raw) > 8 * 1024 * 1024:
+            return {}, False
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get('version') != 2 or not isinstance(data.get('plugins'), dict):
+            return {}, False
+    except (OSError, ValueError):
+        return {}, False
+    candidates = []
+    for ident, records in list(data['plugins'].items())[:10000]:
+        if not isinstance(ident, str) or not PLUGIN_ID.fullmatch(ident) or not isinstance(records, list):
+            continue
+        for record in records[:100]:
+            if not isinstance(record, dict) or record.get('scope') not in ('project', 'local') or not isinstance(record.get('projectPath'), str):
+                continue
+            root = Path(record['projectPath'])
+            if not root.is_absolute():
+                continue
+            try:
+                root = root.resolve()
+                if not root.is_dir() or not directory.is_relative_to(root):
+                    continue
+                # A child directory belongs to this project only until a nearer
+                # repository or settings boundary identifies a nested project.
+                current = directory
+                while current != root:
+                    if (current / '.git').exists() or any((current / '.claude' / name).exists() for name in ('settings.json', 'settings.local.json')):
+                        break
+                    current = current.parent
+                if current == root:
+                    candidates.append((ident, record['scope'], root))
+            except (OSError, RuntimeError):
+                continue
+    # Explicit nested installation roots identify distinct project contexts even
+    # before a nested repository/settings directory is present.
+    depth = max((len(root.parts) for _, _, root in candidates), default=0)
+    allowed = {}
+    for ident, scope, root in candidates:
+        if len(root.parts) == depth:
+            allowed.setdefault(ident, {}).setdefault(scope, set()).add(root)
+    return allowed, True
 
 
 def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
@@ -18,8 +71,8 @@ def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
     directory = Path(cwd).resolve()
     if not directory.is_dir():
         raise ValueError('会话工作目录不可用')
-    if scope not in ('installed', 'personal', 'global'):
-        raise ValueError('当前 Claude 插件目录不支持该搜索范围；项目插件权限尚未确认')
+    if scope not in ('installed', 'personal', 'global', 'workspace'):
+        raise ValueError('当前 Claude 插件目录不支持该搜索范围')
     args = [str(binary), 'plugin', 'list', '--json']
     if scope == 'global':
         args.append('--available')
@@ -45,14 +98,30 @@ def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
         installed, available = data['installed'], data['available']
     else:
         raise RuntimeError('Claude 插件目录格式不受支持')
+    project_scopes, index_known = _project_scopes(directory)
     known, hidden = {}, set()
+    priority = {'user': 1, 'project': 2, 'local': 3}
     for row in installed[:10000]:
         if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not PLUGIN_ID.fullmatch(row['id']):
             continue
-        if row.get('scope') != 'user':
+        row_scope = row.get('scope')
+        if row_scope not in ('user', 'project', 'local') or not isinstance(row.get('enabled'), bool):
             hidden.add(row['id'])
             continue
-        known[row['id']] = row
+        if row_scope != 'user':
+            # Native list can return several same-id records from different
+            # projects. Correlate the native row, not only its plugin id/scope.
+            path = row.get('projectPath')
+            try:
+                matches = isinstance(path, str) and Path(path).is_absolute() and Path(path).resolve() in project_scopes.get(row['id'], {}).get(row_scope, set())
+            except (OSError, RuntimeError):
+                matches = False
+            if not matches:
+                hidden.add(row['id'])
+                continue
+        previous = known.get(row['id'])
+        if previous is None or priority.get(row.get('scope'), 0) > priority.get(previous.get('scope'), 0):
+            known[row['id']] = row
     metadata = {}
     for row in available[:10000]:
         if not isinstance(row, dict) or not isinstance(row.get('pluginId'), str) or not PLUGIN_ID.fullmatch(row['pluginId']):
@@ -64,22 +133,29 @@ def search_plugins(binary, cwd, query='', *, scope='installed', limit=25):
     plugins = []
     for ident in sorted(ids):
         record, meta = known.get(ident), metadata.get(ident, {})
+        if scope == 'workspace' and (record or {}).get('scope') not in ('project', 'local'):
+            continue
+        if scope == 'personal' and (record or {}).get('scope') != 'user':
+            continue
         name = str(meta.get('name') or ident.split('@', 1)[0])[:200]
         description = str(meta.get('description') or '')[:1200]
         if q and q not in (ident + ' ' + name + ' ' + description).casefold():
             continue
         enabled = bool(record and record.get('enabled') is True)
+        native_error = bool(record and (record.get('errors') or record.get('errorDetails')))
         reason = ('未安装；请先在本机 Claude 管理插件。' if not record else
+                  'Claude 目录报告插件异常，请在本机检查；当前不可引用。' if native_error else
                   '插件未启用；请先在本机 Claude 检查权限与设置。' if not enabled else SELECTION_REASON)
         plugins.append({'id': ident, 'name': ident, 'display_name': name,
                         'provider': 'claude', 'installed': record is not None,
-                        'enabled': enabled, 'invocable': False, 'unavailable_reason': reason,
+                        'enabled': enabled, 'native_error': native_error, 'invocable': False, 'unavailable_reason': reason,
                         'short_description': description, 'description': description,
                         'version': str((record or {}).get('version') or '')[:100],
-                        'scope': 'user' if record else 'marketplace'})
+                        'scope': record['scope'] if record else 'marketplace'})
+    plugins.sort(key=lambda row: (row['id'].casefold() != q, row['id']))
     return {'provider': 'claude', 'catalog_state': 'ready', 'selection_supported': False,
             'installed_count': len(known), 'plugins': plugins[:max(1, min(int(limit), 50))],
-            'search_warning': '仅确认用户级插件；项目范围插件暂不展示。' + SELECTION_REASON}
+            'search_warning': ('已核对当前项目的插件安装范围。' if index_known else '项目安装范围尚未确认，未展示项目级插件。') + SELECTION_REASON}
 
 
 def read_plugin(binary, cwd, ident):
@@ -100,7 +176,9 @@ def handle_request(handler, path, query, lookup, binary):
     if not item:
         handler.send_json(404, {'error': '会话不可用，未读取插件目录'})
         return True
+    item = dict(item)
     provider = item.get('provider')
+    context_cwd = item.get('cwd') or ''
     if provider == 'codex':
         return False
     if provider != 'claude':
@@ -108,11 +186,12 @@ def handle_request(handler, path, query, lookup, binary):
         return True
     try:
         if path == '/plugins/read':
-            data = read_plugin(binary, item.get('cwd') or '', query.get('name', [''])[0])
+            data = read_plugin(binary, context_cwd, query.get('name', [''])[0])
         else:
-            data = search_plugins(binary, item.get('cwd') or '', query.get('q', [''])[0],
+            data = search_plugins(binary, context_cwd, query.get('q', [''])[0],
                                   scope=query.get('scope', ['installed'])[0],
                                   limit=query.get('limit', ['25'])[0])
+        data['context'] = {'thread': query['thread'][0], 'cwd': context_cwd}
         handler.send_json(200, data)
     except ValueError as exc:
         handler.send_json(400, {'error': str(exc)})

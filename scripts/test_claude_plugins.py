@@ -14,6 +14,7 @@ class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.cwd=Path(self.tmp.name)
+        env_patch=patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(self.cwd/'empty-profile'));env_patch.start();self.addCleanup(env_patch.stop)
         self.data={'installed':[{'id':'enabled@official','scope':'user','enabled':True,'version':'1'},
             {'id':'disabled@official','scope':'user','enabled':False},
             {'id':'private@other-project','scope':'project','enabled':True},
@@ -41,7 +42,7 @@ class CatalogTests(unittest.TestCase):
     def test_unknown_and_project_scope_not_leaked(self):
         rows,_=self.run_catalog('private');self.assertEqual(rows['plugins'],[])
         with patch.object(claude_plugins.subprocess,'run') as run:
-            with self.assertRaisesRegex(ValueError,'范围'):claude_plugins.search_plugins('cli',self.cwd,scope='workspace')
+            with self.assertRaisesRegex(ValueError,'范围'):claude_plugins.search_plugins('cli',self.cwd,scope='unknown')
             run.assert_not_called()
     def test_errors_and_malformed_json_do_not_expose_cli_stderr(self):
         for output in [SimpleNamespace(returncode=1,stdout='',stderr='secret token'),SimpleNamespace(returncode=0,stdout='bad json',stderr='secret token')]:
@@ -55,6 +56,44 @@ class CatalogTests(unittest.TestCase):
             detail=claude_plugins.read_plugin('cli',self.cwd,'enabled@official')['plugin']
             self.assertTrue(detail['installed']);self.assertTrue(detail['enabled']);self.assertFalse(detail['invocable'])
             with self.assertRaises(KeyError):claude_plugins.read_plugin('cli',self.cwd,'private@other-project')
+    def test_project_and_local_scope_match_current_root_and_children(self):
+        profile=self.cwd/'profile';(profile/'plugins').mkdir(parents=True)
+        project=self.cwd/'project';child=project/'subdir';child.mkdir(parents=True)
+        other=self.cwd/'other';other.mkdir()
+        records={'project@local':[{'scope':'project','projectPath':str(project)}],
+                 'local@local':[{'scope':'local','projectPath':str(project)}]}
+        (profile/'plugins/installed_plugins.json').write_text(json.dumps({'version':2,'plugins':records}),encoding='utf-8')
+        data=[{'id':'project@local','scope':'project','projectPath':str(project),'enabled':True},{'id':'local@local','scope':'local','projectPath':str(project),'enabled':False},{'id':'user@local','scope':'user','enabled':True}]
+        with patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(profile)),patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(data),stderr='')):
+            for directory in [project,child]:
+                rows=claude_plugins.search_plugins('cli',directory,scope='workspace')['plugins']
+                self.assertEqual({r['id'] for r in rows},{'project@local','local@local'})
+                self.assertEqual({r['scope'] for r in rows},{'project','local'})
+                self.assertFalse(next(r for r in rows if r['id']=='local@local')['enabled'])
+            self.assertEqual([r['id'] for r in claude_plugins.search_plugins('cli',other)['plugins']],['user@local'])
+            (child/'.claude').mkdir();(child/'.claude/settings.json').write_text('{}',encoding='utf-8')
+            self.assertEqual(claude_plugins.search_plugins('cli',child,scope='workspace')['plugins'],[],'nested project boundary cannot inherit another project record')
+    def test_missing_corrupt_or_relative_project_index_fails_closed(self):
+        profile=self.cwd/'profile';(profile/'plugins').mkdir(parents=True)
+        data=[{'id':'private@project','scope':'project','enabled':True},{'id':'user@local','scope':'user','enabled':True}]
+        index=profile/'plugins/installed_plugins.json'
+        with patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(profile)),patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(data),stderr='')):
+            for raw in [None,'bad json',json.dumps({'version':2,'plugins':{'private@project':[{'scope':'project','projectPath':'.'}]}})]:
+                if raw is not None:index.write_text(raw,encoding='utf-8')
+                result=claude_plugins.search_plugins('cli',self.cwd)
+                self.assertEqual([r['id'] for r in result['plugins']],['user@local'])
+                self.assertNotIn(str(profile),json.dumps(result))
+    def test_duplicate_project_ids_keep_own_version_and_error_state(self):
+        profile=self.cwd/'profile';(profile/'plugins').mkdir(parents=True)
+        a=self.cwd/'a';b=a/'nested-b';a.mkdir();b.mkdir()
+        ident='same@market';records=[{'scope':'project','projectPath':str(a)},{'scope':'project','projectPath':str(b)}]
+        (profile/'plugins/installed_plugins.json').write_text(json.dumps({'version':2,'plugins':{ident:records}}),encoding='utf-8')
+        rows=[{'id':ident,'scope':'project','projectPath':str(a),'enabled':False,'version':'1','errors':['private error']},
+              {'id':ident,'scope':'project','projectPath':str(b),'enabled':False,'version':'2'}]
+        with patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(profile)),patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(rows),stderr='')):
+            result=claude_plugins.search_plugins('cli',b,scope='workspace')['plugins']
+            self.assertEqual(len(result),1);self.assertEqual(result[0]['version'],'2');self.assertFalse(result[0]['enabled'])
+            self.assertFalse(result[0]['native_error']);self.assertNotIn('private error',json.dumps(result));self.assertNotIn(str(a),json.dumps(result))
     def test_invalid_directory_rejected_before_cli(self):
         with patch.object(claude_plugins.subprocess,'run') as run:
             with self.assertRaises(ValueError):claude_plugins.search_plugins('cli',self.cwd/'missing')
@@ -67,6 +106,7 @@ class CatalogHTTPTests(unittest.TestCase):
         self.tid='22222222-2222-4222-a222-222222222222'
         self.case.claude.STATE['threads'][self.tid]={'id':self.tid,'provider':'claude','cwd':str(self.case.root),'messages':[]}
         self.addCleanup(patch.stopall)
+        patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(self.case.root/'empty-profile')).start()
         self.codex_search=patch.object(self.case.adapter.codex.codex_native,'search_plugins',return_value={'provider':'codex','plugins':[]}).start()
         patch.object(self.case.adapter.codex,'visible_thread',side_effect=lambda tid:{'id':tid,'cwd':str(self.case.root)} if tid==test_windows_multi_bridge.CODEX else None).start()
         patch.object(self.case.adapter.codex.GEMINI,'has_thread',return_value=False).start()
@@ -108,8 +148,33 @@ class CatalogRelayTests(unittest.TestCase):
             'available':[{'pluginId':'enabled@official','name':'Enabled plugin','description':'Synthetic searchable catalog'}]}
         active=patch.object(claude_plugins.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(self.catalog),stderr=''))
         self.cli=active.start();self.addCleanup(active.stop)
+        self.base_catalog=json.loads(json.dumps(self.catalog))
+        profile_patch=patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(self.case.root/'empty-profile'));profile_patch.start();self.addCleanup(profile_patch.stop)
         active=patch.object(self.case.b.codex_native,'search_plugins',side_effect=AssertionError('Claude must not read Codex catalog'))
         active.start();self.addCleanup(active.stop)
+    def enable_project_fixture(self):
+        profile=self.case.root/'profile';(profile/'plugins').mkdir(parents=True,exist_ok=True)
+        other=self.case.root/'separate-project';other.mkdir(exist_ok=True)
+        ident='workspace@synthetic'
+        records=[{'scope':'project','projectPath':str(self.case.root)},{'scope':'project','projectPath':str(other)}]
+        (profile/'plugins/installed_plugins.json').write_text(json.dumps({'version':2,'plugins':{ident:records}}),encoding='utf-8')
+        self.project_patch=patch.dict(claude_plugins.os.environ,CLAUDE_CONFIG_DIR=str(profile));self.project_patch.start();self.addCleanup(self.project_patch.stop)
+        self.catalog=json.loads(json.dumps(self.base_catalog))
+        self.catalog['installed'] += [{'id':ident,'scope':'project','projectPath':str(other),'enabled':False,'version':'other-version'},
+                                      {'id':ident,'scope':'project','projectPath':str(self.case.root),'enabled':False,'version':'current-version'}]
+        self.catalog['available'] += [{'pluginId':ident,'name':'Project plugin','description':'Synthetic project metadata'}]
+        self.cli.return_value=SimpleNamespace(returncode=0,stdout=json.dumps(self.catalog),stderr='')
+        return other
+    def test_current_project_and_changed_root_do_not_mix_versions(self):
+        other=self.enable_project_fixture()
+        path='/api/codex/plugins/search?thread='+self.case.thread+'&machine=host/device&scope=workspace&cwd=/untrusted-client-root'
+        code,raw,_=self.case.call(path);self.assertEqual(code,200,raw);data=json.loads(raw)
+        self.assertEqual(data['context']['thread'],self.case.thread);self.assertEqual(Path(data['context']['cwd']),self.case.root.resolve())
+        self.assertEqual([(r['scope'],r['version']) for r in data['plugins']],[('project','current-version')])
+        self.case.b.STATE['threads'][self.case.thread]['cwd']=str(other)
+        code,raw,_=self.case.call(path);self.assertEqual(code,200,raw);data=json.loads(raw)
+        self.assertEqual(data['context']['cwd'],str(other))
+        self.assertEqual([r['version'] for r in data['plugins']],['other-version'])
     def test_api_relay_preserves_thread_context_and_shared_boundary(self):
         path='/api/codex/plugins/search?thread='+self.case.thread+'&machine=host/device&scope=installed'
         code,raw,_=self.case.call(path);self.assertEqual(code,200,raw);data=json.loads(raw)
@@ -131,7 +196,8 @@ def browser_fixture():
         for job in b.STATE['jobs'].values():job['status']='completed'
         active=patch.object(b.native_sessions,'discover',return_value=[]);active.start();case.addCleanup(active.stop)
         active=patch.object(b,'managed_project_paths',return_value=[]);active.start();case.addCleanup(active.stop)
-        print(json.dumps({'port':case.case.api.server_port,'thread':case.case.thread,'session':case.case.api_module.Handler.session_store.create('alice',False)}),flush=True)
+        initial_cwd=b.STATE['threads'][case.case.thread]['cwd']
+        print(json.dumps({'root':initial_cwd,'port':case.case.api.server_port,'thread':case.case.thread,'session':case.case.api_module.Handler.session_store.create('alice',False)}),flush=True)
         import threading
         held,entered=threading.Event(),threading.Event()
         def delayed_failure(*args,**kwargs):
@@ -143,6 +209,16 @@ def browser_fixture():
             if command['op']=='fail':case.cli.return_value=SimpleNamespace(returncode=1,stdout='',stderr='synthetic private details')
             elif command['op']=='restore':
                 case.cli.side_effect=None
+                case.cli.return_value=SimpleNamespace(returncode=0,stdout=json.dumps(case.catalog),stderr='')
+            elif command['op']=='move_project':
+                with b.LOCK:
+                    b.STATE['threads'][case.case.thread]['cwd']=str(case.case.root/'separate-project');b.save()
+            elif command['op']=='reset_project':
+                with b.LOCK:
+                    b.STATE['threads'][case.case.thread]['cwd']=initial_cwd;b.save()
+            elif command['op']=='project':case.enable_project_fixture()
+            elif command['op']=='reset_scope':
+                case.project_patch.stop();case.catalog=json.loads(json.dumps(case.base_catalog))
                 case.cli.return_value=SimpleNamespace(returncode=0,stdout=json.dumps(case.catalog),stderr='')
             elif command['op']=='hold':case.cli.side_effect=delayed_failure
             elif command['op']=='release':held.set()

@@ -3760,7 +3760,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         setConnection(machineName?machineName+' 已连接':'电脑已连接','online');
         renderMachineSwitch();
       }
-      const prevProvider=selectedThread?.provider,prevStatus=selectedThread?.status?.type,prevUpdated=selectedThread?activityTime(selectedThread):0,prevApprovals=selectedThread?.approvals_pending||0;
+      const prevProjectRoot=selectedProject?.root,prevProvider=selectedThread?.provider,prevStatus=selectedThread?.status?.type,prevUpdated=selectedThread?activityTime(selectedThread):0,prevApprovals=selectedThread?.approvals_pending||0;
       const remembered=sessionStorage.getItem(machineKey('working996-thread')),found=findThread(selectedThread?.id||remembered);
       if(found){
         selectedProject=found.project;selectedThread=found.thread;configureProvider({provider:selectedThread.provider});
@@ -3776,7 +3776,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(changed||!background)renderSidebar();
       else if($('activityDialog').open)renderActivityPopup(true);
       if(!background&&found){if(hydratedFromSwr){hydratedFromSwr=false;startEvents();void loadModels();const early=bootHistory;bootHistory=null;await (early||loadHistory(false,true))}else await showThread(false)}
-      if(background&&found&&prevProvider!==found.thread.provider)await showThread(false);
+      if(background&&found&&(prevProvider!==found.thread.provider||prevProjectRoot!==found.project.root))await showThread(false);
       if(changed||!background)refreshNewProjects();
       void prefetchRecent();
     }catch(error){
@@ -6624,16 +6624,18 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     add(p.source_label||p.source_type||'插件');
     add(p.installed?(p.enabled?'已安装 · 已启用':'已安装 · 已禁用'):'未安装',p.installed&&p.enabled?'ok':'');
     add('授权：'+(p.auth_label||p.auth_policy||'未知'),'accent');
+    if(p.provider==='claude')add(({user:'用户范围',project:'项目范围',local:'本地项目范围',marketplace:'市场目录'})[p.scope]||'范围待确认');
     add(p.invocable?'可直接引用':'暂不可调用',p.invocable?'ok':'warn');
     return wrap;
   }
   let pluginDialogContext=null,pluginSearchGeneration=0,pluginDetailGeneration=0;
-  function pluginIdentityCurrent(ctx){return Boolean(ctx)&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id&&ctx.provider===selectedThread?.provider&&Object.hasOwn(providerNames,ctx.provider)}
+  function pluginIdentityCurrent(ctx){return Boolean(ctx)&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id&&ctx.provider===selectedThread?.provider&&ctx.cwd===selectedProject?.root&&Object.hasOwn(providerNames,ctx.provider)}
   function pluginContextCurrent(ctx){return pluginDialogContext===ctx&&pluginIdentityCurrent(ctx)&&$('pluginsDialog').open}
   function pluginResponseMatches(ctx,data){
     if(!data||typeof data!=='object')return false;
     const matches=provider=>provider===ctx.provider||(provider==null&&ctx.provider==='codex');
-    return matches(data.provider)&&(!Array.isArray(data.plugins)||data.plugins.every(p=>p&&matches(p.provider)))&&(!data.plugin||matches(data.plugin.provider));
+    const contextMatches=data.context?data.context.thread===ctx.tid&&data.context.cwd===ctx.cwd:ctx.provider==='codex';
+    return contextMatches&&matches(data.provider)&&(!Array.isArray(data.plugins)||data.plugins.every(p=>p&&matches(p.provider)))&&(!data.plugin||matches(data.plugin.provider));
   }
   async function searchPlugins(){
     const q=$('pluginSearchInput').value.trim(),scope=$('pluginSearchScope').value,list=$('pluginList'),ctx=pluginDialogContext,generation=++pluginSearchGeneration;
@@ -6646,7 +6648,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(ctx.cwd)params.set('cwd',ctx.cwd);
       const data=await api('/api/codex/plugins/search?'+params.toString(),{machine:ctx.machine});
       if(!current())return;
-      if(!pluginResponseMatches(ctx,data))throw new Error('插件目录后端身份未确认或不匹配，请更新对应设备桥接后重试');
+      if(!pluginResponseMatches(ctx,data))throw new Error('插件目录后端身份或项目范围未确认或不匹配，请更新对应设备桥接后重试');
       if(data.search_warning)$('pluginsWarning').textContent=data.search_warning;
       const plugins=data.plugins||[];
       if(!plugins.length){list.textContent=q?'未找到匹配的插件（本机已安装 '+data.installed_count+' 个插件）':'当前设备暂无已安装插件，可输入关键词搜索远程目录';return}
@@ -6696,7 +6698,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       else if(summary.remote_marketplace_name)params.set('remote_marketplace',summary.remote_marketplace_name);
       const data=await api('/api/codex/plugins/read?'+params.toString(),{machine:ctx.machine});
       if(!pluginContextCurrent(ctx)||generation!==pluginDetailGeneration)return;
-      if(!pluginResponseMatches(ctx,data)||!data.plugin)throw new Error('插件详情后端身份未确认或不匹配，请更新对应设备桥接后重试');
+      if(!pluginResponseMatches(ctx,data)||!data.plugin)throw new Error('插件详情后端身份或项目范围未确认或不匹配，请更新对应设备桥接后重试');
       renderDetail(data.plugin);
     }catch(error){if(pluginContextCurrent(ctx)&&generation===pluginDetailGeneration){useBtn.disabled=true;const warning=document.createElement('p');warning.setAttribute('role','alert');warning.textContent=error.message;body.append(warning)}}
   }
@@ -6708,7 +6710,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!pluginIdentityCurrent(ctx))return;
     pluginDialogContext=ctx;activePluginDetail=null;
     $('pluginsDialogTitle').textContent=(providerNames[ctx.provider]||'')+' 插件搜索';
-    for(const option of $('pluginSearchScope').options)option.disabled=ctx.provider!=='codex'&&option.value==='workspace';
+    for(const option of $('pluginSearchScope').options)option.disabled=ctx.provider==='gemini'&&option.value==='workspace';
     const feat=caps?.codex?.features?.plugins_search;
     const deviceText=(machineLabel()||projectDeviceLabel||'当前设备')+(caps?.codex?.version?' · '+caps.codex.version:'');
     $('pluginsCapNote').textContent=feat&&!feat.supported?deviceText+' · 不支持：'+feat.reason:deviceText+(feat?.reason?' · '+feat.reason:' · 支持远程搜索与本地已安装插件引用');

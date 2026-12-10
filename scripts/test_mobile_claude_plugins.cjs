@@ -26,6 +26,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     await page.locator('#pluginDetailBack').click();await command({op:'fail'});await page.locator('#pluginSearchBtn').click();await page.locator('#pluginsError').filter({hasText:'读取失败'}).waitFor();
     await command({op:'restore'});await page.locator('#pluginSearchBtn').click();await page.locator('.plugin-card').waitFor();
     await page.keyboard.press('Escape');assert.equal(await page.locator('#pluginsDialog').isVisible(),false);assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentAdd');
+    await command({op:'project'});await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('#pluginsDialog[open]').waitFor();await page.selectOption('#pluginSearchScope','workspace');
+    await page.waitForFunction(()=>document.querySelectorAll('#pluginList .plugin-card').length===1&&document.querySelector('#pluginList').textContent.includes('Project plugin'));
+    assert(!await page.locator('#pluginList').innerText().then(t=>t.includes('Enabled plugin')));await page.locator('.plugin-card').click();await page.locator('#pluginDetailBody').filter({hasText:'项目范围'}).waitFor();assert(await page.locator('#pluginUseBtn').isDisabled());
+    await page.screenshot({path:'artifacts/claude-plugin-browser/project-'+width+'.png'});
+    await command({op:'move_project'});await page.evaluate(()=>loadProjects(true));await page.locator('#pluginsDialog').waitFor({state:'hidden',timeout:15000});
+    assert.equal(await page.locator('#reply').inputValue(),'保留 Claude 草稿');
+    await command({op:'reset_project'});await page.evaluate(()=>loadProjects(true));await page.waitForFunction(root=>selectedProject?.root===root,fixture.root,{timeout:15000});await command({op:'reset_scope'});
     if(width===1280){
      await command({op:'hold'});await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();
      for(let i=0;i<30;i++){if((await command({op:'peek'})).blocked)break;await page.waitForTimeout(50)}
@@ -38,11 +45,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      const legacy='**/api/codex/plugins/search?**';await page.route(legacy,route=>route.fulfill({json:{installed_count:1,plugins:[{name:'Codex-only legacy',id:'wrong',invocable:true,mention_path:'plugin://wrong'}]}}));
      await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('#pluginsError').filter({hasText:'后端身份'}).waitFor();assert.equal(await page.locator('.plugin-card').count(),0);
      await page.keyboard.press('Escape');await page.unroute(legacy);
+     await page.route(legacy,route=>route.fulfill({json:{provider:'claude',context:{thread:fixture.thread,cwd:'/another-project'},plugins:[]}}));
+     await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('#pluginsError').filter({hasText:'项目范围'}).waitFor();assert.equal(await page.locator('.plugin-card').count(),0);await page.keyboard.press('Escape');await page.unroute(legacy);
     }
     assert.equal(await page.locator('#reply').inputValue(),'保留 Claude 草稿');assert.equal(capabilities,0);assert.equal(mutations.length,0);
     assert(requests.length>=6&&requests.every(url=>new URL(url).searchParams.get('thread')===fixture.thread),'every catalog read remains bound to the selected thread');assert.deepEqual(errors,[]);
    }finally{await context.close()}
   }
   console.log('PASS Claude visible plugin directory/search/clear/no-results/detail/unavailable selection/error/retry/Esc/draft at 1280/390 through actual isolated HTTP/relay; CLI JSON synthetic, no Codex capability/catalog request or native model/installation');
- }finally{if(browser)await browser.close();child.stdin.write('{"op":"stop"}\n');child.stdin.end();await new Promise(resolve=>child.once('exit',resolve))}
+ }finally{if(browser)await browser.close();if(child.exitCode===null&&child.signalCode===null){const exited=new Promise(resolve=>child.once('exit',resolve));child.stdin.end('{"op":"stop"}\n');await exited}if(child.exitCode!==0)console.error(stderr)}
 })().catch(e=>{console.error(e);process.exitCode=1});

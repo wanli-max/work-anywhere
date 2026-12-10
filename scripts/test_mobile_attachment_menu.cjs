@@ -13,11 +13,11 @@ const tid='11111111-1111-4111-a111-111111111111';
     if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html')});
     if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js')});
     if(req.method()==='POST'){posts++;return route.fulfill({json:{}})}
-    if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:true,image_paste:true,file_attachments:true,machine:'win',machines:[{id:'win',label:'Windows'}],providers:[{id:provider,ready:true}],projects:[{id:'p',name:'Project',provider,threads:[{id:tid,title:'Menu test',provider,status:{type:'idle'},updated_at:100}]}]}});
+    if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:true,image_paste:true,file_attachments:true,machine:'win',machines:[{id:'win',label:'Windows'}],providers:[{id:provider,ready:true}],projects:[{id:'p',name:'Project',root:'C:/menu-project',provider,threads:[{id:tid,title:'Menu test',provider,status:{type:'idle'},updated_at:100}]}]}});
     if(path==='/api/codex/models')return route.fulfill({json:{models:[{id:'default',name:'Backend test',provider}]}});
     const plugin={id:'synthetic@local',name:'synthetic',display_name:'Synthetic plugin',short_description:'Synthetic catalog fixture',installed:true,enabled:true,invocable:provider==='codex',provider,unavailable_reason:provider==='claude'?'尚未支持显式引用 Claude 插件':'',mention_path:provider==='codex'?'plugin://local/synthetic':undefined};
-    if(path==='/api/codex/plugins/search'){if(provider==='gemini')return route.fulfill({status:501,json:{error:'当前后端尚未提供插件目录接口；未读取 Codex 插件'}});const q=new URL(req.url()).searchParams.get('q');return route.fulfill(q==='fail'?{status:503,json:{error:'Synthetic plugin search failed'}}:{json:{provider,installed_count:1,plugins:q==='none'?[]:[plugin]}})}
-    if(path==='/api/codex/plugins/read')return route.fulfill({json:{provider,plugin}});
+    if(path==='/api/codex/plugins/search'){if(provider==='gemini')return route.fulfill({status:501,json:{error:'当前后端尚未提供插件目录接口；未读取 Codex 插件'}});const q=new URL(req.url()).searchParams.get('q');return route.fulfill(q==='fail'?{status:503,json:{error:'Synthetic plugin search failed'}}:{json:{provider,context:{thread:tid,cwd:'C:/menu-project'},installed_count:1,plugins:q==='none'?[]:[plugin]}})}
+    if(path==='/api/codex/plugins/read')return route.fulfill({json:{provider,context:{thread:tid,cwd:'C:/menu-project'},plugin}});
     if(path.includes('/threads/'))return route.fulfill({json:{messages:[{id:'a',role:'assistant',text:'Earlier answer'}],next_cursor:null}});
     return route.fulfill({json:{}});
    });
