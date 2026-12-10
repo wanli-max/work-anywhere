@@ -4121,6 +4121,19 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(accountPreferencesUser!==data.user&&$('pluginsDialog').open)$('pluginsDialog').close();
       const previousAttachmentUser=accountPreferencesUser;
       accountPreferencesUser=data.user;restorePendingPreferences(data.user);
+      if(previousAttachmentUser&&previousAttachmentUser!==data.user){
+        // A confirmed identity change retires the visible history and its async work.
+        if(selectedThread)closedThreadDrafts.set(previousAttachmentUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);
+        machineEpoch++;historyVersion++;historyCursor=null;prefetchCache.clear();prefetchQueue=[];
+        clearForwardSelection();closeAttachmentMenu();cancelRewrite();hideSlashMenu();
+        $('messages').replaceChildren();$('live').replaceChildren();dirtyStreamNodes.clear();$('older').classList.add('hidden');
+        if(selectedThread){
+          selectedThread={...selectedThread,goal:null};renderGoalCard(null);
+          const draftKey=data.user+'|'+currentMachine+'|'+selectedThread.id;
+          $('reply').value=closedThreadDrafts.get(draftKey)||'';closedThreadDrafts.delete(draftKey);resizeReply();
+        }
+        queueSync({projects:true,history:true});
+      }
       if(previousAttachmentUser!==data.user){
         // Bind this page's initial draft scope once; pending pickers/readers keep stable keys.
         if(!previousAttachmentUser)attachmentAccountScopes.set(data.user,'');
