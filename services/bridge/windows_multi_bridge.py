@@ -54,6 +54,7 @@ def projects():
         providers.insert(0, {'id': 'codex', 'name': 'Codex', 'ready': True})
     providers.append({'id': 'claude', 'name': 'Claude Code', 'ready': True})
     data.update(provider='multi', device=CONFIG.get('device_name', 'CBCR-C14'),
+                shared_project_exports=1, message_image_exports=1,
                 providers=providers, can_manage_projects=bool(data.get('can_manage_projects') and other.get('can_manage_projects')),
                 image_paste=bool(data.get('image_paste') and other.get('image_paste')),
                 file_attachments=bool(data.get('file_attachments') and other.get('file_attachments')))
