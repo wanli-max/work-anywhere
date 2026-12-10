@@ -756,6 +756,15 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
                                     if isinstance(thread, dict):
                                         thread.setdefault("provider", project["provider"])
             return self.send_json(code, data)
+        collaboration_get = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/collaboration-mode", path)
+        if collaboration_get:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, collaboration_get.group(1))
+            if denied:
+                return self.send_json(*denied)
+            return self.send_json(*self.bridge_request('/threads/' + collaboration_get.group(1) + '/collaboration-mode'))
         goal_get = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
         if goal_get:
             m_chk, _, m_err = self.machine_target()
@@ -1106,6 +1115,29 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             except (ValueError, TypeError):
                 return self.send_json(400, {'error': '无效的目标参数'})
             return self.send_json(*self.bridge_request("/threads/" + goal_clear.group(1) + "/goal/clear", payload))
+        collaboration_set = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/collaboration-mode", path)
+        if collaboration_set:
+            if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):
+                return self.send_json(403, {"error": "Invalid origin"})
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                return self.send_json(415, {"error": "JSON required"})
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            denied = self._check_shared_thread(m_chk, collaboration_set.group(1))
+            if denied:
+                return self.send_json(*denied)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 2048:
+                    raise ValueError("Invalid length")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload")
+                json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            except (ValueError, TypeError):
+                return self.send_json(400, {"error": "无效的原生计划模式参数"})
+            return self.send_json(*self.bridge_request("/threads/" + collaboration_set.group(1) + "/collaboration-mode", payload))
         goal_set = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/goal", path)
         if goal_set:
             if self.headers.get("Origin") not in (None, ALLOWED_ORIGIN):

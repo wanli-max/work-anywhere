@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from typing import Callable
 
 UNSET = object()
 
@@ -118,9 +119,11 @@ def read_goals_sqlite(codex_home: Path | None = None) -> dict[str, dict]:
     return result
 
 
-def rpc_batch(codex_bin: str, calls: list[tuple[str, dict]], timeout: float = 15.0) -> list[tuple[dict | None, CodexRpcError | None]]:
+def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dict]]], timeout: float = 15.0) -> list[tuple[dict | None, CodexRpcError | None]]:
     """Run one or more JSON-RPC calls over a single short-lived `codex app-server --stdio`
-    session initialized with `experimentalApi: True`."""
+    session initialized with `experimentalApi: True`. Internal parameter resolvers
+    may inspect earlier replies and abort before a dependent write.
+    """
     if not codex_bin:
         err = CodexRpcError("未找到本机 Codex 可执行文件")
         return [(None, err) for _ in calls]
@@ -181,7 +184,8 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict]], timeout: float = 15
         send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         results = []
         for method, params in calls:
-            results.append(call_one(method, params))
+            resolved = params(results) if callable(params) else params
+            results.append(call_one(method, resolved))
         return results
     except OSError as exc:
         err = CodexRpcError(f"无法启动 Codex app-server：{exc}")
@@ -199,8 +203,11 @@ def _kill_quiet(proc: subprocess.Popen) -> None:
         pass
     try:
         if proc.poll() is None:
-            proc.terminate()
-            proc.wait(timeout=2)
+            try:
+                proc.wait(timeout=2)  # EOF lets native state writes and actor cleanup finish.
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=2)
     except (OSError, subprocess.TimeoutExpired):
         try:
             proc.kill()

@@ -27,6 +27,8 @@ from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
 import current_turn
 import goal_control
+import plan_control
+import codex_plan
 import forward_export
 from image_http import serve_image
 from reply_identity import ReplyIdentityStore
@@ -1271,6 +1273,21 @@ def goal_controller(tid):
     return goal_control.GoalControl(QUEUE_DIR.parent / 'goal-operations', tid,
         lambda: codex_native.get_goal(CODEX, tid, CODEX_HOME), runtime, write, clear, start)
 
+def plan_controller(tid):
+    def authorize():
+        if GEMINI.has_thread(tid): raise PermissionError('Codex required')
+        if not visible_thread(tid): raise KeyError(tid)
+    def read():
+        authorize()
+        with closing(sqlite3.connect((CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+            row = db.execute('SELECT rollout_path FROM threads WHERE id=?', (tid,)).fetchone()
+        return codex_plan.read_mode(row[0], tid, CODEX_HOME) if row and row[0] else codex_plan.unknown('尚无原生模式记录')
+    authorize()
+    runtime = goal_controller(tid).runtime
+    return plan_control.PlanControl(('codex', str(CODEX_HOME.resolve()), tid), authorize, read, runtime,
+        lambda target, **expected: codex_plan.set_mode(CODEX, tid, target, **expected))
+
+
 class Handler(BaseHTTPRequestHandler):
     def authorized(self) -> bool:
         expected = TOKEN_FILE.read_text(encoding="ascii").strip()
@@ -1336,6 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/capabilities":
                 force = parse_qs(url.query).get("refresh", [""])[0] == "1"
                 return self.send_json(200, codex_native.probe_capabilities(CODEX, force=force))
+            if plan_control.handle(self, url.path, plan_controller): return
             if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
                 return
             def plugin_thread(tid):
@@ -1515,6 +1533,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"error": str(exc)[:300] or "无法保存名称，请稍后重试"})
             invalidate_projects_snapshot()
             return self.send_json(200, {"ok": True, "title": title})
+        if plan_control.handle(self, urlsplit(self.path).path, plan_controller, post=True): return
         if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
             return
         if self.path == "/projects":

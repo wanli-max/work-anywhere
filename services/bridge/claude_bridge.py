@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import queue_edit
 import current_turn
 import goal_control
+import plan_control
+import codex_plan
 import forward_export
 from image_http import serve_image
 import forward_delivery
@@ -2560,6 +2562,26 @@ def goal_controller(tid):
     return goal_control.GoalControl(STATE_FILE.parent / 'goal-operations', tid,
         read, runtime, write, clear, start)
 
+def plan_controller(tid):
+    def authorize():
+        with LOCK: item = dict(STATE['threads'].get(tid) or {})
+        if not item: raise KeyError(tid)
+        if item.get('provider') != 'codex': raise PermissionError('Codex required')
+        return item
+    initial = authorize()
+    native_id = initial.get('native_id', tid)
+    home = native_sessions.HOME / '.codex'
+    def read():
+        item = authorize()
+        if item.get('native_id', tid) != native_id: raise PermissionError('Thread identity changed')
+        return codex_plan.read_mode(item.get('native_path', ''), native_id, home)
+    def check():
+        if authorize().get('native_id', tid) != native_id: raise PermissionError('Thread identity changed')
+    return plan_control.PlanControl(('codex', str(home.resolve()), native_id), check, read,
+        goal_controller(tid).runtime,
+        lambda target, **expected: codex_plan.set_mode(native_sessions.codex_binary(), native_id, target, **expected))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -2753,6 +2775,7 @@ class Handler(BaseHTTPRequestHandler):
             force = parse_qs(url.query).get('refresh', [''])[0] == '1'
             cbin = native_sessions.codex_binary() if MULTI else None
             return self.send_json(200, codex_native.probe_capabilities(cbin, force=force))
+        if plan_control.handle(self, url.path, plan_controller): return
         if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
             return
         if claude_plugins.handle_request(self, url.path, parse_qs(url.query), lambda tid: STATE['threads'].get(tid), CONFIG['claude']):
@@ -2821,6 +2844,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if forward_export.handle(self, urlsplit(self.path).path, export_forward):
             return
+        if plan_control.handle(self, urlsplit(self.path).path, plan_controller, post=True): return
         if goal_control.handle(self, urlsplit(self.path).path, goal_controller, post=True):
             return
         if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
