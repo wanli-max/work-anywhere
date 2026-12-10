@@ -4436,7 +4436,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('activityDialog').addEventListener('click',event=>{if(event.target!==$('activityDialog'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()});
   $('older').onclick=()=>loadHistory(true);$('refresh').onclick=()=>loadProjects(false);$('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
   // Going back to the list closes the conversation, so a later refresh or page reload stays on the list.
-  function leaveThread(){closeAttachmentMenu();cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;renderGoalCard(null);composeError('');sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
+  function leaveThread(){closeAttachmentMenu();cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;releaseInactiveAttachmentBuffers(null);$('imageAttachments').replaceChildren();renderGoalCard(null);composeError('');sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
   $('newButton').onclick=()=>{if(cliMode()){newTool=workspaceTools.includes(activeProvider)?activeProvider:(workspaceTools[0]||null);newRoot=selectedThread?selectedProject?.root||null:null;$('newModel').value='';newError(projects.length||!$('manageProjects').classList.contains('hidden')?'':'电脑尚未连接');fillNewDialog();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal();return}if(!visibleProjects().length){alert('电脑尚未连接');return}refreshNewProjects();const list=visibleProjects().filter(p=>!p.plain_chat);if(list.length)$('newProject').value=list.some(p=>projectOptionKey(p)===projectOptionKey(selectedProject))?projectOptionKey(selectedProject):projectOptionKey(list[0]);configureProvider({provider:workspaceProvider==='multi'?activeProvider:workspaceProvider});$('newDialog').showModal()};
   $('newClear').onclick=()=>{if($('newReview').disabled)return;const field=newField();field.value='';newError('');field.focus()};
   let projectMode='create', directoryPath='', directoryVersion=0, projectTargetMachine='';
@@ -4637,9 +4637,19 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function composerFiles(){return fileDrafts.get(imageDraftKey())||[]}
   function composerAttachments(){return [...composerImages(),...composerFiles()]}
   function attachmentFallbackText(){return composerFiles().length?'请查看附件。':composerImages().length?'请查看附图。':''}
+  function releaseInactiveAttachmentBuffers(activeKey=imageDraftKey()){
+    for(const drafts of [imageDrafts,fileDrafts])for(const [key,entries] of drafts){
+      if(key===activeKey)continue;
+      for(const entry of entries){
+        if(!entry.file)continue;
+        if(entry.reader){const reader=entry.reader;entry.reader=null;reader.onload=reader.onerror=reader.onabort=null;reader.abort()}
+        entry.data=null;
+      }
+    }
+  }
   function renderImageAttachments(){
-    const key=imageDraftKey(),box=$('imageAttachments');box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
-    for(const entry of entries){const isFile=entry.kind==='file',item=document.createElement('div');item.className=isFile?'file-attachment':'image-attachment';
+    const key=imageDraftKey(),box=$('imageAttachments');releaseInactiveAttachmentBuffers(key);box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
+    for(const entry of entries){if(entry.file&&!entry.data&&!entry.reader&&!entry.error)queueMicrotask(()=>readDraftAttachment(entry,key,entry.kind==='file'?fileDrafts:imageDrafts));const isFile=entry.kind==='file',item=document.createElement('div');item.className=isFile?'file-attachment':'image-attachment';
       if(isFile){const info=document.createElement('div');info.className='file-info';const name=document.createElement('strong');name.textContent=entry.name;
         const meta=document.createElement('small');meta.textContent=(entry.type||'普通文件')+' · '+(entry.size<1024?entry.size+' B':(entry.size/1024).toFixed(1)+' KiB')+' · '+(entry.error?'读取失败':entry.data?'已就绪':'读取中…');info.append(name,meta);item.append(info)}
       else if(entry.data){const preview=document.createElement('img');preview.src=entry.data;preview.alt='待发送图片';item.append(preview)}else item.append(document.createTextNode(entry.error?'图片读取失败':entry.capture?'等待截图…':'读取图片…'));
@@ -4651,11 +4661,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
   }
   function readDraftAttachment(entry,key,drafts){
-    if(!entry.file||!(drafts.get(key)||[]).includes(entry))return;
+    if(!entry.file||entry.data||entry.reader||key!==imageDraftKey()||!(drafts.get(key)||[]).includes(entry))return;
     entry.data=null;entry.error=false;const reader=new FileReader();entry.reader=reader;
     const refresh=()=>{if(imageDraftKey()===key){renderImageAttachments();refreshComposerMode()}};
-    reader.onload=()=>{entry.data=reader.result;entry.reader=null;refresh()};
-    reader.onerror=reader.onabort=()=>{entry.error=true;entry.reader=null;if(imageDraftKey()===key&&(drafts.get(key)||[]).includes(entry))composeError('附件读取失败，可重试读取或移除');refresh()};
+    reader.onload=()=>{if(entry.reader!==reader)return;entry.reader=null;if(key!==imageDraftKey()||!(drafts.get(key)||[]).includes(entry))return;entry.data=reader.result;refresh()};
+    reader.onerror=reader.onabort=()=>{if(entry.reader!==reader)return;entry.error=true;entry.reader=null;if(imageDraftKey()===key&&(drafts.get(key)||[]).includes(entry))composeError('附件读取失败，可重试读取或移除');refresh()};
     reader.readAsDataURL(entry.file);refresh();
   }
   function clearSentImages(request){

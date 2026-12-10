@@ -79,9 +79,9 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.evaluate(()=>window.captureMode='hold');await page.click('#attachmentAdd');await page.click('#attachmentScreenshot');
   assert.equal(await page.locator('#send').isDisabled(),true,'capture in progress blocks sending');
   await page.waitForFunction(()=>!!window.releaseCapture);await open(busy);await page.evaluate(()=>window.releaseCapture());
-  await page.waitForFunction(()=>!screenshotBusy&&[...imageDrafts.values()].flat().every(image=>image.data));
+  await page.waitForFunction(()=>!screenshotBusy&&[...imageDrafts.values()].flat().every(image=>image.file&&!image.data));
   assert.equal(await page.locator('#imageAttachments img').count(),0,'late capture does not attach to a different session');
-  await open(idle);assert.equal(await page.locator('#imageAttachments img').count(),2);
+  await open(idle);await page.waitForFunction(()=>composerImages().length===2&&composerImages().every(image=>image.data));assert.equal(await page.locator('#imageAttachments img').count(),2);
   await choose([note,{name:'sample.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nfixture\n%%EOF')}]);
   await page.waitForFunction(()=>composerFiles().length===2&&composerFiles().every(file=>file.data));
   assert.equal(await page.locator('.file-attachment').count(),2);assert.match(await page.locator('.file-attachment').first().innerText(),/中文 notes.txt.*text\/plain.*B.*已就绪/s);
@@ -112,9 +112,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await choose([note]);assert.equal(await page.locator('#send').isDisabled(),true);
   await page.locator('#reply').press('Enter');assert.equal(posts.length,2,'pending file cannot be sent');
   await open(busy);await page.evaluate(()=>window.heldFileReads.splice(0).forEach(read=>read()));
-  await page.waitForFunction(()=>[...fileDrafts.values()].flat().every(file=>file.data));
+  assert(await page.evaluate(()=>[...fileDrafts.values()].flat().every(file=>!file.data&&!file.reader&&file.file)),'inactive file keeps source without encoded copy');
+  await page.evaluate(()=>{window.FileReader=Object.getPrototypeOf(window.FileReader)});
   assert.equal(await page.locator('.file-attachment').count(),0,'late file stays with original session');
-  await open(idle);assert.equal(await page.locator('.file-attachment').count(),1);
+  await open(idle);await page.waitForFunction(()=>composerFiles()[0]?.data);assert.equal(await page.locator('.file-attachment').count(),1);
   if(process.env.IMAGE_MACHINES){
    await page.evaluate(()=>switchMachine('218'));await open(idle);assert.equal(await page.locator('.file-attachment').count(),0,'same-ID machine has independent files');
    await page.evaluate(()=>switchMachine('217'));await open(idle);assert.equal(await page.locator('.file-attachment').count(),1);
@@ -150,12 +151,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  }
  await open(busy);assert.equal(await page.locator('#imageAttachments img').count(),0);
  await page.evaluate(()=>{window.heldImageReads.splice(0).forEach(read=>read())});
- await page.waitForFunction(()=>[...imageDrafts.values()].flat().every(image=>image.data));
+ assert(await page.evaluate(()=>[...imageDrafts.values()].flat().every(image=>!image.data&&!image.reader&&image.file)),'inactive image keeps source without encoded copy');
+ await page.evaluate(()=>{window.FileReader=Object.getPrototypeOf(window.FileReader)});
  assert.equal(await page.locator('#imageAttachments img').count(),0,'late read stays in original session');
- await open(idle);assert.equal(await page.locator('#imageAttachments img').count(),1);
+ await open(idle);await page.waitForFunction(()=>composerImages()[0]?.data);assert.equal(await page.locator('#imageAttachments img').count(),1);
  await page.locator('#imageAttachments button').click();
  // Restore the reader before exercising normal image payloads.
- await page.evaluate(()=>{window.FileReader=Object.getPrototypeOf(window.FileReader)});
+ // FileReader restored before re-entering the source session.
  // Photo selection and clipboard share one draft, budget and send lifecycle.
  await page.click('#attachmentAdd');assert.equal(await page.getAttribute('#attachmentAdd','aria-expanded'),'true');
  await page.locator('#attachmentAdd').press('Escape');assert.equal(await page.getAttribute('#attachmentAdd','aria-expanded'),'false');
@@ -196,7 +198,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.locator('#imageAttachments button').first().click();
  assert.equal(await page.locator('#imageAttachments img').count(),1);
  await open(busy);assert.equal(await page.locator('#imageAttachments img').count(),0,'draft stays with its session');
- await open(idle);assert.equal(await page.locator('#imageAttachments img').count(),1);
+ await open(idle);await page.waitForFunction(()=>composerImages()[0]?.data);assert.equal(await page.locator('#imageAttachments img').count(),1);
  if(process.env.IMAGE_DESKTOP){
   await page.fill('#reply','');await page.locator('#reply').press('Enter');
   if(await page.locator('#confirmDialog').evaluate(dialog=>dialog.open))await page.click('#confirmSend');
@@ -215,7 +217,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await open(busy);await paste();
  assert.notEqual(await page.locator('#send').innerText(),'■ 停止','image-only draft never stops a task');
  await page.click('#send');await posted(3);await page.waitForFunction(()=>composerImages().length===0);
- assert.equal(posts[2].body.mode,'steer');assert.equal(posts[2].body.images.length,1);
+ assert.equal(posts[2].body.mode,'insert','Claude direct delivery uses the explicit insert protocol');assert.equal(posts[2].body.images.length,1);
  await paste(4);await paste();assert.equal(await page.locator('#imageAttachments img').count(),4);
  assert.match(await page.locator('#composeError').innerText(),/最多/);
  await page.locator('#imageAttachments button').evaluateAll(buttons=>buttons.forEach(button=>button.click()));
