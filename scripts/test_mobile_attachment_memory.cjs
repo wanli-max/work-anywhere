@@ -5,12 +5,13 @@ const tid='11111111-1111-4111-a111-111111111111';
  const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
  try{
   for(const provider of ['codex'])for(const theme of ['gemini-dark'])for(const [width,height] of [[390,844],[1280,900]]){
-   const context=await browser.newContext({viewport:{width,height}}),page=await context.newPage(),errors=[];let posts=0,mode='default',busy=false,failRead=false,writeFail=false,holdRead=null;
+   const context=await browser.newContext({viewport:{width,height}}),page=await context.newPage(),errors=[];let account=null,posts=0,mode='default',busy=false,failRead=false,writeFail=false,holdRead=null;
    page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));
    await page.addInitScript(theme=>{localStorage.setItem('workanywhere-theme',theme);window.EventSource=class extends EventTarget{close(){}}},theme);
    await page.route('**/*',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
     if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html')});
+    if(path==='/api/preferences')return route.fulfill({json:account?{user:account,revision:1,settings:{theme:'gemini-dark',sendMode:'confirm',runningSend:'queued',fastDelivery:'queue'}}:{}});
     if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js')});
     if(path.endsWith('/collaboration-mode')){
       if(req.method()==='GET'&&holdRead){const held=holdRead;holdRead=null;held.seen();await held.wait;return route.fulfill({json:{control_version:1,known:true,mode:'plan',revision:'b'.repeat(64),can_change:true}})}
@@ -47,6 +48,9 @@ const tid='11111111-1111-4111-a111-111111111111';
     await page.evaluate(()=>addComposerFiles([new File([new Uint8Array(4*1024*1024).fill(90)],'synthetic.bin',{type:'application/octet-stream'})]));
     await page.waitForFunction(()=>composerFiles()[0]?.data);
     const initial=await page.evaluate(()=>({id:composerFiles()[0].id,data:composerFiles()[0].data,key:imageDraftKey()}));
+    account='alice';await page.evaluate(()=>syncAccountPreferences());
+    assert.equal(await page.evaluate(()=>imageDraftKey()),initial.key,'first identity confirmation preserves pending draft ownership without rekeying readers');
+    assert.equal(await page.evaluate(()=>composerFiles()[0].data),initial.data);
     await sample('active-initial');
     for(let round=0;round<3;round++){
       await page.evaluate(async()=>{const p=projects[0],t=p.threads.find(t=>t.id!==selectedThread.id)||{...selectedThread,id:'22222222-2222-4222-a222-222222222222',title:'Other memory thread'};if(!p.threads.includes(t))p.threads.push(t);await openThread(p,t)});
@@ -58,6 +62,12 @@ const tid='11111111-1111-4111-a111-111111111111';
       assert.equal(await page.evaluate(()=>composerFiles()[0].data),initial.data,'restored bytes must match exactly');
       await sample('restored-'+round);
     }
+    account='bob';await page.evaluate(()=>syncAccountPreferences());
+    assert.equal(await page.evaluate(()=>composerAttachments().length),0,'another account must not inherit unsent originals');
+    assert.equal(await page.locator('#imageAttachments').locator('.file-attachment,.image-attachment').count(),0,'old account previews must leave the current composer');
+    assert.equal(await page.evaluate(key=>fileDrafts.get(key)[0].file.size,initial.key),4*1024*1024,'original remains recoverable for its owner');
+    account='alice';await page.evaluate(()=>syncAccountPreferences());await page.waitForFunction(()=>composerFiles()[0]?.data);
+    assert.equal(await page.evaluate(()=>composerFiles()[0].id),initial.id);assert.equal(await page.evaluate(()=>composerFiles()[0].data),initial.data,'owner return recovers identical unsent bytes');
     if(process.env.MEMORY_REPORT_DIR){fs.mkdirSync(process.env.MEMORY_REPORT_DIR,{recursive:true});fs.writeFileSync(process.env.MEMORY_REPORT_DIR+'/browser-draft-'+width+'.json',JSON.stringify({scope:'Chrome Runtime heap/backing storage after explicit test-only GC; not process RSS',samples},null,2))}
     assert.equal(posts,0);assert.deepEqual(errors,[]);console.log('PASS inactive attachment buffers',width);
    }finally{await context.close()}

@@ -4113,7 +4113,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       let owner='';try{owner=localStorage.getItem('workanywhere-preferences-user')||''}catch{}
       if((accountPreferencesUser&&accountPreferencesUser!==data.user)||(!accountPreferencesUser&&owner&&owner!==data.user))for(const key of Object.keys(pendingPreferences))delete pendingPreferences[key];
       if(accountPreferencesUser!==data.user&&$('pluginsDialog').open)$('pluginsDialog').close();
+      const previousAttachmentUser=accountPreferencesUser;
       accountPreferencesUser=data.user;restorePendingPreferences(data.user);
+      if(previousAttachmentUser!==data.user){
+        // Bind this page's initial draft scope once; pending pickers/readers keep stable keys.
+        if(!previousAttachmentUser)attachmentAccountScopes.set(data.user,'');
+        renderImageAttachments();refreshComposerMode();
+      }
       // Only the first device initializes an account. The server atomically keeps the winner.
       if(data.revision===0){
         const settings=owner&&owner!==data.user?{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}:localPreferences();
@@ -4633,9 +4639,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('draftActionsDialog').addEventListener('click',event=>{if(event.target===$('draftActionsDialog')){const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()}});
   for(const [button,source] of [['draftActionsRewrite','rewriteDraft'],['draftActionsClear','clear']])$(button).onclick=()=>{$('draftActionsDialog').close();$(source).click()};
 
-  const imageDrafts=new Map(),fileDrafts=new Map();let screenshotBusy=false;
+  const imageDrafts=new Map(),fileDrafts=new Map(),attachmentAccountScopes=new Map();let screenshotBusy=false;
   function newAttachmentId(){return crypto.randomUUID?crypto.randomUUID().replaceAll('-',''):[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')}
-  function imageDraftKey(){return currentMachine+':'+(selectedThread?.id||'')}
+  function imageDraftKey(){return JSON.stringify([attachmentAccountScopes.get(accountPreferencesUser)??accountPreferencesUser,currentMachine,selectedThread?.provider||'',selectedThread?.id||''])}
   function composerImages(){return imageDrafts.get(imageDraftKey())||[]}
   function composerFiles(){return fileDrafts.get(imageDraftKey())||[]}
   function composerAttachments(){return [...composerImages(),...composerFiles()]}
