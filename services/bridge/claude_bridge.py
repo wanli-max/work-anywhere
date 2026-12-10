@@ -741,10 +741,15 @@ def submit(thread_id, payload, project=None, *, delivery=None):
         raise ValueError('任务内容为空或过长')
     provider = STATE['threads'].get(thread_id, {}).get('provider', 'claude') if thread_id else (project or {}).get('provider', 'claude')
     mode = payload.get('mode', 'immediate')
+    insert_only = mode == 'insert'
+    if insert_only:
+        if provider != 'claude' or not thread_id:
+            raise ValueError('直接插入仅用于已有的 Claude 会话')
+        mode = 'steer'
     command = claude_commands.parse(text) if provider == 'claude' else None
     if command and command[0] in claude_commands.BLOCKED:
         raise ValueError(claude_commands.BLOCKED[command[0]])
-    if command and mode == 'steer':
+    if command and mode == 'steer' and not insert_only:
         mode = 'queue'  # commands execute between turns, never inside an unrelated model turn
     available = {m['id']: m for m in model_catalog() if m['provider'] == provider}
     if model not in available or mode not in ('immediate', 'queue', 'steer'):
@@ -784,9 +789,15 @@ def submit(thread_id, payload, project=None, *, delivery=None):
     original_text = text
     text, image_paths, attachments = prepared['input_text'], prepared['image_paths'], prepared['attachments']
     if busy and mode == 'steer':
-        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions, attachments=attachments, draft_text=original_text)
+        if insert_only:
+            if command:
+                raise RuntimeError('这条指令需要单独执行，请选择排队或等当前轮结束后发送')
+            wait_for_claude_input(thread_id)
+        steered = steer_running_job(thread_id, text, model, speed, image_paths=image_paths, mentions=mentions, attachments=attachments, draft_text=original_text, insert_only=insert_only)
         if steered:
             return steered
+        if insert_only:
+            raise RuntimeError(INSERT_UNAVAILABLE)
     draft = original_text if attachments else None
     if thread_id is None:
         cwd = (project or {}).get('root', str(ROOT))
@@ -829,7 +840,7 @@ def submit(thread_id, payload, project=None, *, delivery=None):
     if attachments:asset_store().bind_message(job_id, thread_id, str(uuid.UUID(job_id)))
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
     # A message meant for the running turn that could not go into it waits for the next turn instead, and says so.
-    return {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting', 'attachments': attachments, 'attachment_schema': 1, **({'steer': 'queued'} if busy and mode == 'steer' else {})}
+    return {'job_id': job_id, 'thread_id': thread_id, 'status': 'waiting', 'attachments': attachments, 'attachment_schema': 1, **({'dispatch': 'starting'} if insert_only else {}), **({'steer': 'queued'} if busy and mode == 'steer' else {})}
 
 
 def create_thread(payload, project):
@@ -860,7 +871,24 @@ def create_thread(payload, project):
     return {'thread_id': thread_id, 'title': STATE['threads'][thread_id]['title'], 'status': 'idle'}
 
 
-def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, mentions=None, attachments=None, draft_text=None):
+INSERT_UNAVAILABLE = '当前轮次无法接收插入，消息未排队。请稍后重试或选择排队。'
+INSERT_START_WAIT = 3
+CLAUDE_BACKGROUND_IDLE_WAIT = 10
+
+
+def wait_for_claude_input(thread_id):
+    # Pin this request to the turn present at submission. Waiting for stdin releases LOCK.
+    jobs = [j for j in STATE['jobs'].values() if j['thread_id'] == thread_id and j['status'] in ('running', 'waiting')]
+    target = min(jobs, key=lambda j: (j['status'] != 'running', j.get('created_at', 0)))
+    def writable():
+        return RUNNING.get(target['id'], {}).get('steer')
+    LOCK.wait_for(lambda: writable() or target.get('cancel_requested') or target['status'] not in ('waiting', 'running'),
+                  timeout=INSERT_START_WAIT)
+    if target['status'] != 'running' or target.get('cancel_requested') or not writable():
+        raise RuntimeError(INSERT_UNAVAILABLE)
+
+
+def steer_running_job(thread_id, text, model, speed=None, *, insert_only=False, image_paths=None, mentions=None, attachments=None, draft_text=None):
     """Put a message into the thread's running turn, like typing while the CLI works; None when that turn cannot take it.
     Called under LOCK, and only records the message: `_deliver` writes it to the CLI afterwards, outside LOCK (see
     post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer. agy runs every message it reads as
@@ -877,7 +905,7 @@ def steer_running_job(thread_id, text, model, speed=None, *, image_paths=None, m
         'text': text if draft_text is None else draft_text, **({'attachments': attachments} if attachments else {})})
     item = STATE['threads'][thread_id]
     item['updated_at'] = item['last_message_at'] = time.time()
-    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'draft_text': text if draft_text is None else draft_text, 'attachments': attachments or [], 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True,
+    running.setdefault('steers', []).append({'id': message_id, 'text': text, 'draft_text': text if draft_text is None else draft_text, 'attachments': attachments or [], 'image_paths': image_paths or [], 'mentions': mentions or [], 'model': model, 'at': time.time(), 'writing': True, **({'insert_only': True} if insert_only else {}),
                                              **({'speed': speed} if speed else {})})
     asset_store().bind(attachments or [], thread_id, message_id, message_id, text=text if draft_text is None else draft_text)
     save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
@@ -923,6 +951,8 @@ def steer_outcome(response):
     """The answer to a steer request once the CLI has had its say: a message the turn turned down was queued instead."""
     job = STATE['jobs'].get(response['job_id'], {})
     record = next((s for s in job.get('steers', ()) if s['id'] == response['message_id']), None)
+    if record and record.get('insert_only') and record.get('dropped'):
+        raise RuntimeError(INSERT_UNAVAILABLE)
     if record and record.get('queued_as'):
         return {'job_id': record['queued_as'], 'thread_id': response['thread_id'], 'status': 'waiting', 'steer': 'queued',
                 'attachments': record.get('attachments', []), 'attachment_schema': 1}
@@ -944,6 +974,15 @@ def requeue_steer(job, message_id):
         if messages[index]['id'] == message_id:
             del messages[index]
             break
+    if record.get('insert_only'):
+        record['dropped'] = True
+        if job.get('status') == 'failed':
+            note = {'id': message_id + ':failed', 'role': 'system',
+                    'text': 'Claude 未确认收到这条插入消息，未排队。\n' + (record.get('draft_text') or record['text'])}
+            job.setdefault('notes', []).append(note)
+            messages.append(note)
+        save({'projects': True, 'history': True, 'jobs': True}, thread_ids={job['thread_id']})
+        return
     queued_id = uuid.uuid4().hex
     STATE['jobs'][queued_id] = {'id': queued_id, 'thread_id': job['thread_id'], 'status': 'waiting', 'input_text': record['text'],
                                 'image_paths': record.get('image_paths', []), 'attachments': record.get('attachments', []), 'attachment_schema': 1, 'draft_text': user_text(record),
@@ -1084,6 +1123,7 @@ def execute(job):
     result = None
     process = None
     command_timer = None
+    background_idle_timer = None
     native_command = claude_commands.parse(job['input_text']) if provider == 'claude' else None
     command_validated = not native_command
     compact_completed = False
@@ -1642,6 +1682,7 @@ def execute(job):
                     process.stdin.flush()
                     with LOCK:
                         handle['steer'] = steer
+                        LOCK.notify_all()
             claude_allowed = set()  # tools answered 本会话都允许 in this run
             gemini_steps = {}
             gemini_cmd_steps = {}
@@ -1650,6 +1691,8 @@ def execute(job):
             claude_stream_seq = 0
             claude_stream_id = None
             claude_has_text = False
+            claude_background = set()
+            between_claude_turns = False
             claude_blocks = {}
             claude_tool_msgs = {}
             for line in process.stdout:
@@ -1798,6 +1841,27 @@ def execute(job):
                         if cancelled:
                             save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
                     continue
+                # A result can be provisional: Claude stays alive to process background tool notifications.
+                if event.get('type') == 'system' and not event.get('parent_tool_use_id'):
+                    subtype = event.get('subtype')
+                    had_background = bool(claude_background)
+                    if subtype == 'background_tasks_changed' and isinstance(event.get('tasks'), list):
+                        claude_background = {t['task_id'] for t in event['tasks'] if isinstance(t, dict) and t.get('task_id')}
+                    elif subtype == 'task_started' and event.get('is_backgrounded') and event.get('task_id'):
+                        claude_background.add(event['task_id'])
+                    elif subtype == 'task_notification':
+                        claude_background.discard(event.get('task_id'))
+                    if between_claude_turns and had_background and not claude_background:
+                        # A silent background task can end without another model turn. Give its notification time to start one.
+                        background_idle_timer = threading.Timer(CLAUDE_BACKGROUND_IDLE_WAIT, end_input)
+                        background_idle_timer.daemon = True
+                        background_idle_timer.start()
+                if claude_background or event.get('type') in ('user', 'assistant', 'stream_event', 'result') or event.get('status') == 'requesting':
+                    if background_idle_timer:
+                        background_idle_timer.cancel()
+                        background_idle_timer = None
+                if event.get('type') in ('assistant', 'stream_event') or event.get('status') == 'requesting':
+                    between_claude_turns = False
                 if event.get('parent_tool_use_id'):
                     continue  # a subagent's own messages and tool calls, not this conversation's
                 if event.get('type') == 'control_response' and native_command and not command_validated:
@@ -1916,9 +1980,11 @@ def execute(job):
                     claude_stream_id = None
                     claude_has_text = False
                 elif event.get('type') == 'result':
-                    # The turn is over. Claude still answers what it has read meanwhile, one more result each, then exits.
+                    # Keep the same process writable until its background work has settled.
                     result = event
-                    end_input()
+                    between_claude_turns = bool(claude_background) and not event.get('is_error')
+                    if not between_claude_turns:
+                        end_input()
             end_input()
             if provider == 'gemini' and (job.get('cancel_requested') or not result or result.get('is_error')):
                 # A stopped or broken run ends mid-step: keep what was already streamed of that step.
@@ -1995,6 +2061,8 @@ def execute(job):
             job['status'] = 'cancelled' if job.get('cancel_requested') else 'failed'
             job['error'] = str(exc)[:250] if isinstance(exc, RuntimeError) else 'AI 进程启动失败，请检查桥接服务'
     finally:
+        if background_idle_timer:
+            background_idle_timer.cancel()
         if command_timer is not None:
             command_timer.cancel()
         with LOCK:

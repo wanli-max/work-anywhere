@@ -1440,7 +1440,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div class="dialog-actions"><button id="projectCancel" class="secondary" type="button">取消</button><button id="projectSave" class="primary" type="submit">创建项目</button></div>
   </fieldset></form>
 </dialog>
-<dialog id="confirmDialog"><h2>确认发送给 Codex</h2><p id="confirmTarget"></p><textarea id="confirmText" class="preview" rows="4" aria-label="编辑即将发送的任务" required></textarea><div id="rewriteStatus" class="rewrite-feedback hidden" role="status"><span id="rewriteMessage"></span> <button id="undoRewrite" class="secondary hidden" type="button">撤销整理</button></div><div id="rewriteError" class="compose-error hidden" role="alert"></div><div id="deliveryModes" class="delivery-modes"><label><input type="radio" name="deliveryMode" value="immediate" checked><span>立即执行</span></label><label><input type="radio" name="deliveryMode" value="queue"><span>排队执行</span></label></div><div class="dialog-actions"><button id="rewrite" class="secondary" type="button" title="整理当前输入，保留原意，不自动发送">整理表达</button><button id="confirmBack" class="secondary" type="button">取消</button><button id="confirmSend" class="primary" type="button">确认并执行</button></div></dialog>
+<dialog id="confirmDialog"><h2>确认发送给 Codex</h2><p id="confirmTarget"></p><textarea id="confirmText" class="preview" rows="4" aria-label="编辑即将发送的任务" required></textarea><div id="rewriteStatus" class="rewrite-feedback hidden" role="status"><span id="rewriteMessage"></span> <button id="undoRewrite" class="secondary hidden" type="button">撤销整理</button></div><div id="rewriteError" class="compose-error hidden" role="alert"></div><div id="deliveryModes" class="delivery-modes"><label><input type="radio" id="confirmDirectDelivery" name="deliveryMode" value="immediate" checked><span>立即执行</span></label><label><input type="radio" name="deliveryMode" value="queue"><span>排队执行</span></label></div><div class="dialog-actions"><button id="rewrite" class="secondary" type="button" title="整理当前输入，保留原意，不自动发送">整理表达</button><button id="confirmBack" class="secondary" type="button">取消</button><button id="confirmSend" class="primary" type="button">确认并执行</button></div></dialog>
 <dialog id="draftActionsDialog" aria-labelledby="draftActionsTitle"><div class="settings-head"><h2 id="draftActionsTitle">输入框操作</h2><button id="draftActionsClose" type="button" aria-label="关闭输入框操作"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="draft-action-list"><button id="draftActionsCommands" type="button" hidden>/ 原生快捷指令</button><button id="draftActionsRewrite" type="button">整理表达</button><button id="draftActionsClear" type="button">清空输入</button></div></dialog>
 <dialog id="queueEditDialog" aria-labelledby="queueEditTitle"><h2 id="queueEditTitle">编辑排队消息</h2><p id="queueEditTarget"></p><label class="field" for="queueEditText">消息正文</label><textarea id="queueEditText" rows="7" autocomplete="off"></textarea><p id="queueEditError" role="alert"></p><pre id="queueEditLatest" class="hidden" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto"></pre><div class="dialog-actions"><button id="queueEditReload" class="secondary hidden" type="button">核对最新版本</button><button id="queueEditCancel" class="secondary" type="button">取消</button><button id="queueEditSave" class="primary" type="button">保存修改</button></div></dialog>
 <dialog id="renameDialog" tabindex="-1" aria-labelledby="renameTitle"><h2 id="renameTitle">重命名会话</h2><label class="field" for="renameInput">会话名称</label><input id="renameInput" type="text" maxlength="200" required autocomplete="off"><p id="renameError" role="alert"></p><div class="dialog-actions"><button id="renameCancel" class="secondary" type="button">取消</button><button id="renameSave" class="primary" type="button">保存名称</button></div></dialog>
@@ -1971,7 +1971,6 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     for(const id of ['newTask','newTitle'])for(const node of [$(id),...$(id).labels])node.classList.toggle('hidden',(id==='newTitle')!==cliBridge());
     $('reply').setAttribute('aria-label','发送给当前 '+agentName+' 会话');
     $('empty').querySelector('strong').textContent=cliMode()?'继续你的工作':'继续你的 '+agentName+' 工作';
-    $('deliveryModes').querySelector('input[value="immediate"]').nextElementSibling.textContent=data.provider==='codex'?'立即执行':'立即执行';
   }
   function resetChatPane(){
     dirtyStreamNodes.clear();
@@ -2847,6 +2846,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   function fastDelivery(){if(accountPreferences)return accountPreferences.fastDelivery;try{return localStorage.getItem(fastDeliveryKey)==='immediate'?'immediate':'queue'}catch{return 'queue'}}
   function fastMode(){return cliMode()&&sendMode()==='fast'}
   function steersInto(thread){return runningSend()==='steer'&&thread?.provider!=='gemini'}
+  // Claude decides at submission time whether its running process can accept input. The list may still show idle.
+  function claudeCliReply(){return cliBridge()&&(selectedThread?.provider||selectedProject?.provider)==='claude'}
+  function cliReplyMode(){
+    if(claudeCliReply())return runningSend()==='steer'?'insert':'queue';
+    return composerBusy()&&steersInto(selectedThread)?'steer':'queue';
+  }
   // A web task runs or waits in the open CLI session, so what is typed goes into it or queues behind it.
   function composerBusy(){
     const thread=selectedThread;
@@ -4725,8 +4730,20 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     void submitDirect($('importFullContinuation'),composeError,'immediate');
   };
   $('openContinuation').onclick=()=>{const found=selectedThread&&latestContinuation(selectedThread.id);if(found)void openThread(found.project,found.thread)};
-  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':composerBusy()&&steersInto(selectedThread)?'steer':'queue'):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
-  function showConfirmation(){cancelRewrite();rewriteError('');$('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;$('confirmText').value=pending.text;$('confirmText').setCustomValidity('');$('deliveryModes').classList.toggle('hidden',pending.kind==='new');if(pending.kind==='reply'&&workspaceProvider==='multi')document.querySelector('input[name=deliveryMode][value="'+(isRunning(selectedThread)?'queue':'immediate')+'"]').checked=true;$('confirmDialog').showModal()}
+  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(image=>({...image})),files:composerFiles().map(file=>({...file})),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
+  function showConfirmation(){
+    cancelRewrite();rewriteError('');
+    $('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;
+    $('confirmText').value=pending.text;$('confirmText').setCustomValidity('');
+    const reply=pending.kind==='reply',claude=reply&&claudeCliReply(),direct=$('confirmDirectDelivery');
+    $('deliveryModes').classList.toggle('hidden',!reply);
+    direct.value=claude?'insert':'immediate';direct.nextElementSibling.textContent=claude?'直接插入':'立即执行';
+    if(reply&&workspaceProvider==='multi'){
+      const mode=claude?cliReplyMode():(isRunning(selectedThread)?'queue':'immediate');
+      $('deliveryModes').querySelector('input[value="'+mode+'"]').checked=true;
+    }
+    $('confirmDialog').showModal();
+  }
   $('confirmText').oninput=()=>{cancelRewrite();rewriteError('');
     $('confirmText').setCustomValidity('');
     if(pending){pending.text=$('confirmText').value;$(pending.kind==='new'&&!pending.continueFrom?'newTask':'reply').value=pending.text}
@@ -4782,6 +4799,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   async function afterSubmit(data,request=pending){
     if(!submissionCurrent(request)){followInBackground(data,request);return}
+    if(data.status==='steered'){afterSteer(data,request);return}
     consumeAcceptedDraft(request);
     // Repeated handoffs return the existing thread, including requests from an older page.
     if(request.continueFrom){const existing=findThread(data.thread_id);if(existing){
@@ -4805,7 +4823,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(jobIsNew)setBubbleAttachments(bubble('user',request.text,live,null,null,false,true),data.attachments,data.thread_id);
     else if(!inQueue)echoSent(jobThreadId,request.text,jobId,request.priorUserIds,true,data.attachments);
     if(!inQueue){
-      const statusNode=bubble('system',data.status==='waiting'?'任务已收到，等待执行':'正在送达 '+agentName+'…',live,null,null,false,true);
+      const statusNode=bubble('system',data.dispatch==='starting'?'正在启动 Claude…':data.steer==='queued'?'当前轮次暂时无法接收插入，这条消息已排队。':data.status==='waiting'?'任务已收到，等待执行':'正在送达 '+agentName+'…',live,null,null,false,true);
       statusNode.dataset.liveStatus='1';scrollToBottom(false);
     }
     if(!cliMode())$('jobStatus').textContent=agentName+' 正在执行…';
@@ -4819,8 +4837,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const request=pending;pending=null;
     if(directBusy||!request)return;directBusy=true;showError('');button.disabled=true;
     const source=request.threadId||request.continueFrom||null,movedAway=()=>!submissionCurrent(request);
-    const seen=new Set((threadCache.get(source)?.messages||[]).map(item=>item.id));
-    try{const data=await submitTurn(request,mode);if(movedAway()){clearSentImages(request);followInBackground(data,request)}else if(data.status==='steered')afterSteer(data,request,seen);else{if(!request._draftReplaced)onAccepted();await afterSubmit(data,request)}}
+    try{const data=await submitTurn(request,mode);if(movedAway()){clearSentImages(request);followInBackground(data,request)}else{if(data.status!=='steered'&&!request._draftReplaced)onAccepted();await afterSubmit(data,request)}}
     catch(error){
       if(request.accepted){acceptedViewFailure(request,showError);return}
       const reason=submissionFailure(error);
@@ -4845,17 +4862,22 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const send=nextMode=>api(path,{machine:request.source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,mode:nextMode})});
     let data;
     try{data=await send(mode)}
-    catch(error){if(mode==='steer'&&error.status===400&&/执行模式/.test(error.message))data=await send('queue');else throw error}
+    catch(error){
+      if(error.status!==400||!/执行模式/.test(error.message))throw error;
+      if(mode==='insert'){error.message='桥接不支持当前模型或直接插入方式。消息未排队，请检查桥接版本或手动选择排队。';throw error}
+      if(mode!=='steer')throw error;
+      data=await send('queue');
+    }
     recordAcceptedSubmission(data,request);return data;
   }
   // The running turn took the message: it shows as sent right away, and the turn's history brings it in where it went.
   // A message the bridge queued instead comes back with status 'waiting' and shows as queued (afterSubmit).
   // The bridge shows it in the history before it answers (Codex has to take it first), so the history may have
-  // brought it in already: seen holds the session's messages from before the send.
-  function afterSteer(data,request,seen=new Set()){
+  // brought it in already: priorUserIds holds matching messages from before the send.
+  function afterSteer(data,request){
     const threadId=data.thread_id||request.threadId;
     consumeAcceptedDraft(request);stickToBottom=true;
-    const arrived=(threadCache.get(threadId)?.messages||[]).some(item=>item.role==='user'&&!item.pending&&!seen.has(item.id)&&item.text===request.text);
+    const arrived=(threadCache.get(threadId)?.messages||[]).some(item=>item.role==='user'&&!item.pending&&!request.priorUserIds?.includes(item.id)&&item.text===request.text);
     if(!arrived)rememberSent(threadId,request.text,'steer:'+data.message_id,true,undefined,data.attachments);
     scrollToBottom(false);startEvents();queueSync({history:true,projects:true});
   }

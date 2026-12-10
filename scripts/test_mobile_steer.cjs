@@ -78,7 +78,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  answer=steered(busy,'m-1');
  await page.locator('#reply').press('Enter');
  await page.waitForFunction(()=>document.querySelector('[data-message-id="local:steer:m-1"]'));
- assert.deepEqual(posts.at(-1),{path:'/api/codex/threads/'+busy+'/turns',body:{text:'顺便把测试也跑一遍',confirmed:true,model:'default',mode:'steer'}});
+ assert.deepEqual(posts.at(-1),{path:'/api/codex/threads/'+busy+'/turns',body:{text:'顺便把测试也跑一遍',confirmed:true,model:'default',mode:'insert'}});
  assert.equal(await page.evaluate(()=>document.querySelector('#confirmDialog').open),false);
  assert.equal(await page.inputValue('#reply'),'');
  assert.equal(await sendText(page),'■ 停止','the box is empty again');
@@ -109,29 +109,28 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.waitForFunction(()=>document.querySelector('#reply').value==='');await page.waitForTimeout(100);
  assert.equal(await userBubbles(page,'历史先到的').count(),1,'no second bubble for a message the history already shows');
 
- // The turn could not take it (it had just ended, or the tool cannot): the bridge queued it, and it shows as queued.
- answer=()=>({status:202,json:{job_id:'q'.repeat(32),thread_id:busy,status:'waiting',steer:'queued'}});
- await page.fill('#reply','再补一句');await page.click('#send');
- await page.waitForFunction(()=>document.querySelector('[data-message-id="local:'+'q'.repeat(32)+'"]'));
- assert.equal(posts.at(-1).body.mode,'steer');
- // The queued path: its job is followed like any queued message (the note in #live goes once the history syncs).
- await page.waitForFunction(id=>id in trackedJobs,'q'.repeat(32));
- assert.equal(await page.locator('[data-message-id^="local:steer:"]').filter({hasText:'再补一句'}).count(),0,'not shown as taken into the turn');
+ // A closing turn refuses an insertion. Only a new explicit queue choice may create another job.
+ const beforeClosing=posts.length;
+ answer=()=>({status:409,json:{error:'当前轮次无法接收插入，消息未排队。'}});
+ await page.fill('#reply','再补一句');await page.click('#send');await page.waitForFunction(()=>!directBusy);
+ assert.deepEqual(posts.slice(beforeClosing).map(p=>p.body.mode),['insert']);
+ assert.equal(await page.inputValue('#reply'),'再补一句');
+ assert((await page.locator('#composeError').innerText()).includes('未排队'));
 
- // A bridge from before this setting turns the mode down without taking the message: it is sent again to queue.
+ // An older bridge cannot promise insertion. Never resend the text as a queued job.
  answer=()=>({status:400,json:{error:'无效模型或执行模式'}});
  const before=posts.length;
- await page.fill('#reply','旧桥接也能发');await page.click('#send');
- await page.waitForFunction(()=>[...document.querySelectorAll('#messages .bubble.user')].some(n=>n.textContent.includes('旧桥接也能发')));
- assert.deepEqual(posts.slice(before).map(p=>p.body.mode),['steer','queue']);
- assert.equal(await page.locator('#composeError').isVisible(),false);
+ await page.fill('#reply','旧桥接保留草稿');await page.click('#send');await page.waitForFunction(()=>!directBusy);
+ assert.deepEqual(posts.slice(before).map(p=>p.body.mode),['insert']);
+ assert.equal(await page.inputValue('#reply'),'旧桥接保留草稿');
+ assert((await page.locator('#composeError').innerText()).includes('未排队'));
  // Other refusals are shown, and the text stays.
  answer=()=>({status:409,json:{error:'这条会话正在本机工具中运行，请等待完成后再续聊'}});
  await page.fill('#reply','被拒绝的');await page.click('#send');
  await page.waitForSelector('#composeError:not(.hidden)');
  assert.equal(await page.locator('#composeError').innerText(),'发送失败：这条会话正在本机工具中运行，请等待完成后再续聊');
  assert.equal(await page.inputValue('#reply'),'被拒绝的');
- assert.equal(posts.at(-1).body.mode,'steer','sent once, not again');
+ assert.equal(posts.at(-1).body.mode,'insert','sent once, not again');
  await page.fill('#reply','');
 
  // The composer row still fits on phones while a turn runs with text.
@@ -146,12 +145,28 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  }
  await page.setViewportSize({width:1280,height:900});await page.fill('#reply','');
 
- // An idle session: 发送 starts a turn as before.
+ // The list can still say idle after a Claude turn has started on the server.
  await open(page,idle);await page.waitForSelector('[data-message-id="a1"]');
- await page.fill('#reply','新的一轮');
- assert.equal(await sendText(page),'发送');
- await page.click('#send');await page.waitForFunction(()=>document.querySelector('#reply').value==='');
- assert.equal(posts.at(-1).body.mode,'queue','an idle session gets exactly what it got before');
+ const acceptRunning=(id,mid)=>(body)=>body.mode==='insert'?steered(id,mid)():{status:202,json:{job_id:'b'.repeat(32),thread_id:id,status:'waiting'}};
+ answer=acceptRunning(idle,'late-list');
+ await page.fill('#reply','状态列表还没更新');await page.locator('#reply').press('Enter');
+ await page.waitForFunction(()=>document.querySelector('#reply').value==='');
+ assert.equal(posts.at(-1).body.mode,'insert','Claude decides whether its turn is still writable');
+ await page.waitForSelector('[data-message-id="local:steer:late-list"]');
+
+ // Confirmation mode lets the user keep their insertion preference or explicitly queue this message.
+ await page.click('#settingsButton');await page.locator('input[name="sendMode"][value="confirm"]').check();await page.click('#settingsClose');
+ await open(page,busy);await page.fill('#reply','核对后直接插入');await page.click('#send');
+ assert.equal(await page.locator('#deliveryModes input:checked').inputValue(),'insert');
+ assert.equal(await page.locator('#deliveryModes input:checked + span').innerText(),'直接插入');
+ answer=acceptRunning(busy,'confirmed');await page.click('#confirmSend');
+ await page.waitForSelector('[data-message-id="local:steer:confirmed"]');
+ assert.equal(posts.at(-1).body.mode,'insert');
+ await page.fill('#reply','这条单独排队');await page.click('#send');await page.locator('#deliveryModes input[value="queue"]').check();
+ answer=()=>({status:202,json:{job_id:'e'.repeat(32),thread_id:busy,status:'waiting'}});
+ await page.click('#confirmSend');await page.waitForFunction(()=>!document.querySelector('#confirmDialog').open);
+ assert.equal(posts.at(-1).body.mode,'queue');
+ await page.click('#settingsButton');await page.locator('input[name="sendMode"][value="fast"]').check();await page.click('#settingsClose');
 
  // Gemini cannot take a message into a running turn: 排队发送 as before.
  await page.evaluate(()=>{document.querySelector('#providerSwitch [data-provider="gemini"]')?.click()});
@@ -193,6 +208,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.close();
 
  assert.deepEqual(errors,[]);
- console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or as queued when the bridge queued it; a stop preserves it; old bridges fall back to queue); Gemini and 排队 queue; idle sessions unchanged; setting kept across reload and sign-out; not on the desktop workspace');
+ console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or kept as a draft when insertion is unavailable; a stop preserves it); Gemini and 排队 queue; Claude uses live bridge state even with an idle listing; confirmation can steer or queue; setting kept across reload and sign-out; not on the desktop workspace');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});
