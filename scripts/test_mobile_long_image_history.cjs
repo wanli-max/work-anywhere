@@ -65,7 +65,18 @@ const {createHash}=require('node:crypto');
    const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/codex/threads/'+fixture.thread&&response.status()===200);
    const refreshedImage=page.waitForResponse(response=>response.status()===200&&response.url().includes('/image?')&&decodeURIComponent(response.url()).includes('测试 image.png'));
    await page.reload();await refreshed;
-   await page.waitForFunction(()=>selectedThread&&!historyBusy&&(threadCache.get(selectedThread.id)?.messages.length||0)>=50);
+   await page.waitForFunction(()=>selectedThread&&!historyBusy&&(cachedThreadEntry(selectedThread.id)?.messages.length||0)>0);
+   // A cold refresh may legitimately restore a smaller first page. Validate all
+   // authoritative records through the cursor, rather than a cache-size policy.
+   let refreshedPages=0;
+   while(await page.locator('#older').isVisible()){
+    const count=await page.locator('#messages .bubble').count();await page.locator('#older').click();
+    try{await page.waitForFunction(count=>document.querySelectorAll('#messages .bubble').length>count&&!historyBusy,count)}catch(error){console.error('cold-cursor-diagnostic',{width,before:count,recent:paths.filter(url=>/threads\//.test(url)).slice(-8),state:await page.evaluate(()=>({user:accountPreferencesUser,projectBusy,historyBusy,historyVersion,cursor:historyCursor,thread:selectedThread?.id,rows:[...document.querySelectorAll('#messages .bubble')].map(node=>node.dataset.messageId),cache:[...threadCache].map(([id,row])=>({id,count:row.messages.length,next:row.nextCursor,owner:row.cacheUser}))}))});throw error}
+    assert(++refreshedPages<30,'cold refresh pagination terminates');
+   }
+   const refreshedIds=await page.locator('#messages .bubble[data-message-id]').evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId));
+   assert.deepEqual(refreshedIds,previousIds,'cold refresh recovers every original record in order');
+   assert.equal(await page.locator('#messages img[data-local-image-path]').count(),fixture.history_pairs,'all original images remain recoverable after cold refresh');
    await page.locator('img[data-local-image-path="测试 image.png"]').last().scrollIntoViewIfNeeded();
    assert.equal(createHash('sha256').update(await (await refreshedImage).body()).digest('hex'),fixture.image_sha256);
    await page.waitForFunction(()=>[...document.querySelectorAll('img[data-local-image-path="测试 image.png"]')].at(-1)?.naturalWidth===320);
