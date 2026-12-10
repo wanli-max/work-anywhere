@@ -15,6 +15,7 @@ const tid='11111111-1111-4111-a111-111111111111';
     if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html')});
     if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js')});
     if(path==='/api/codex/projects')return route.fulfill({json:{provider:'multi',desktop_ui:true,machine,machines:[{id:'a',label:'Desk A'},{id:'b',label:'Desk B'}],providers:[{id:'codex',ready:true},{id:'claude',ready:true}],projects:[{id:'project-'+machine,name:'Project '+machine.toUpperCase(),provider,threads:[{id:tid,title:'Same UUID '+machine.toUpperCase(),provider,model:provider+'-test',status:{type:'idle'}}]}]}});
+    if(path==='/api/preferences')return route.fulfill({json:{user:'alice',revision:1,settings:{theme:'gemini-light',sendMode:'confirm',runningSend:'queued',fastDelivery:'queue'}}});
     if(path==='/api/codex/models')return route.fulfill({json:{models:['codex','claude'].map(provider=>({id:provider+'-test',name:provider+' model',provider}))}});
     if(path.endsWith('/goal')){
      goals.push({machine,url:request.url()});
@@ -26,7 +27,7 @@ const tid='11111111-1111-4111-a111-111111111111';
     return route.fulfill({json:{}});
    });
    try{
-    await page.goto('http://workanywhere.test/');
+    await page.goto('http://workanywhere.test/');await page.waitForFunction(()=>accountPreferencesUser==='alice');
     const open=async letter=>{if(await page.locator('#back').isVisible())await page.locator('#back').click();const machineButton=page.locator('#machineSwitch [data-machine="'+(letter==='B'?'b':'a')+'"]');if(await machineButton.getAttribute('aria-pressed')==='false')await machineButton.click();const filter=page.locator('#providerSwitch [data-provider="'+(letter==='B'?'claude':'codex')+'"]');if(await filter.getAttribute('aria-pressed')==='false')await filter.click();await page.locator('#sessionSearch').fill('Same UUID '+letter);await page.locator('.thread:visible').filter({hasText:'Same UUID '+letter}).first().click()};
     await open('A');await page.waitForFunction(()=>selectedThread?.provider==='codex');
     for(let n=0;!releaseGoal&&n<100;n++)await page.waitForTimeout(20);
@@ -51,8 +52,18 @@ const tid='11111111-1111-4111-a111-111111111111';
     fs.mkdirSync('artifacts/provider-machine-race',{recursive:true});await page.screenshot({path:`artifacts/provider-machine-race/claude-${width}-${lateStatus}.png`});
     await open('A');assert.equal(await page.locator('#reply').inputValue(),'A draft remains private');
     await open('B');assert.equal(await page.locator('#reply').inputValue(),'B draft remains private');
-    await page.reload();await open('B');await page.waitForFunction(()=>document.getElementById('messages').textContent.includes('History b'));
+    // Persist a valid-looking foreign-account row with this exact UUID. It must
+    // never flash during boot or suppress the authenticated source history.
+    await page.evaluate(async id=>{
+     const db=await threadDb();await new Promise((resolve,reject)=>{const tx=db.transaction('threads','readwrite');
+      tx.objectStore('threads').put({id,cacheMachine:'b',cacheUser:'bob',messages:[{id:'foreign-secret',role:'assistant',text:'FOREIGN ACCOUNT SECRET'}],nextCursor:null,updatedAt:Date.now(),rev:0,usedAt:Date.now()});tx.oncomplete=resolve;tx.onerror=reject});
+     for(const key of Object.keys(localStorage))if(key.startsWith('workanywhere-swr-thread'))localStorage.removeItem(key);
+    },tid);
+    await page.addInitScript(()=>{window.foreignHistoryObserved=false;new MutationObserver(()=>{if(document.getElementById('messages')?.textContent.includes('FOREIGN ACCOUNT SECRET'))window.foreignHistoryObserved=true}).observe(document,{subtree:true,childList:true,characterData:true})});
+    await page.reload();await page.waitForFunction(()=>accountPreferencesUser==='alice');await open('B');await page.waitForFunction(()=>document.getElementById('messages').textContent.includes('History b'));
     assert.equal(await page.locator('#messages').innerText().then(t=>t.includes('History a')),false,'persisted history must retain machine identity after reload');
+    assert.equal(await page.evaluate(()=>window.foreignHistoryObserved),false,'foreign IndexedDB row must never flash during boot');
+    assert(!await page.locator('#messages').innerText().then(t=>t.includes('FOREIGN ACCOUNT SECRET')));
     assert.deepEqual(errors,[]);
    }finally{releaseGoal?.();await context.close()}
   }
