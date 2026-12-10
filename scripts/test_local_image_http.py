@@ -139,7 +139,7 @@ class OtherBridgeImageTests(unittest.TestCase):
                 with urllib.request.urlopen(request,timeout=5) as response:self.assertEqual((response.status,response.read()),(200,PNG))
             finally:server.shutdown();server.server_close();worker.join()
 
-def browser_fixture():
+def browser_fixture(long_history=False):
     import sys
     case = fixture.AttachmentHTTPTests()
     try:
@@ -151,12 +151,26 @@ def browser_fixture():
             {'uuid': 'image-user', 'type':'user', 'message':{'content':'ordinary 测试 image.png'}},
             {'uuid': 'image-assistant', 'parentUuid':'image-user', 'type':'assistant', 'message':{'content':[
                 {'type':'text','text':'![合成图](测试 image.png)\n![缺失](missing.png)\n`![代码](code.png)`'}]}}]
+        if long_history:
+            rows = []
+            for index in range(80):
+                user_id, assistant_id = 'history-user-' + str(index), 'history-assistant-' + str(index)
+                rows.append({'uuid': user_id, 'parentUuid': 'history-assistant-' + str(index - 1) if index else None,
+                             'type': 'user', 'message': {'content': 'History user ' + str(index)}})
+                rows.append({'uuid': assistant_id, 'parentUuid': user_id, 'type': 'assistant', 'message': {
+                    'content': [{'type': 'text', 'text': 'History image ' + str(index) + '\n![合成图](测试 image.png)'}]}})
         native.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in rows) + '\n', encoding='utf-8')
+        other_thread = None
+        if long_history:
+            other_thread = case.fixture.submit(text='Synthetic empty recovery history')['thread_id']
+            case.b.STATE['threads'][other_thread]['title'] = 'Other recovery thread'
         for job in case.b.STATE['jobs'].values(): job['status']='completed'
         case.b.STATE['threads'][case.thread]['native_path']=str(native)
         with case.b.LOCK: case.b.save({})
         import hashlib
         print(json.dumps({'port':case.api.server_address[1], 'thread':case.thread,
+            'history_pairs': 80 if long_history else 1,
+            'other_thread': other_thread,
             'image_sha256': hashlib.sha256((root / '测试 image.png').read_bytes()).hexdigest(),
             'session':case.api_module.Handler.session_store.create('alice',False)}),flush=True)
         for line in sys.stdin:
@@ -175,5 +189,6 @@ def browser_fixture():
 
 if __name__ == '__main__':
     import sys
-    if '--browser-fixture' in sys.argv: browser_fixture()
+    if '--long-browser-fixture' in sys.argv: browser_fixture(long_history=True)
+    elif '--browser-fixture' in sys.argv: browser_fixture()
     else: unittest.main()
