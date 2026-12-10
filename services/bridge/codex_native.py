@@ -74,14 +74,14 @@ def normalize_goal(raw: dict | None) -> dict | None:
     elif updated is None:
         updated = int(raw.get("updated_at") or 0)
     budget = raw.get("tokenBudget") if "tokenBudget" in raw else raw.get("token_budget")
-    used = raw.get("tokensUsed") if "tokensUsed" in raw else raw.get("tokens_used", 0)
+    used = raw.get("tokensUsed") if "tokensUsed" in raw else raw.get("tokens_used")
     elapsed = raw.get("timeUsedSeconds") if "timeUsedSeconds" in raw else raw.get("time_used_seconds", 0)
     return {
         "thread_id": raw.get("threadId") or raw.get("thread_id") or "",
         "objective": str(raw.get("objective") or ""),
         "status": status,
         "token_budget": int(budget) if budget is not None else None,
-        "tokens_used": int(used or 0),
+        "tokens_used": int(used) if used is not None else None,
         "time_used_seconds": int(elapsed or 0),
         "created_at": int(created or 0),
         "updated_at": int(updated or 0),
@@ -95,7 +95,7 @@ def read_goals_sqlite(codex_home: Path | None = None) -> dict[str, dict]:
         return {}
     result: dict[str, dict] = {}
     try:
-        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.5)) as con:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.5)) as con:
             rows = con.execute(
                 "SELECT thread_id, objective, status, token_budget, tokens_used, "
                 "time_used_seconds, created_at_ms, updated_at_ms FROM thread_goals"

@@ -12,6 +12,36 @@ import test_desktop_queue as desktop_fixture
 from goal_control import GoalControl, revision
 
 
+class GoalUsageTests(unittest.TestCase):
+    def test_missing_native_usage_is_unknown_not_zero(self):
+        import codex_native
+        for fields in ({}, {'tokens_used': None}, {'tokensUsed': None}):
+            goal = codex_native.normalize_goal({'objective': 'synthetic usage goal', **fields})
+            self.assertIsNone(goal['tokens_used'])
+
+    def test_real_zero_and_each_goal_count_are_preserved(self):
+        import codex_native
+        for field in ('tokens_used', 'tokensUsed'):
+            for count in (0, 42, 1234, 8270000):
+                self.assertEqual(codex_native.normalize_goal({field: count})['tokens_used'], count)
+        self.assertEqual(codex_native.normalize_goal({'tokensUsed': 0, 'tokens_used': 99})['tokens_used'], 0)
+
+    def test_sqlite_unknown_and_known_usage_stay_on_their_own_goal(self):
+        import sqlite3
+        from contextlib import closing
+        import codex_native
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / 'goal stats # one'; home.mkdir()
+            with closing(sqlite3.connect(home / 'goals_1.sqlite')) as db, db:
+                db.execute('CREATE TABLE thread_goals (thread_id TEXT, objective TEXT, status TEXT, token_budget INTEGER, tokens_used INTEGER, time_used_seconds INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER)')
+                db.executemany('INSERT INTO thread_goals VALUES (?,?,?,?,?,?,?,?)', [
+                    ('unknown', 'goal without usage', 'paused', None, None, 0, 0, 0),
+                    ('known', 'goal with usage', 'active', None, 8270000, 3, 0, 0)])
+            goals = codex_native.read_goals_sqlite(Path(home))
+            self.assertIsNone(goals['unknown']['tokens_used'])
+            self.assertEqual(goals['known']['tokens_used'], 8270000)
+
+
 class GoalControlTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
