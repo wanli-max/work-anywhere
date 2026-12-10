@@ -70,7 +70,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(sends.length,1);assert(sends[0].draft_id);assert(!Object.hasOwn(sends[0],'text'));
    assert.equal(await page.locator('#reply').inputValue(),'保留输入草稿');
    const state=await command({op:'peek'}),received=state.messages.find(msg=>msg.forward_package);
-   assert(received);assert.equal(state.hooks,0,'asset packages cannot trigger a text-only executor');
+   assert(received);assert.equal(state.hooks,1,'one received package triggers exactly one complete-package hook');assert.deepEqual(state.hook_packages,[received.forward_package],'the receive hook keeps every selected message and attachment');
    assert.deepEqual(received.forward_package.messages.map(msg=>msg.id),['source-image','source-answer']);
    assert.equal(received.forward_package.assets.length,3);
    const recipient=await browser.newContext({viewport:{width,height:900},acceptDownloads:true});

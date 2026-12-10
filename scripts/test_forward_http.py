@@ -206,7 +206,8 @@ def browser_fixture(package_mode=False):
                 users = json.loads(inbox.WORKSPACES_FILE.read_text()); users.pop('carol', None)
                 inbox.WORKSPACES_FILE.write_text(json.dumps(users))
             print(json.dumps({'history': case.store.recipients('alice', ['bob', 'carol']), 'hooks': case.hook.call_count,
-                'messages': case.store.list_messages('bob')}), flush=True)
+                'messages': case.store.list_messages('bob'),
+                'hook_packages': [call.args[1].get('forward_package') for call in case.hook.call_args_list]}), flush=True)
     finally: case.doCleanups()
 
 
