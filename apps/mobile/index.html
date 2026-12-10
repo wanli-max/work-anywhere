@@ -4664,7 +4664,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   // Fixed overlays must not inherit the composer's backdrop-filter containing block.
   document.body.append($('attachmentMenu'));
-  function closeAttachmentMenu(focus=false){$('attachmentMenu').classList.add('hidden');$('attachmentAdd').setAttribute('aria-expanded','false');if(focus)$('attachmentAdd').focus({preventScroll:true})}
+  let nativePlanGeneration=0,nativePlanState=null;const nativePlanPending=new Set();
+  function closeAttachmentMenu(focus=false){nativePlanGeneration++;nativePlanState=null;$('attachmentMenu').classList.add('hidden');$('attachmentAdd').setAttribute('aria-expanded','false');if(focus)$('attachmentAdd').focus({preventScroll:true})}
   function positionAttachmentMenu(){
     const menu=$('attachmentMenu'),rect=$('attachmentAdd').getBoundingClientRect();
     const above=rect.top-16,below=innerHeight-rect.bottom-16;
@@ -4680,6 +4681,32 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const index=items.indexOf(document.activeElement),next=event.key==='Home'?0:event.key==='End'?items.length-1:(index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;
     items[next].focus({preventScroll:true});items[next].scrollIntoView({block:'nearest'});
   });
+  function nativePlanCurrent(ctx){return ctx.user===accountPreferencesUser&&goalCurrent(ctx)&&ctx.thread===selectedThread&&ctx.generation===nativePlanGeneration&&!authRedirecting&&!$('attachmentMenu').classList.contains('hidden')}
+  function renderNativePlan(ctx,state,error=''){
+    if(!nativePlanCurrent(ctx))return;
+    const known=state?.control_version===1&&state.known===true&&['plan','default'].includes(state.mode);
+    nativePlanState=known?{ctx,state}:null;
+    $('attachmentPlan').disabled=!known||!state.can_change||nativePlanPending.has(ctx.key);
+    $('attachmentPlan').textContent=known?(state.mode==='plan'?'✓ Plan mode · 已开启':'☷ Plan mode · 已关闭'):'☷ Plan mode · 状态未确认';
+    $('attachmentPlanHint').textContent=error||(known?(state.can_change?'点击切换；不发送消息':'当前有任务、排队或原生占用；请稍后重开菜单'):'当前桥接未提供已确认的原生模式；重开菜单可重试');
+    positionAttachmentMenu();
+  }
+  async function refreshNativePlan(){
+    const ctx={...goalContext(),user:accountPreferencesUser,thread:selectedThread,generation:++nativePlanGeneration};ctx.key=ctx.user+'|'+ctx.key;nativePlanState=null;
+    $('attachmentPlan').disabled=true;$('attachmentPlan').textContent='☷ Plan mode · 读取中…';$('attachmentPlanHint').textContent='正在读取当前会话的原生模式';
+    if(!isCodexThread())return;
+    try{const state=await api('/api/codex/threads/'+ctx.tid+'/collaboration-mode',{machine:ctx.machine});renderNativePlan(ctx,state)}
+    catch(error){renderNativePlan(ctx,null,error.status===404||error.status===501?'当前桥接尚未接入原生计划模式切换':'原生模式读取失败；重开菜单可重试')}
+  }
+  $('attachmentPlan').onclick=async()=>{
+    const current=nativePlanState;if(!current||!nativePlanCurrent(current.ctx)||nativePlanPending.has(current.ctx.key))return;
+    const {ctx,state}=current;nativePlanPending.add(ctx.key);$('attachmentPlan').disabled=true;$('attachmentPlanHint').textContent='正在修改并核对原生模式…';
+    try{
+      const result=await api('/api/codex/threads/'+ctx.tid+'/collaboration-mode',{machine:ctx.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:state.mode==='plan'?'default':'plan',expected_mode:state.mode,expected_revision:state.revision||null})});
+      renderNativePlan(ctx,result);
+    }catch(error){if(nativePlanCurrent(ctx)){nativePlanState=null;$('attachmentPlanHint').textContent='修改结果未确认：'+error.message+'；重开菜单核对后再操作'}}
+    finally{nativePlanPending.delete(ctx.key);if(nativePlanCurrent(ctx)&&nativePlanState)renderNativePlan(ctx,nativePlanState.state)}
+  };
   $('attachmentGoal').onclick=()=>{closeAttachmentMenu();void openGoalDialog()};
   $('attachmentPlugins').onclick=()=>{closeAttachmentMenu();void openPluginsDialog()};
   $('attachmentAdd').onclick=()=>{
@@ -4690,6 +4717,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     $('attachmentGoal').disabled=!isCodexThread();
     closeModelMenu(false);const menu=$('attachmentMenu');menu.classList.remove('hidden');$('attachmentAdd').setAttribute('aria-expanded','true');
     positionAttachmentMenu();$('attachmentPhoto').focus({preventScroll:true});
+    if(isCodexThread())void refreshNativePlan();
   };
   document.addEventListener('click',event=>{if(!event.target.closest('.attachment-picker,.attachment-menu'))closeAttachmentMenu()});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!$('attachmentMenu').classList.contains('hidden')){event.preventDefault();closeAttachmentMenu(true)}});

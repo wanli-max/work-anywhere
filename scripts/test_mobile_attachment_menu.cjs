@@ -46,7 +46,7 @@ const tid='11111111-1111-4111-a111-111111111111';
     assert.equal(geometry.focus,'attachmentPhoto');
     assert.equal(await page.locator('#attachmentCodexModes').isVisible(),provider==='codex');
     assert.equal(await page.locator('#attachmentMenu [role=menuitem]').last().innerText(),'⊞ Add plugins');
-    if(provider==='codex'){assert(await page.locator('#attachmentPlan').isDisabled());assert.match(await page.locator('#attachmentPlanHint').innerText(),/尚未接入/)}
+    if(provider==='codex'){assert(await page.locator('#attachmentPlan').isDisabled());await page.waitForFunction(()=>!document.getElementById('attachmentPlanHint').textContent.includes('正在读取'));assert.match(await page.locator('#attachmentPlanHint').innerText(),/未提供|尚未接入/)}
     if(process.env.TEST_SCREENSHOTS&&theme==='gemini-dark'){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/attachment-menu-'+provider+'-'+width+'.png',fullPage:true})}
     await page.press('#attachmentPhoto','ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentFile');await page.press('#attachmentFile','ArrowUp');assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentPhoto');
     await page.press('#attachmentPhoto','Escape');assert.equal(await page.locator('#attachmentMenu').isVisible(),false);assert.equal(await page.evaluate(()=>document.activeElement.id),'attachmentAdd');
