@@ -83,6 +83,9 @@ class GoalControlTests(unittest.TestCase):
         self.controller.clear = lambda: (_ for _ in ()).throw(RuntimeError('thread-store conflict: active writer'))
         code, data = self.controller.mutate(self.request(), clear=True)
         self.assertEqual(code, 409); self.assertTrue(data['runtime']['writer_busy'])
+        self.assertNotIn('原生窗口', data['error'])
+        self.assertIn('来源未确认', data['error'])
+        self.assertIn('原生客户端', data['error'])
         self.assertEqual(self.goal['status'], 'paused'); self.assertFalse(self.starts)
 
     def test_duplicate_lost_response_persists_across_controller_instances(self):
@@ -216,6 +219,7 @@ class GoalHTTPTests(unittest.TestCase):
         self.writes = []; self.starts = []
         def write(binary, native_id, **fields):
             self.writes.append(fields); self.goal.update(fields)
+            self.b.STATE['threads'][self.case.thread]['goal'] = copy.deepcopy(self.goal)
             return {'goal': copy.deepcopy(self.goal)}
         for target, value in (
             ('codex_binary', lambda: 'synthetic-codex'), ('codex_thread_open', lambda tid: False)):
@@ -228,7 +232,9 @@ class GoalHTTPTests(unittest.TestCase):
         self.url = self.case.base + '/goal'
 
     def clear(self, *args):
-        self.goal = None; return {'cleared': True}
+        self.goal = None
+        self.b.STATE['threads'][self.case.thread]['goal'] = None
+        return {'cleared': True}
 
     def call(self, suffix='', body=None, **kwargs):
         code, raw, _ = self.case.call(self.url + suffix + ('&' if '?' in suffix else '?') + 'machine=host/device', body, **kwargs)
@@ -284,11 +290,14 @@ def browser_fixture():
             command = json.loads(line)
             if command['op'] == 'stop': break
             if command['op'] == 'state':
-                if 'status' in command: case.goal['status'] = command['status']
-                if 'objective' in command: case.goal['objective'] = command['objective']
+                if case.goal is None and not command.get('clear'):
+                    case.goal = {'objective': 'synthetic goal', 'status': 'paused', 'token_budget': None}
+                for field in ('status', 'objective', 'tokens_used', 'token_budget', 'created_at'):
+                    if field in command and case.goal is not None: case.goal[field] = command[field]
                 case.cache_warning = command.get('cache_warning', False)
                 b.STATE['threads'][case.case.thread]['external_active'] = command.get('running', False)
                 if command.get('clear'): case.goal = None
+                b.STATE['threads'][case.case.thread]['goal'] = copy.deepcopy(case.goal)
             print(json.dumps({'goal': case.goal, 'writes': len(case.writes), 'starts': len(case.starts)}), flush=True)
     finally: case.doCleanups()
 

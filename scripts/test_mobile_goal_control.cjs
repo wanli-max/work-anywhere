@@ -7,6 +7,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  const lines=readline.createInterface({input:child.stdout}),pending=[];
  lines.on('line',line=>pending.shift()?.resolve(JSON.parse(line)));
  const next=()=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error(stderr||'fixture timeout')),15000);pending.push({resolve:data=>{clearTimeout(timer);resolve(data)}})});
+ const refreshGoal=async page=>{if(!await page.locator('#goalDetails').isVisible())await page.locator('#goalObjectiveText').click();await page.locator('#goalRefreshBtn').click()};
  const command=async body=>{const result=next();child.stdin.write(JSON.stringify(body)+'\n');return result};
  try{
   const fixture=await next(),base='http://127.0.0.1:'+fixture.port;
@@ -19,15 +20,35 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.addInitScript(()=>{localStorage.setItem('workanywhere-provider','codex');window.EventSource=class extends EventTarget{close(){}}});
    await page.goto(base);await page.locator('.thread').filter({hasText:'hello'}).first().click();
    await page.locator('#goalCard').waitFor();
+   // A provider correction may retain the same thread id and machine. Old Goal
+   // reads must not apply to the corrected non-Codex identity.
+   assert.equal(await page.evaluate(()=>isCodexThread({id:selectedThread.id})),false,'unknown provider has no native Goal capability');
+   for(const provider of ['claude','gemini'])for(const status of [200,404]){
+    let release,entered;const held=new Promise(r=>release=r),seen=new Promise(r=>entered=r);
+    const pattern='**/api/codex/threads/*/goal*';
+    await page.route(pattern,async route=>{entered();await held;await route.fulfill({status,json:status===200?{goal:{objective:'STALE CODEX GOAL',status:'active'}}:{detail:'Not found'}})});
+    await page.evaluate(()=>{window.providerRead=refreshThreadGoal(selectedThread.id)});await seen;
+    await page.evaluate(provider=>{selectedThread={...selectedThread,provider,goal:null};renderGoalCard(null);composeError('当前后端自己的错误')},provider);
+    release();await page.evaluate(()=>window.providerRead);
+    assert.equal(await page.locator('#goalCard').isVisible(),false);
+    assert.equal(await page.locator('#composeError').innerText(),'当前后端自己的错误');
+    assert.equal(await page.evaluate(()=>selectedThread.goal),null);
+    await page.unroute(pattern);
+    let requests=0;await page.route(pattern,route=>{requests++;return route.abort()});
+    await page.evaluate(async()=>{await refreshThreadGoal(selectedThread.id);selectedThread.provider=undefined;await refreshThreadGoal(selectedThread.id)});
+    assert.equal(requests,0,'non-Codex and unknown identities never read Goal');await page.unroute(pattern);
+    await page.evaluate(()=>{selectedThread.provider='codex'});
+    await page.evaluate(()=>refreshThreadGoal(selectedThread.id));
+   }
    await page.locator('#reply').fill('保留我的普通消息草稿');
-   await command({op:'state',running:true});await page.click('#goalRefreshBtn');
+   await command({op:'state',running:true});await refreshGoal(page);
    await page.waitForFunction(()=>document.querySelector('#goalRuntimeText').textContent.includes('运行中'));
    const before=await command({op:'peek'});
    await page.click('#goalToggleBtn');await page.waitForFunction(()=>!document.querySelector('#goalToggleBtn').disabled);
    assert.match(await page.locator('#composeError').innerText(),/执行|占用/);
    assert.equal((await command({op:'peek'})).starts,before.starts);
    assert.equal(await page.locator('#reply').inputValue(),'保留我的普通消息草稿');
-   await command({op:'state',running:false});await page.click('#goalRefreshBtn');
+   await command({op:'state',running:false});await refreshGoal(page);
    await page.waitForFunction(()=>document.querySelector('#goalRuntimeText').textContent.includes('空闲'));
    await page.click('#goalEditBtn');await page.locator('#goalDialog[open]').waitFor();
    await page.locator('#goalObjective').fill('我的编辑草稿 '+width);
@@ -66,14 +87,16 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    let legacyPosts=0;
    await page.route(pattern,async route=>{if(route.request().method()==='POST'){legacyPosts++;return route.abort()}return route.fulfill({json:{goal:{objective:'旧桥接',status:'active'}}})});
    await page.click('#goalToggleBtn');await page.locator('#composeError').filter({hasText:'升级桥接'}).waitFor();assert.equal(legacyPosts,0);await page.unroute(pattern);
-   await command({op:'state',cache_warning:true});await page.click('#goalRefreshBtn');
+   await command({op:'state',cache_warning:true});await refreshGoal(page);
+   await page.waitForFunction(()=>document.querySelector('#goalRuntimeText').textContent.includes('缓存目标'));
+   if(!await page.locator('#goalDetails').isVisible())await page.locator('#goalObjectiveText').click();
    await page.locator('#goalRuntimeText').filter({hasText:'缓存目标'}).waitFor();
    await page.click('#goalToggleBtn');await page.locator('#composeError').filter({hasText:'缓存目标'}).waitFor();
    const runtimeBox=await page.locator('#goalRuntimeText').boundingBox();assert(runtimeBox.x>=0&&runtimeBox.x+runtimeBox.width<=width+1);
    await page.screenshot({path:'artifacts/goal-runtime-warning-'+width+'.png'});
    await command({op:'state',cache_warning:false});
    // An old refresh begun during the POST must not roll the committed card back.
-   await command({op:'state',status:'paused'});await page.click('#goalRefreshBtn');
+   await command({op:'state',status:'paused'});await refreshGoal(page);
    await page.waitForFunction(()=>document.querySelector('#goalToggleBtn').dataset.nextStatus==='active');
    let unlockPost,unlockRead,postSeen,readSeen;
    const postGate=new Promise(r=>unlockPost=r),readGate=new Promise(r=>unlockRead=r),postEntered=new Promise(r=>postSeen=r),readEntered=new Promise(r=>readSeen=r);
@@ -83,13 +106,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     if(writing&&!heldRead){heldRead=true;const response=await route.fetch();readSeen();await readGate;return route.fulfill({response})}
     return route.continue();
    });
-   await page.click('#goalToggleBtn');await postEntered;await page.click('#goalRefreshBtn');await readEntered;
+   await page.click('#goalToggleBtn');await postEntered;await refreshGoal(page);await readEntered;
    unlockPost();await page.waitForFunction(()=>goalPending.size===0&&document.querySelector('#goalStatusPill').dataset.status==='active');
    const oldRead=page.waitForResponse(response=>response.request().method()==='GET'&&response.url().includes('/goal'));
    unlockRead();await (await oldRead).finished();await page.evaluate(()=>new Promise(requestAnimationFrame));
    assert.equal(await page.locator('#goalStatusPill').getAttribute('data-status'),'active');await page.unroute(pattern);
    // A late accepted operation belongs to the old context, including its feedback.
-   await command({op:'state',status:'paused'});await page.click('#goalRefreshBtn');
+   await command({op:'state',status:'paused'});await refreshGoal(page);
    await page.waitForFunction(()=>document.querySelector('#goalToggleBtn').dataset.nextStatus==='active');
    let releasePost,accepted;const hold=new Promise(r=>releasePost=r),saved=new Promise(r=>accepted=r);
    await page.route(pattern,async route=>{if(route.request().method()!=='POST')return route.continue();const response=await route.fetch();accepted();await hold;await route.fulfill({response})});

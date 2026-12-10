@@ -143,7 +143,7 @@ class GoalControl:
                     if 'active writer' in str(exc).lower() or 'thread-store conflict' in str(exc).lower():
                         actual['runtime'] = {**actual['runtime'], 'writer_busy': True}
                         return finish(409, {**actual, 'started': False, 'code': 'goal_writer_busy',
-                            'error': '原生窗口仍持有本会话写入者，当前不能修改Goal。请刷新、等待占用释放后手动重试；任务和队列未取消。'})
+                            'error': '原生接口报告写入冲突，占用来源未确认；已回读可用状态，未额外启动。请先在原生客户端核对该会话；若回合已空闲，可手动切离该会话后回到这里刷新并重试，是否释放需以实际结果为准。任务和队列未取消。'})
                     if self._matches(request, actual):
                         return finish(200, {**actual, 'started': False, 'reconciled': True, 'needs_start_confirmation': request['start'],
                             'note': '原生响应未确认，但回读目标已符合请求；未额外启动，请核对后明确选择继续。'})

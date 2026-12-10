@@ -1188,22 +1188,27 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .forward-package-asset[data-omitted="true"]{opacity:.65}
 #forwardError:empty,#inboxError:empty{display:none}
 /* Native Codex /goal card, slash command menu, attached mentions, and Plugins search dialog */
-.goal-card{display:flex;flex-direction:column;gap:6px;margin:8px max(16px,calc((100% - var(--chat-max))/2)) 0;padding:10px 14px;border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-sm);flex:none}
+.goal-card{width:100%;max-width:var(--chat-max);box-sizing:border-box;flex:none;margin:0 auto 6px;padding:2px 4px;border:1px solid var(--line-strong);border-radius:14px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .goal-card.hidden{display:none}
-.goal-card-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.goal-pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--accent-soft);color:var(--on-accent-soft)}
+.goal-card-top{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:nowrap}
+.goal-pill{display:inline-flex;align-items:center;gap:3px;flex:none;white-space:nowrap;padding:2px 4px;border-radius:8px;font-size:11px;font-weight:600;background:var(--accent-soft);color:var(--on-accent-soft)}
+.goal-pill svg{width:12px;height:12px;flex:none}
 .goal-pill[data-status="active"]{background:var(--ok-soft);color:var(--ok)}
-.goal-pill[data-status="active"]::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok-dot);animation:stream-pulse 1.2s ease-in-out infinite}
-.goal-pill[data-status="paused"]{background:var(--warn-soft);color:var(--warn)}
-.goal-pill[data-status="blocked"],.goal-pill[data-status="usageLimited"],.goal-pill[data-status="budgetLimited"]{background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-line)}
-.goal-stats{font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
-.goal-objective{white-space:pre-wrap;font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.goal-card.expanded .goal-objective{-webkit-line-clamp:unset}
-#goalRuntimeText{white-space:normal;overflow-wrap:anywhere;margin-left:0}
-.goal-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.goal-actions button{min-height:30px;padding:4px 10px;font-size:12px;border-radius:10px}
-.goal-actions .goal-clear{color:#c5221f;border-color:transparent;background:transparent}
-.goal-actions .goal-clear:hover{background:var(--surface-hover)}
+.goal-pill[data-status="paused"],.goal-pill[data-status="blocked"],.goal-pill[data-status="usageLimited"],.goal-pill[data-status="budgetLimited"]{background:var(--warn-soft);color:var(--warn)}
+.goal-objective{display:flex;align-items:center;gap:3px;flex:1;min-width:44px;min-height:44px;padding:0;border:0;border-radius:8px;background:transparent;box-shadow:none;color:var(--ink);text-align:left;font-size:12px}
+#goalSummaryText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.goal-objective svg{width:12px;height:12px;flex:none}
+.goal-card.expanded .goal-objective svg{transform:rotate(180deg)}
+.goal-actions{display:flex;align-items:center;gap:0;flex:none;flex-wrap:nowrap}
+.goal-actions button,#goalRefreshBtn{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;min-width:44px;min-height:44px;padding:10px;border:0;box-shadow:none;border-radius:10px;background:transparent;color:var(--ink-2)}
+.goal-actions button.hidden{display:none}
+.goal-actions svg,#goalRefreshBtn svg{width:20px;height:20px;pointer-events:none}
+.goal-actions .goal-clear{color:var(--warn)}
+.goal-actions button:hover,#goalRefreshBtn:hover,.goal-objective:hover{background:var(--surface-hover)}
+.goal-details{padding:8px;max-height:min(40vh,320px);overflow:auto;border-top:1px solid var(--line)}
+.goal-details[hidden]{display:none}
+#goalFullObjective{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.5;color:var(--ink)}
+.goal-stats{font-size:12px;color:var(--muted);white-space:normal;overflow-wrap:anywhere;margin:8px 0 0}
 .slash-menu{display:flex;flex-direction:column;gap:4px;margin-bottom:8px;padding:6px;border:1px solid var(--line-strong);border-radius:16px;background:var(--card);box-shadow:var(--shadow-md);max-height:240px;overflow:auto}
 .slash-menu.hidden{display:none}
 .slash-item{min-height:48px;display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border:0;border-radius:12px;background:transparent;color:var(--ink);text-align:left;cursor:pointer}
@@ -1363,12 +1368,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   </aside>
   <main class="chat">
     <header class="chat-head"><button id="back" class="secondary back" type="button">‹ 会话</button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel">最近</span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></header>
-    <section id="goalCard" class="goal-card hidden" aria-label="原生 Codex 目标">
-      <div class="goal-card-top"><span id="goalStatusPill" class="goal-pill"></span><span id="goalStats" class="goal-stats"></span></div>
-      <div id="goalObjectiveText" class="goal-objective"></div>
-      <div id="goalRuntimeText" class="goal-stats" role="status"></div>
-      <div class="goal-actions"><button id="goalEditBtn" class="secondary" type="button">修改目标</button><button id="goalToggleBtn" class="secondary" type="button">暂停</button><button id="goalContinueBtn" class="secondary hidden" type="button">继续推进</button><button id="goalRefreshBtn" class="secondary" type="button">刷新状态</button><button id="goalClearBtn" class="secondary goal-clear" type="button">清除</button></div>
-    </section>
+
     <div id="forwardSelectionBar" class="hidden" role="region" aria-label="选择要转发的消息"><span id="forwardSelectionCount" aria-live="polite"></span><button id="forwardSelectionCancel" class="secondary" type="button">取消多选</button><button id="forwardSelectionNext" class="primary" type="button">选好了，下一步</button></div>
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
     <button id="jumpBottom" class="jump-bottom hidden" type="button" aria-label="回到底部查看最新消息">↓ 回到最新</button>
@@ -1380,7 +1380,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       <div id="composeError" class="compose-error hidden" role="alert"></div><div id="queuedInstructions" class="queued-instructions hidden" aria-label="排队中的指令" aria-live="polite"></div>
       <div id="slashMenu" class="slash-menu hidden" role="listbox" aria-label="会话快捷指令"></div>
       <div id="attachedMentions" class="attached-mentions hidden" aria-label="已引用的插件"></div>
-      <div id="imageAttachments" class="image-attachments hidden" aria-label="待发送附件"></div><div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
+      <div id="imageAttachments" class="image-attachments hidden" aria-label="待发送附件"></div>
+      <section id="goalCard" class="goal-card hidden" aria-label="原生 Codex 目标">
+        <div class="goal-card-top"><span id="goalStatusPill" class="goal-pill" role="status"></span><button id="goalObjectiveText" class="goal-objective" type="button" aria-label="查看目标详情" aria-expanded="false" aria-controls="goalDetails"><span id="goalSummaryText"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><div class="goal-actions"><button id="goalEditBtn" class="secondary " type="button" aria-label="修改目标" title="修改目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="goalToggleBtn" class="secondary " type="button" aria-label="暂停目标" title="暂停目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg></button><button id="goalContinueBtn" class="secondary hidden" type="button" aria-label="继续推进目标" title="继续推进目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l11 7-11 7Z"/></svg></button><button id="goalClearBtn" class="secondary goal-clear" type="button" aria-label="清除目标" title="清除目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button></div></div>
+        <div id="goalDetails" class="goal-details" role="region" aria-label="目标详情" hidden><div id="goalFullObjective"></div><div id="goalStats" class="goal-stats"></div><div id="goalRuntimeText" class="goal-stats" role="status"></div><button id="goalRefreshBtn" class="secondary " type="button" aria-label="刷新目标状态" title="刷新目标状态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M18 18A8 8 0 0 1 4 12"/></svg></button></div>
+      </section>
+      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
       <select id="modelSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="" disabled>读取模型…</option></select>
       <div class="hint" id="jobStatus">可以用手机输入法的语音输入；发送前会显示确认。</div>
     </div>
@@ -1796,6 +1801,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // several tools and remembers the list. The CLI never reads that list, so a choice made on the desktop page cannot pull it over.
   try{activeProvider=localStorage.getItem('workanywhere-provider')||'claude'}catch{}
   let selectedProviders=new Set(),providersInitialized=false;
+  const closedThreadDrafts=new Map();
   try{
     const savedList=JSON.parse(localStorage.getItem('workanywhere-providers')||'null');
     if(Array.isArray(savedList)&&savedList.length){
@@ -1951,6 +1957,14 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
           }else{
             selectedProviders.add(provider.id);
           }
+          // Removing a backend closes its session; its draft belongs to that machine/thread.
+          if(selectedThread&&!selectedProviders.has(selectedThread.provider)){
+            closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);
+            historyVersion++;selectedThread=null;selectedProject=null;
+            pendingNewJobId=null;pendingNewThreadId=null;
+            sessionStorage.removeItem(machineKey('working996-thread'));
+            resetChatPane();renderGoalCard(null);composeError('');
+          }
           activeProvider=[...selectedProviders][0]||provider.id;
           saveProviderChoices();
           workspaceFingerprint='';
@@ -1960,10 +1974,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         bar.append(button);
       }
     }
-    configureProvider({provider:selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider)});
+    configureProvider({provider:selectedThread?selectedThread.provider:(workspaceProvider==='multi'?activeProvider:workspaceProvider)});
   }
   function configureProvider(data){
-    agentName=providerNames[data.provider]||'Codex';showUsage(data.provider);
+    agentName=providerNames[data.provider]||'后端身份待确认';showUsage(data.provider);
     document.title=cliMode()&&!selectedThread?'Work Anywhere':'Work Anywhere · '+agentName;if(cliMode()&&!$('shell').classList.contains('chat-open'))$('threadProject').textContent='从左侧打开一条会话';
     $('projects').setAttribute('aria-label',cliMode()?'项目和会话':agentName+' 项目和会话');
     $('newDialog').querySelector('h2').textContent=(cliBridge()?'新建会话':cliMode()?'新建任务':'新建 '+agentName+' 任务')+(multiMachine()?' · '+machineLabel():'');$('newReview').textContent=cliBridge()?'创建':cliMode()?'开始执行':'核对任务';$('newToolField').classList.toggle('hidden',!cliMode());$('newModelField').classList.toggle('hidden',!cliMode());
@@ -2010,7 +2024,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   // long draft gives it (the fixed 140px covered a tall draft). The desktop workspace keeps its fixed place.
   function placeJumpButton(){
     const button=$('jumpBottom'),viewport=$('history');
-    if(!cliBridge()){button.style.bottom='';return}
+    if(!cliBridge()&&$('goalCard').classList.contains('hidden')){button.style.bottom='';return}
     button.style.bottom=Math.round(viewport.parentElement.getBoundingClientRect().bottom-viewport.getBoundingClientRect().bottom+12)+'px';
   }
   function scrollToBottom(smooth=false){
@@ -2033,7 +2047,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('jumpBottom').onclick=()=>scrollToBottom(true);
   // Staying at the bottom is a state, not a one-off scroll: the composer or a warning above it resizes the viewport,
   // and fonts or folded rows change heights, all after the last scrollToBottom().
-  const bottomPin=new ResizeObserver(()=>{if(stickToBottom)scrollToBottom(false);else if(cliBridge())placeJumpButton()});
+  const bottomPin=new ResizeObserver(()=>{if(stickToBottom)scrollToBottom(false);else placeJumpButton()});
   for(const id of ['history','messages','live'])bottomPin.observe($(id));
 
   function splitStableMarkdown(text){
@@ -2240,7 +2254,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     item.dataset.role=role;
     item.dataset.phase=phase||'';
     const label=item.querySelector('.role'),body=item.querySelector('.message-body');
-    if(label){label.hidden=!streaming&&phase==='commentary';label.textContent=(!streaming&&phase==='commentary')?'':({user:'你',assistant:agentName,command:'命令输出',system:'状态',approval:'需要你批准'})[role]||role}
+    if(label){label.hidden=!streaming&&phase==='commentary';label.textContent=(!streaming&&phase==='commentary')?'':({user:'你',assistant:selectedThread?(providerNames[selectedThread.provider]||'后端身份待确认'):agentName,command:'命令输出',system:'状态',approval:'需要你批准'})[role]||role}
     if(label&&phase==='question_reply_unrecognized')label.textContent='未确认内部问答的关联或格式，以下保留原文。';
     item._rawText=text;
     const shown=displayText===null?text:displayText;
@@ -2634,6 +2648,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     return match?'GPT-'+match[1]+'-'+match[2][0].toUpperCase()+match[2].slice(1).toLowerCase():name;
   }
   function fillModels(select,value){
+    if(selectedThread&&!Object.hasOwn(providerNames,selectedThread.provider)){
+      select._pickerFingerprint=null;select.replaceChildren(new Option('后端身份待确认',''));return;
+    }
     const scoped=(modelList||[]).filter(m=>!m.provider||m.provider===(selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider)));
     const extra=value&&!(modelList||[]).some(m=>m.id===value)?value:'';
     const fp=JSON.stringify([!value,scoped.map(m=>[m.id,m.name]),extra]);
@@ -2739,10 +2756,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   const modelMenuOpen=()=>!$('modelMenu').classList.contains('hidden');
   function syncModelButton(){
     const select=$('modelSelect'),value=select.value,name=value?(select.selectedOptions[0]?.textContent||value):(modelList?'默认模型':'读取模型…');
-    const provider=selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider),icon=$('modelButtonIcon');
-    syncSpeed($('threadSpeed'),provider,value);const label=name;
+    const provider=selectedThread?selectedThread.provider:(workspaceProvider==='multi'?activeProvider:workspaceProvider),icon=$('modelButtonIcon');
+    syncSpeed($('threadSpeed'),provider,value);const label=selectedThread&&!Object.hasOwn(providerNames,provider)?'后端身份待确认':name;
     $('modelButtonLabel').textContent=label;$('modelButton').setAttribute('aria-label','当前模型 '+label+'，点击切换');
-    if(icon.dataset.icon!==provider){icon.dataset.icon=provider;icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+(providerIcons[provider]||providerIcons.codex)+'</svg>'}
+    if(icon.dataset.icon!==provider){icon.dataset.icon=provider;icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+(providerIcons[provider]||'')+'</svg>'}
     if(modelMenuOpen())renderModelOptions();
   }
   function renderModelOptions(){
@@ -2853,6 +2870,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renderSidebar();renderMachineSwitch();
   }
   function renderActivity(){
+    if(selectedThread)for(const label of document.querySelectorAll('#messages .bubble.assistant > .role,#live .bubble.assistant > .role'))label.textContent=providerNames[selectedThread.provider]||'后端身份待确认';
     // Renaming follows the bridge's capability; older desktop bridges retain their existing controls.
     $('forkThread').hidden=cliBridge()||!selectedThread||!['codex','gemini',undefined,null].includes(selectedThread.provider);
     $('deleteThread').hidden=cliBridge()||!selectedThread||!['codex','gemini',undefined,null].includes(selectedThread.provider);
@@ -2861,7 +2879,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renderQueuedInstructions();
     const running=selectedThread&&isRunning(selectedThread),queued=selectedThread?.queued_count||0;
     const awaiting=Boolean(selectedThread&&formNotices[machineKey('form:'+selectedThread.id)]),approval=selectedThread?.approvals_pending>0;
-    const gStat=selectedThread?.goal?.status;const gText=gStat==='active'?'目标推进中':gStat==='paused'?'目标已暂停':gStat==='blocked'?'目标阻塞':'';
+    const gStat=isCodexThread(selectedThread)?selectedThread.goal?.status:null;const gText=gStat==='active'?'目标推进中':gStat==='paused'?'目标已暂停':gStat==='blocked'?'目标阻塞':'';
     $('threadActivity').textContent=approval?'等你批准':awaiting?'待回答':(selectedThread?.runtime_phase==='waiting'?'等待执行':(running?'运行中':gText)+(queued?((running||gText)?' · ':'')+'排队 '+queued:''));
     $('threadActivity').classList.toggle('hidden',!approval&&!awaiting&&!running&&!queued&&!gText);
     refreshComposerMode();scheduleFoldCommands();
@@ -2957,9 +2975,9 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   const archivedSuffix=' · 已归档';
   // The tool that ran a session, as a small labelled icon.
   function providerBadge(project,thread){
-    const provider=thread.provider||project.provider||(workspaceProvider==='multi'?'codex':workspaceProvider),brand=document.createElement('span');
-    brand.className='thread-provider';brand.dataset.provider=provider;brand.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(providerIcons[provider]||providerIcons.codex)+'</svg>';
-    brand.title=providerNames[provider]||'Codex';brand.setAttribute('aria-label',brand.title);brand.setAttribute('role','img');return brand;
+    const provider=thread.provider,brand=document.createElement('span');
+    brand.className='thread-provider';brand.dataset.provider=provider;brand.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(providerIcons[provider]||'')+'</svg>';
+    brand.title=providerNames[provider]||'后端身份待确认';brand.setAttribute('aria-label',brand.title);brand.setAttribute('role','img');return brand;
   }
   function threadButton(project,thread,showProject=false,toolIcon=false,time=activityTime(thread)){
     const button=document.createElement('button'),name=document.createElement('span'),archived=(thread.title||'').endsWith(archivedSuffix);
@@ -3365,12 +3383,13 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   let hydratedFromSwr=false,bootHistory=null;
   function tagMachineProjects(mId,data){
-    const wsProv=data?.provider||'codex',sourceId=normalizeSourceMachine(mId||data?.machine||'');
+    const inheritProvider=(value,fallback)=>value==null||value===''?fallback:Object.hasOwn(providerNames,value)?value:undefined;
+    const wsProv=inheritProvider(data?.provider),sourceId=normalizeSourceMachine(mId||data?.machine||'');
     if(typeof data?.device==='string'&&data.device.trim())machineDeviceLabels.set(sourceId,data.device);
     const devLabel=knownSourceMachineLabel(sourceId,data?.device||'');
     return (data?.projects||[]).map(p=>{
-      const prov=p.provider||(wsProv==='multi'?'codex':wsProv);
-      const threads=(p.threads||[]).map(t=>({...t,provider:t.provider||prov,_machine:mId,_sourceMachine:sourceId,_machineLabel:devLabel}));
+      const prov=inheritProvider(p.provider,wsProv);
+      const threads=(p.threads||[]).map(t=>({...t,provider:inheritProvider(t.provider,prov),_machine:mId,_sourceMachine:sourceId,_machineLabel:devLabel}));
       return {...p,provider:prov,_machine:mId,_sourceMachine:sourceId,_machineLabel:devLabel,_workspaceProvider:wsProv,_desktopUi:Boolean(data?.desktop_ui),_canManageProjects:Boolean(data?.can_manage_projects),threads};
     });
   }
@@ -3741,10 +3760,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         setConnection(machineName?machineName+' 已连接':'电脑已连接','online');
         renderMachineSwitch();
       }
-      const prevStatus=selectedThread?.status?.type,prevUpdated=selectedThread?activityTime(selectedThread):0,prevApprovals=selectedThread?.approvals_pending||0;
+      const prevProvider=selectedThread?.provider,prevStatus=selectedThread?.status?.type,prevUpdated=selectedThread?activityTime(selectedThread):0,prevApprovals=selectedThread?.approvals_pending||0;
       const remembered=sessionStorage.getItem(machineKey('working996-thread')),found=findThread(selectedThread?.id||remembered);
       if(found){
-        selectedProject=found.project;selectedThread=found.thread;
+        selectedProject=found.project;selectedThread=found.thread;configureProvider({provider:selectedThread.provider});
         if(background||hydratedFromSwr){$('threadTitle').textContent=found.thread.title;renderThreadSubtitle()}
         if($('shell').classList.contains('chat-open')){
           const nowUpdated=activityTime(found.thread),nowStatus=found.thread.status?.type;
@@ -3757,6 +3776,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(changed||!background)renderSidebar();
       else if($('activityDialog').open)renderActivityPopup(true);
       if(!background&&found){if(hydratedFromSwr){hydratedFromSwr=false;startEvents();void loadModels();const early=bootHistory;bootHistory=null;await (early||loadHistory(false,true))}else await showThread(false)}
+      if(background&&found&&prevProvider!==found.thread.provider)await showThread(false);
       if(changed||!background)refreshNewProjects();
       void prefetchRecent();
     }catch(error){
@@ -3780,13 +3800,16 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     pendingNewJobId=null;pendingNewThreadId=null;selectedProject=project;selectedThread=thread;sessionStorage.setItem(machineKey('working996-thread'),thread.id);$('shell').classList.add('chat-open');highlightActiveThread(thread.id);if(cliMode())renderBackLabel();await showThread()}
   async function showThread(clearDraft=true){
     if(!selectedThread)return;
-    configureProvider({provider:selectedThread.provider||selectedProject?.provider||workspaceProvider});
+    configureProvider({provider:selectedThread.provider});
     historyVersion++;startEvents();renderActivity();clearAttachedMentions();renderGoalCard(selectedThread.goal||null);void refreshThreadGoal(selectedThread.id);void loadCapabilities(false);
     refreshModelPicker();void loadModels();
     $('shell').classList.add('chat-open');$('threadTitle').textContent=selectedThread.title;
     $('threadProject').textContent=threadSubtitle(selectedProject,selectedThread,'自动同步中');
     $('empty').classList.add('hidden');$('composerWrap').classList.remove('hidden');
-    composeError('');if(clearDraft){$('reply').value='';resizeReply()}
+    composeError('');if(clearDraft){
+      const key=accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id;
+      $('reply').value=closedThreadDrafts.get(key)||'';closedThreadDrafts.delete(key);resizeReply();
+    }
     const failed=clearDraft&&failedSends.get(currentMachine+'\0'+selectedThread.id);
     if(failed){failedSends.delete(currentMachine+'\0'+selectedThread.id);$('reply').value=failed.text;resizeReply();composeError(failed.error)}
     renderImageAttachments();refreshComposerMode();// the box was just cleared or refilled, and an empty box on a running session offers 停止
@@ -4412,7 +4435,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('activityDialog').addEventListener('click',event=>{if(event.target!==$('activityDialog'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()});
   $('older').onclick=()=>loadHistory(true);$('refresh').onclick=()=>loadProjects(false);$('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
   // Going back to the list closes the conversation, so a later refresh or page reload stays on the list.
-  function leaveThread(){cancelRewrite();selectedThread=null;sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
+  function leaveThread(){cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;renderGoalCard(null);composeError('');sessionStorage.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
   $('newButton').onclick=()=>{if(cliMode()){newTool=workspaceTools.includes(activeProvider)?activeProvider:(workspaceTools[0]||null);newRoot=selectedThread?selectedProject?.root||null:null;$('newModel').value='';newError(projects.length||!$('manageProjects').classList.contains('hidden')?'':'电脑尚未连接');fillNewDialog();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal();return}if(!visibleProjects().length){alert('电脑尚未连接');return}refreshNewProjects();const list=visibleProjects().filter(p=>!p.plain_chat);if(list.length)$('newProject').value=list.some(p=>projectOptionKey(p)===projectOptionKey(selectedProject))?projectOptionKey(selectedProject):projectOptionKey(list[0]);configureProvider({provider:workspaceProvider==='multi'?activeProvider:workspaceProvider});$('newDialog').showModal()};
   $('newClear').onclick=()=>{if($('newReview').disabled)return;const field=newField();field.value='';newError('');field.focus()};
   let projectMode='create', directoryPath='', directoryVersion=0, projectTargetMachine='';
@@ -4899,7 +4922,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         projectId:request.projectId||selectedProject?.id,editor,editorText:$(editor)?.value??request.text};}
 
     const target=request.kind==='new'?{provider:projects.find(p=>p.id===request.projectId)?.provider}:findThread(request.threadId)?.thread||selectedThread;
-    request.speedChoice=speedPayload(target?.provider,request.model||target?.model);
+    if(!Object.hasOwn(providerNames,target?.provider))throw new Error('会话后端身份尚未确认，请刷新会话后重试；消息未发送。');
+    request.speedChoice=speedPayload(target.provider,request.model||target.model);
     if(request.kind==='reply'){
       request.priorUserIds=(threadCache.get(request.threadId)?.messages||[])
         .filter(item=>item.role==='user'&&!item.pending&&item.text===request.text).map(item=>item.id);
@@ -6369,7 +6393,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   const capabilitiesByMachine=new Map();
   let attachedMentions=[],slashItems=[],slashIndex=0,goalBusy=false,activePluginDetail=null;
   const GOAL_STATUS_LABELS={active:'目标推进中',paused:'目标已暂停',blocked:'已阻塞',usageLimited:'额度受限',budgetLimited:'已达预算',complete:'目标已完成'};
-  function isCodexThread(t=selectedThread){return Boolean(t&&['codex',undefined,null].includes(t.provider))}
+  function isCodexThread(t=selectedThread){return Boolean(t&&t.provider==='codex')}
   function currentCapabilities(){return capabilitiesByMachine.get(currentMachine)||null}
   async function loadCapabilities(force=false){
     const machine=currentMachine,epoch=machineEpoch;
@@ -6381,7 +6405,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       return data;
     }catch{return null}
   }
-  function formatGoalTokens(n){if(!n)return '0';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'K';return String(n)}
+  function formatGoalTokens(n){if(typeof n!=='number'||!Number.isFinite(n)||n<0)return null;if(n>=1e9)return (n/1e9).toFixed(2)+'B';if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'K';return String(n)}
   function formatGoalDuration(sec){sec=Math.max(0,Math.floor(sec||0));if(sec<60)return sec+'s';const m=Math.floor(sec/60),s=sec%60;if(m<60)return m+'m '+s+'s';return Math.floor(m/60)+'h '+(m%60)+'m'}
   function goalDisplayText(raw){
     if(typeof raw!=='string')return '';
@@ -6392,23 +6416,36 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(!wrapped)return raw;
     return lines.map(line=>line.replace(/\\$/, '').replace(/^(\s*)\\-\s/, '$1- ').replace(/^(\s*\d+)\\\.\s/, '$1. ')).join('\n').replace(/^\n|\n$/g,'');
   }
+  const goalIconPaths={"edit": "M15 5l4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z", "pause": "M8 6v12M16 6v12", "play": "M8 5l11 7-11 7Z", "clear": "M3 6h18M8 6V4h8v2M5 6l1 14h12l1-14M10 10v6M14 10v6", "refresh": "M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M18 18A8 8 0 0 1 4 12", "chevron": "M6 9l6 6 6-6", "alert": "M12 3 2 21h20ZM12 9v5M12 18h.01", "check": "M5 12l4 4L19 6"};
+  const goalIcon=name=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+goalIconPaths[name]+'"/></svg>';
+  let goalDetailsKey='';
+  function setGoalExpanded(expanded){
+    $('goalCard').classList.toggle('expanded',expanded);$('goalDetails').hidden=!expanded;
+    $('goalObjectiveText').setAttribute('aria-expanded',String(expanded));
+    $('goalObjectiveText').setAttribute('aria-label',expanded?'收起目标详情':'查看目标详情');
+  }
   function renderGoalCard(goal){
     goalBusy=goalPending.has(goalKey());
     const card=$('goalCard');
     if(!card)return;
-    if(!selectedThread||!isCodexThread(selectedThread)||!goal){card.classList.add('hidden');return}
+    if(!selectedThread||!isCodexThread(selectedThread)||!goal){card.classList.add('hidden');goalDetailsKey='';setGoalExpanded(false);return}
+    const identity=goalKey()+'|'+(goal.id||goal.created_at||'')+'|'+goal.objective;
+    if(identity!==goalDetailsKey){goalDetailsKey=identity;setGoalExpanded(false)}
     card.classList.remove('hidden');
     const st=goal.status||'active',pill=$('goalStatusPill');
     pill.dataset.status=st;
-    pill.textContent=GOAL_STATUS_LABELS[st]||st;
-    const budgetText=goal.token_budget?formatGoalTokens(goal.tokens_used)+' / '+formatGoalTokens(goal.token_budget)+' tokens':formatGoalTokens(goal.tokens_used)+' tokens';
-    $('goalStats').textContent=budgetText+' · 耗时 '+formatGoalDuration(goal.time_used_seconds);
-    $('goalObjectiveText').textContent=goalDisplayText(goal.objective);
-    const toggle=$('goalToggleBtn');
-    toggle.textContent=st==='active'?'暂停':'恢复推进';
+    const label=({active:'推进中',paused:'已暂停',blocked:'已阻塞',usageLimited:'额度受限',budgetLimited:'已达预算',complete:'已完成'})[st]||'待确认';
+    pill.innerHTML=goalIcon(st==='active'?'play':st==='paused'?'pause':st==='complete'?'check':'alert');pill.append(document.createTextNode(label));
+    pill.title=GOAL_STATUS_LABELS[st]||st;pill.setAttribute('aria-label',pill.title);
+    const used=formatGoalTokens(goal.tokens_used),budget=formatGoalTokens(goal.token_budget);
+    $('goalStats').textContent='累计用量：'+(used===null?'未提供':used+' tokens')+(goal.token_budget>0&&budget!==null?' · 预算 '+budget+' tokens':'')+(typeof goal.time_used_seconds==='number'?' · 耗时 '+formatGoalDuration(goal.time_used_seconds):'');
+    const objective=goalDisplayText(goal.objective);
+    $('goalSummaryText').textContent=objective.replace(/\s+/g,' ').trim();$('goalFullObjective').textContent=objective;
+    const toggle=$('goalToggleBtn'),toggleLabel=st==='active'?'暂停目标':'恢复目标推进';
+    toggle.innerHTML=goalIcon(st==='active'?'pause':'play');toggle.title=toggleLabel;toggle.setAttribute('aria-label',toggleLabel);
     toggle.dataset.nextStatus=st==='active'?'paused':'active';
     const state=goalStates.get(goalKey()),runtime=state?.runtime;
-    $('goalRuntimeText').textContent=(runtime?('当前回合：'+({running:'运行中',idle:'空闲',unknown:'待确认'}[runtime.state]||'待确认')+(runtime.pending?' · 有等待任务':'')+(runtime.writer_busy?' · 写入占用':'')):'当前回合：待刷新确认')+(state?.warning?' · '+state.warning:'');
+    $('goalRuntimeText').textContent=(runtime?('当前回合：'+({running:'运行中',idle:'空闲',unknown:'待确认'}[runtime.state]||'待确认')+(runtime.pending?' · 有等待任务':'')+(runtime.writer_busy?' · 写入冲突待核对':'')):'当前回合：待刷新确认')+(state?.warning?' · '+state.warning:'');
     $('goalContinueBtn').classList.toggle('hidden',st!=='active'||runtime?.state!=='idle'||Boolean(runtime?.pending));
     $('goalContinueBtn').disabled=goalBusy;
     $('goalEditBtn').disabled=goalBusy;toggle.disabled=goalBusy;$('goalClearBtn').disabled=goalBusy;
@@ -6416,8 +6453,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   const goalPending=new Map(),goalStates=new Map(),goalReadVersions=new Map(),goalRetries=new Map();
   let goalDialogContext=null,goalDialogGeneration=0;
   function goalKey(machine=currentMachine,tid=selectedThread?.id){return machine+'|'+tid}
-  function goalContext(){return {machine:currentMachine,tid:selectedThread?.id,epoch:machineEpoch,key:goalKey()}}
-  function goalCurrent(ctx){return ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id}
+  function goalContext(){return {machine:currentMachine,tid:selectedThread?.id,provider:selectedThread?.provider,epoch:machineEpoch,key:goalKey()}}
+  function goalCurrent(ctx){return ctx.provider==='codex'&&isCodexThread(selectedThread)&&ctx.provider===selectedThread.provider&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread.id}
   function goalApply(ctx,data){
     if(!goalCurrent(ctx))return;
     goalReadVersions.set(ctx.key,(goalReadVersions.get(ctx.key)||0)+1);
@@ -6478,7 +6515,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(dialog&&goalDialogContext===dialog){$('goalSave').disabled=false;$('goalSave').textContent='保存目标';$('goalClose').disabled=false;$('goalCancel').disabled=false}
     }
   }
-  $('goalObjectiveText').onclick=()=>$('goalCard').classList.toggle('expanded');
+  $('goalObjectiveText').onclick=()=>setGoalExpanded(!$('goalCard').classList.contains('expanded'));
   $('goalRefreshBtn').onclick=()=>{if(selectedThread)void refreshThreadGoal(selectedThread.id)};
   $('goalEditBtn').onclick=()=>openGoalDialog();
   $('goalToggleBtn').onclick=()=>mutateGoal({status:$('goalToggleBtn').dataset.nextStatus||'paused',start:$('goalToggleBtn').dataset.nextStatus==='active',model:$('modelSelect').value||undefined});
