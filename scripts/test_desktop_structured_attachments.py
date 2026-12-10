@@ -1,5 +1,6 @@
 """Desktop attachment queue/history/resource integration; synthetic IPC receipts, no live chats/models."""
 import json
+import os
 import base64
 from pathlib import Path
 import urllib.error
@@ -152,16 +153,40 @@ def browser_fixture():
         api.relays.items['device']['local_port']=desktop.fixture.server.server_port
         bridge.JOBS.clear()
         for path in bridge.QUEUE_DIR.glob('*.json'):path.unlink()
+        navigation = os.environ.get('QUEUE_NAVIGATION_TEST') == '1'
+        original_history = bridge.history
+        def navigation_history(thread_id, cursor, limit=20, **kwargs):
+            if navigation and thread_id == OTHER:
+                return {'messages': [{'id': 'other-fixture', 'role': 'assistant', 'text': 'Independent navigation fixture'}], 'next_cursor': None}
+            return original_history(thread_id, cursor, limit, **kwargs)
+        if navigation:
+            from http.server import BaseHTTPRequestHandler
+            class OfflineMachine(BaseHTTPRequestHandler):
+                def log_message(self, *args): pass
+                def do_GET(self):
+                    body = b'{"error":"Synthetic offline machine","online":false,"projects":[]}'
+                    self.send_response(503)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            offline = api.start(OfflineMachine)
+            workspace = api.root / 'workspaces.json'
+            data = json.loads(workspace.read_text(encoding='utf-8'))
+            other = {**data['alice']['machines'][0], 'id': 'other', 'label': 'Offline fixture', 'bridge_port': offline.server_port}
+            data['alice']['machines'].append(other)
+            workspace.write_text(json.dumps(data), encoding='utf-8')
         original_run=bridge.run_turn
         # POST's background dispatcher must never reach the real desktop pipe in this fixture.
         for name,value in [('run_turn',lambda *args:None),
+                           ('history',navigation_history),
                            ('model_catalog',lambda:{'models':[{'id':'default','name':'Synthetic Codex','provider':'codex'}]}),
                            ('get_projects_snapshot',lambda:{'provider':'codex','desktop_ui':True,'device':'Synthetic desktop',
                             'image_paste':True,'file_attachments':True,'attachment_schema':1,'image_delivery':'file_tool',
                             'providers':[{'id':'codex','name':'Codex','ready':True}],
                             'projects':[{'id':'synthetic-project','name':'Synthetic project','provider':'codex','root':str(desktop.root),
                                          'threads':[{'id':THREAD,'title':'hello','provider':'codex','model':'default',
-                                                     'status':{'type':'idle'},'updated_at':1,'can_cancel_queued':True,'can_edit_queued':True}]}]})]:
+                                                     'status':{'type':'idle'},'updated_at':1,'can_cancel_queued':True,'can_edit_queued':True}]+([{'id':OTHER,'title':'Other isolated conversation','provider':'codex','status':{'type':'idle'},'updated_at':0}] if navigation else [])}]})]:
             item=patch.object(bridge,name,value);item.start();desktop.addCleanup(item.stop)
         caps=patch.object(bridge.codex_native,'probe_capabilities',return_value={});caps.start();desktop.addCleanup(caps.stop)
         picture=checkerboard_png()
@@ -181,7 +206,7 @@ def browser_fixture():
                 count+=1
             return count
         settle()
-        print(json.dumps({'port':api.api.server_address[1],'thread':THREAD,'asset':AID,'png':base64.b64encode(picture).decode(),
+        print(json.dumps({'port':api.api.server_address[1],'thread':THREAD,'other_thread':OTHER if navigation else None,'asset':AID,'png':base64.b64encode(picture).decode(),
                           'session':api.api_module.Handler.session_store.create('alice',False),'delivery':'file_tool',
                           'boundary':'real API/relay/storage; synthetic catalog and desktop IPC; no models'}),flush=True)
         for line in sys.stdin:
