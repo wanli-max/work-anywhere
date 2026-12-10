@@ -82,6 +82,26 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     await page.unroute(delayed);await page.click('#queueEditCancel');
     await page.evaluate(()=>{selectedThread=window.queueTestOriginal;machineEpoch=window.queueTestEpoch});
    }
+   // Cancelling a still-loading editor and reopening it must discard the old read.
+   let releaseOldRead,oldReadSeen,holdOldRead=true;
+   const oldReadGate=new Promise(resolve=>releaseOldRead=resolve),oldReadStarted=new Promise(resolve=>oldReadSeen=resolve);
+   await page.route(delayed,async route=>{
+    if(route.request().method()!=='GET'||!holdOldRead)return route.continue();
+    holdOldRead=false;const response=await route.fetch();oldReadSeen();await oldReadGate;await route.fulfill({response});
+   });
+   try{
+    await entry.click();await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('cancelled editor read was not observed')),7000);oldReadStarted.then(()=>{clearTimeout(timer);resolve()})});
+    await page.evaluate(()=>{window.cancelledQueueRead=queueEditState});
+    await page.click('#queueEditCancel');assert(!await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));
+    const previous=await read(),newText='取消读取后重新打开的新版本';
+    const revised=await context.request.post(editURL,{data:{thread_id:fixture.thread,version:previous.version,text:newText}});
+    assert.equal(revised.status(),200);const next=await revised.json();
+    await entry.click();await page.waitForFunction(text=>document.querySelector('#queueEditText').value===text&&!document.querySelector('#queueEditText').disabled,newText);
+    releaseOldRead();await page.waitForFunction(()=>window.cancelledQueueRead.loading===false);
+    assert.equal(await page.locator('#queueEditText').inputValue(),newText,'late cancelled read does not restore stale text');
+    assert.equal(await page.evaluate(()=>queueEditState.version),next.version,'new editor retains the fresh optimistic version');
+    await page.click('#queueEditCancel');
+   }finally{releaseOldRead();await page.unroute(delayed)}
    await page.evaluate(()=>selectedThread.can_edit_queued=false);await entry.click();
    assert(!await page.locator('#queueEditDialog').evaluate(dialog=>dialog.open));assert((await page.locator('#composeError').innerText()).includes('不支持编辑'));
    await page.evaluate(()=>selectedThread.can_edit_queued=true);
@@ -99,7 +119,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    }
    assert.deepEqual(errors,[]);await context.close();
   }
-  console.log('PASS queue edit real HTTP '+(standalone?'standalone Gemini':gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save and lost-response recovery');
+  console.log('PASS queue edit real HTTP '+(standalone?'standalone Gemini':gemini?'Gemini':desktop?'desktop':'CLI')+' 1280/390: save/cancel/Esc, persistence, '+(gemini?'plain text':'assets')+', conflict, single-save, lost-response and cancelled loading/reopen recovery');
  }catch(error){console.error(stderr.slice(-2500));throw error}
  finally{if(browser)await browser.close();child.stdin.end('{"op":"stop"}\n');await new Promise(resolve=>{if(child.exitCode!==null)return resolve();const timer=setTimeout(()=>{child.kill();resolve()},8000);child.once('exit',()=>{clearTimeout(timer);resolve()})})}
 })().catch(error=>{console.error(error);process.exitCode=1});
