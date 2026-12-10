@@ -80,5 +80,57 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(self.store.path('jontyhuang').read_text(), '{invalid')
 
 
+def browser_fixture():
+    from http.cookies import SimpleCookie
+    import os
+    import tempfile
+    from test_api_machines import MachineRoutingTests
+    case = MachineRoutingTests()
+    with tempfile.TemporaryDirectory(prefix='workanywhere-preferences-browser-') as home:
+        with patch.dict(os.environ, VOICEIDE_SESSIONS=str(Path(home) / 'sessions.sqlite3')):
+            case.setUp()
+        try:
+            case.use({'jontyhuang': {'machines': [case.machine('217'), case.machine('218')]}, 'bob': case.machine('218')})
+            for target in (case.b217, case.b218):
+                original = target.server.RequestHandlerClass
+                class MetadataHandler(original):
+                    def do_GET(self, desktop_ui=target.name == '218'):
+                        if self.path == '/projects':
+                            body = json.dumps({'provider': 'multi', 'desktop_ui': desktop_ui, 'device': 'Synthetic bridge',
+                                'providers': [{'id': 'claude', 'ready': True}], 'projects': []}).encode()
+                            self.send_response(200)
+                            self.send_header('Content-Type', 'application/json')
+                            self.send_header('Content-Length', str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                        else:
+                            super().do_GET()
+                target.server.RequestHandlerClass = MetadataHandler
+            base = case.app.Handler
+            class LabHandler(base):
+                def workspace(self):
+                    # Simulate the edge proxy's identity using test sessions only.
+                    cookies = SimpleCookie(self.headers.get('Cookie', ''))
+                    token = cookies['lab-session'].value if 'lab-session' in cookies else None
+                    user = self.session_store.user(token)
+                    entry = self.lookup_workspace(user) if user else None
+                    return (user, entry) if entry is not None else None
+                def log_message(self, *args):
+                    pass
+            case.api.RequestHandlerClass = LabHandler
+            tokens = {user: LabHandler.session_store.create(user, False) for user in ('jontyhuang', 'bob')}
+            print(json.dumps({'port': case.api.server_port, 'sessions': tokens}), flush=True)
+            for line in sys.stdin:
+                command = json.loads(line)
+                if command['op'] == 'stop':
+                    break
+                if command['op'] == 'reload-store':
+                    LabHandler.preference_store = PreferenceStore(LabHandler.preference_store.directory)
+                print(json.dumps({user: LabHandler.preference_store.get(user) for user in tokens}), flush=True)
+        finally:
+            case.tearDown()
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if '--browser-fixture' in sys.argv: browser_fixture()
+    else: unittest.main()
