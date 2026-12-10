@@ -372,6 +372,10 @@
     .message-attachments{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;max-width:100%}.message-asset{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;overflow-wrap:anywhere}.message-asset img{display:block;max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.message-asset-name,.message-asset-state{font-size:12px;line-height:1.5}.message-asset-state{color:var(--muted)}.message-asset button{align-self:flex-start;min-height:36px}.message-asset a{overflow-wrap:anywhere}
     .image-attachments{display:flex;gap:8px;padding:8px 12px;flex-wrap:wrap}.image-attachment{position:relative}.image-attachment img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--line-strong);background:var(--field-bg)}.image-attachment button{position:absolute;right:0;top:0;border:0;border-radius:50%;background:#222;color:white;width:24px;height:24px;padding:0}
     .attachment-picker{flex:none}.attachment-picker #attachmentAdd{width:32px;height:32px;min-height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:21px;line-height:1;touch-action:manipulation}.attachment-menu{position:fixed;z-index:200;width:210px;padding:6px;border:1px solid var(--line-strong);border-radius:14px;background:var(--card);box-shadow:0 8px 28px #0003}.attachment-menu button{display:block;width:100%;padding:10px 12px;border:0;border-radius:8px;background:transparent;color:var(--ink);text-align:left;font-size:14px}.attachment-menu button:focus-visible{outline:2px solid var(--accent)}.attachment-menu button:hover{background:var(--field-bg)}.attachment-menu button:disabled{opacity:.55}.attachment-menu small{display:block;padding:0 12px 7px;color:var(--muted);font-size:11px}
+    .image-attachment.attachment-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%;box-sizing:border-box;padding:10px 40px 10px 10px;border:1px solid var(--line-strong);border-radius:10px;min-height:44px}
+    .image-attachment.attachment-error>button:not(.attachment-retry){right:8px;top:8px}
+    .attachment-storage-warning{display:block;flex-basis:100%;max-width:240px;white-space:normal;font-size:12px;color:var(--muted)}
+    .file-attachment.attachment-error{flex-wrap:wrap}.file-attachment.attachment-error .file-info{flex-basis:100%}
     .image-attachments{max-height:180px;overflow-y:auto;align-items:flex-start;scrollbar-gutter:stable;overscroll-behavior:contain;border-bottom:1px solid var(--line-strong);margin-bottom:8px}.file-attachment{display:flex;align-items:center;gap:8px;max-width:100%;width:280px;box-sizing:border-box;padding:10px;border:1px solid var(--line-strong);border-radius:12px;background:var(--field-bg)}.file-info{min-width:0;flex:1}.file-info strong,.file-info small{display:block;overflow-wrap:anywhere;font-size:12px}.file-info small{color:var(--muted);margin-top:4px}.file-attachment>button{flex:none;min-width:32px;min-height:32px;border:0;background:transparent;color:var(--ink)}.image-attachment .attachment-retry{position:static;width:auto;padding:4px;height:auto;border-radius:6px}.attachment-menu{max-height:calc(100dvh - 24px);overflow-y:auto}
     .session-search:before{content:"";position:absolute;left:15px;top:50%;width:16px;height:16px;margin-top:-8px;background:var(--muted);pointer-events:none;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") center/16px no-repeat}
     #sessionSearch{width:100%;height:42px;padding:0 16px 0 40px;border:1px solid var(--search-border);border-radius:999px;background:var(--search-bg);color:var(--ink);font-size:14px;outline:0;appearance:none;-webkit-appearance:none;transition:border-color .15s,box-shadow .15s,background .15s}
@@ -4118,7 +4122,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(previousAttachmentUser!==data.user){
         // Bind this page's initial draft scope once; pending pickers/readers keep stable keys.
         if(!previousAttachmentUser)attachmentAccountScopes.set(data.user,'');
-        renderImageAttachments();refreshComposerMode();
+        renderImageAttachments();refreshComposerMode();startEvents(true);
       }
       // Only the first device initializes an account. The server atomically keeps the winner.
       if(data.revision===0){
@@ -4625,7 +4629,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('rewrite').onclick=()=>void rewriteDraft('confirmText');
   $('undoRewrite').onclick=()=>undoRewrite('confirmText');
   $('rewriteDraft').onclick=()=>draftToolState==='undo'?undoRewrite('reply'):void rewriteDraft('reply');
-  $('clear').onclick=()=>{imageDrafts.delete(imageDraftKey());fileDrafts.delete(imageDraftKey());renderImageAttachments();cancelRewrite();$('reply').value='';resizeReply();refreshComposerMode();$('reply').focus()};
+  $('clear').onclick=()=>{clearCurrentDraftAssets();renderImageAttachments();cancelRewrite();$('reply').value='';resizeReply();refreshComposerMode();$('reply').focus()};
   function refreshDraftActions(){
     $('draftActionsCommands').hidden=!isClaudeCommandThread();
     const source=$('rewriteDraft'),button=$('draftActionsRewrite');
@@ -4639,7 +4643,138 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   $('draftActionsDialog').addEventListener('click',event=>{if(event.target===$('draftActionsDialog')){const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()}});
   for(const [button,source] of [['draftActionsRewrite','rewriteDraft'],['draftActionsClear','clear']])$(button).onclick=()=>{$('draftActionsDialog').close();$(source).click()};
 
+  // Durable unsent originals are not disposable cache. No TTL or automatic eviction.
+  class AttachmentDraftStore{
+    constructor(name='workanywhere-draft-assets'){this.name=name;this.opening=null;this.writes=Promise.resolve()}
+    scope(value){
+      if(!Array.isArray(value)||value.length!==4||typeof value[0]!=='string'||!value[0]||typeof value[1]!=='string'||!['codex','claude','gemini'].includes(value[2])||typeof value[3]!=='string'||!value[3])throw new Error('附件草稿身份尚未确认');
+      return JSON.stringify(value);
+    }
+    key(scope,id){if(typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id))throw new Error('附件草稿标识无效');return JSON.stringify([this.scope(scope),id])}
+    open(){
+      if(this.opening)return this.opening;
+      this.opening=new Promise((resolve,reject)=>{
+        let settled=false;const fail=()=>{if(!settled){settled=true;reject(new Error('本地附件暂存不可用，原文件需保留'))}};
+        const timer=setTimeout(fail,3000);
+        try{
+          const request=indexedDB.open(this.name,1);
+          request.onupgradeneeded=()=>{const db=request.result;db.createObjectStore('metadata',{keyPath:'key'}).createIndex('scope','scope');db.createObjectStore('bodies')};
+          request.onsuccess=()=>{clearTimeout(timer);if(settled){request.result.close();return}settled=true;const db=request.result;db.onversionchange=()=>{db.close();this.opening=null};resolve(db)};
+          request.onerror=request.onblocked=()=>{clearTimeout(timer);fail()};
+        }catch{clearTimeout(timer);fail()}
+      }).catch(error=>{this.opening=null;throw error});return this.opening;
+    }
+    async transaction(mode,action){
+      const db=await this.open();return new Promise((resolve,reject)=>{
+        const tx=db.transaction(['metadata','bodies'],mode);let result,failure;
+        tx.oncomplete=()=>resolve(result);tx.onerror=tx.onabort=()=>reject(new Error(failure||'本地附件暂存事务失败，原文件需保留'));
+        try{action(tx,value=>{result=value},message=>{failure=message;tx.abort()})}catch(error){tx.abort();reject(error)}
+      });
+    }
+    write(action){const next=this.writes.catch(()=>{}).then(action);this.writes=next.catch(()=>{});return next}
+    async digest(blob){
+      if(!crypto.subtle)throw new Error('当前页面不支持附件完整性校验，原文件需保留');
+      return [...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(n=>n.toString(16).padStart(2,'0')).join('');
+    }
+    put(scope,id,kind,file){
+      const context=[...scope],scopeKey=this.scope(context),key=this.key(context,id);
+      if(!['file','image'].includes(kind)||!(file instanceof Blob)||!Number.isSafeInteger(file.size)||file.size>20*1024*1024)throw new Error('附件草稿格式或大小无效');
+      return this.write(async()=>{
+        const sha256=await this.digest(file);
+        const metadata={key,scope:scopeKey,id,kind,name:String(file.name||'attachment').slice(0,255),type:file.type,size:file.size,sha256,lastModified:Number.isFinite(file.lastModified)?file.lastModified:0};
+        return this.transaction('readwrite',(tx,done,abort)=>{
+          const store=tx.objectStore('metadata'),old=store.get(key);
+          old.onsuccess=()=>{
+            if(old.result&&['kind','name','type','size','sha256'].some(name=>old.result[name]!==metadata[name])){tx.abort();return}
+            const budget=store.index('scope').getAll(scopeKey);
+            budget.onsuccess=()=>{
+              const peers=budget.result.filter(row=>row.key!==key&&row.kind===kind);
+              const limit=kind==='image'?1024*1024:20*1024*1024;
+              if(peers.some(row=>!Number.isSafeInteger(row.size)||row.size<0)||peers.reduce((sum,row)=>sum+row.size,0)+file.size>limit||(kind==='image'&&peers.length>=4)){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
+              try{store.put(metadata);tx.objectStore('bodies').put(file,key);done(metadata)}catch{tx.abort()}
+            };
+          };
+        });
+      });
+    }
+    async list(scope){
+      const scopeKey=this.scope(scope);await this.writes;
+      return this.transaction('readonly',(tx,done)=>{const request=tx.objectStore('metadata').index('scope').getAll(scopeKey);request.onsuccess=()=>done(request.result)});
+    }
+    async read(scope,id){
+      const key=this.key(scope,id),scopeKey=this.scope(scope);await this.writes;
+      const saved=await this.transaction('readonly',(tx,done)=>{
+        let metadata,body,count=0;const finish=()=>{if(++count===2)done({metadata,body})};
+        const meta=tx.objectStore('metadata').get(key),blob=tx.objectStore('bodies').get(key);
+        meta.onsuccess=()=>{metadata=meta.result;finish()};blob.onsuccess=()=>{body=blob.result;finish()};
+      });
+      const {metadata,body}=saved;
+      if(!metadata||metadata.key!==key||metadata.scope!==scopeKey||metadata.id!==id||!(body instanceof Blob))throw new Error('本地附件草稿原件不可用，请重新选择文件');
+      if(body.size!==metadata.size||body.type!==metadata.type||await this.digest(body)!==metadata.sha256)throw new Error('本地附件草稿校验失败，未使用损坏内容');
+      return {metadata,file:new File([body],metadata.name,{type:metadata.type,lastModified:metadata.lastModified})};
+    }
+    remove(scope,id){const key=this.key(scope,id);return this.write(()=>this.transaction('readwrite',tx=>{tx.objectStore('metadata').delete(key);tx.objectStore('bodies').delete(key)}))}
+    clear(scope){
+      const scopeKey=this.scope(scope);return this.write(()=>this.transaction('readwrite',tx=>{
+        const request=tx.objectStore('metadata').index('scope').openCursor(scopeKey);
+        request.onsuccess=()=>{const cursor=request.result;if(cursor){tx.objectStore('bodies').delete(cursor.value.key);cursor.delete();cursor.continue()}};
+      }));
+    }
+    async close(){await this.writes;const db=await this.opening;db?.close();this.opening=null}
+  }
   const imageDrafts=new Map(),fileDrafts=new Map(),attachmentAccountScopes=new Map();let screenshotBusy=false;
+  const draftAssetStore=new AttachmentDraftStore(),draftDiskLoads=new Map(),draftDiskEpochs=new Map();
+  const draftRecoveryError='本地附件草稿不可用或校验失败，可重试或重新选择原文件';
+  function draftDiskScope(key){
+    let scope;try{scope=JSON.parse(key)}catch{return null}
+    if(!Array.isArray(scope)||scope.length!==4)return null;
+    let owner=scope[0];if(!owner)owner=[...attachmentAccountScopes].find(([,alias])=>alias==='')?.[0];
+    const context=[owner,...scope.slice(1)];try{draftAssetStore.scope(context);return context}catch{return null}
+  }
+  function draftEntryPresent(entry,key,drafts){return !entry.discarded&&(drafts.get(key)||[]).includes(entry)}
+  function refreshDraftEntry(key){if(key===imageDraftKey()){renderImageAttachments();refreshComposerMode()}}
+  function stageDraftEntry(entry,key,drafts,force=false){
+    const scope=draftDiskScope(key);
+    if(!scope||!entry.file||entry.staging||entry.storageError||(!force&&entry.stored)||!draftEntryPresent(entry,key,drafts))return;
+    entry.diskScope=scope;entry.storageError=false;
+    entry.staging=draftAssetStore.put(scope,entry.id,entry.kind==='file'?'file':'image',entry.file).then(()=>{
+      entry.stored=true;
+      if(!draftEntryPresent(entry,key,drafts)){void draftAssetStore.remove(scope,entry.id).catch(()=>{});return}
+      if(key!==imageDraftKey()){entry.file=null;entry.data=null}
+    }).catch(error=>{if(draftEntryPresent(entry,key,drafts)){entry.storageError=true;entry.storageReason=error.message.startsWith('同会话本地草稿')?error.message:null}}).finally(()=>{entry.staging=null;refreshDraftEntry(key)});
+  }
+  function restoreDraftEntry(entry,key,drafts){
+    if(entry.restoring||!entry.diskScope||entry.diskScope[0]!==accountPreferencesUser||key!==imageDraftKey()||!draftEntryPresent(entry,key,drafts))return;
+    entry.error=false;
+    entry.restoring=draftAssetStore.read(entry.diskScope,entry.id).then(({file})=>{
+      if(key!==imageDraftKey()||entry.diskScope[0]!==accountPreferencesUser||!draftEntryPresent(entry,key,drafts))return;
+      entry.file=file;entry.stored=true;entry.error=false;if($('composeError').textContent===draftRecoveryError)composeError('');
+    }).catch(()=>{if(key===imageDraftKey()&&draftEntryPresent(entry,key,drafts)){entry.error=true;composeError(draftRecoveryError)}}).finally(()=>{entry.restoring=null;refreshDraftEntry(key)});
+  }
+  function loadStoredDrafts(key){
+    const scope=draftDiskScope(key);if(!scope||scope[0]!==accountPreferencesUser||draftDiskLoads.has(key))return;
+    const epoch=draftDiskEpochs.get(key)||0;draftDiskLoads.set(key,'loading');
+    void draftAssetStore.list(scope).then(rows=>{
+      if(key!==imageDraftKey()||scope[0]!==accountPreferencesUser||(draftDiskEpochs.get(key)||0)!==epoch){draftDiskLoads.delete(key);return}
+      for(const row of rows){
+        if(!row||!['file','image'].includes(row.kind)||!/^[0-9a-f]{32}$/.test(row.id)||!Number.isSafeInteger(row.size)||row.size<0||row.size>20*1024*1024||typeof row.name!=='string'||typeof row.type!=='string')continue;
+        const drafts=row.kind==='file'?fileDrafts:imageDrafts,entries=drafts.get(key)||[];
+        if(entries.some(entry=>entry.id===row.id))continue;
+        entries.push({id:row.id,kind:row.kind,name:row.name,type:row.type,size:row.size,data:null,file:null,stored:true,diskScope:scope});drafts.set(key,entries);
+      }
+      draftDiskLoads.set(key,'ready');refreshDraftEntry(key);
+    }).catch(()=>{draftDiskLoads.set(key,'unavailable')});
+  }
+  function discardDraftEntry(entry,key){
+    entry.discarded=true;entry.reader?.abort();draftDiskEpochs.set(key,(draftDiskEpochs.get(key)||0)+1);
+    const scope=entry.diskScope||draftDiskScope(key);if(scope)void draftAssetStore.remove(scope,entry.id).catch(()=>{if(key===imageDraftKey())composeError('本地附件暂存删除失败，请重试清空以免刷新恢复')});
+  }
+  function clearCurrentDraftAssets(){
+    const key=imageDraftKey(),scope=draftDiskScope(key);
+    for(const drafts of [imageDrafts,fileDrafts]){for(const entry of drafts.get(key)||[])discardDraftEntry(entry,key);drafts.delete(key)}
+    draftDiskEpochs.set(key,(draftDiskEpochs.get(key)||0)+1);draftDiskLoads.set(key,'ready');
+    if(scope)void draftAssetStore.clear(scope).catch(()=>{if(key===imageDraftKey())composeError('本地附件暂存清空失败，请重试')});
+  }
   function newAttachmentId(){return crypto.randomUUID?crypto.randomUUID().replaceAll('-',''):[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')}
   function imageDraftKey(){return JSON.stringify([attachmentAccountScopes.get(accountPreferencesUser)??accountPreferencesUser,currentMachine,selectedThread?.provider||'',selectedThread?.id||''])}
   function composerImages(){return imageDrafts.get(imageDraftKey())||[]}
@@ -4652,24 +4787,27 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       for(const entry of entries){
         if(!entry.file)continue;
         if(entry.reader){const reader=entry.reader;entry.reader=null;reader.onload=reader.onerror=reader.onabort=null;reader.abort()}
-        entry.data=null;
+        entry.data=null;stageDraftEntry(entry,key,drafts,true);
       }
     }
   }
   function renderImageAttachments(){
-    const key=imageDraftKey(),box=$('imageAttachments');releaseInactiveAttachmentBuffers(key);box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
-    for(const entry of entries){if(entry.file&&!entry.data&&!entry.reader&&!entry.error)queueMicrotask(()=>readDraftAttachment(entry,key,entry.kind==='file'?fileDrafts:imageDrafts));const isFile=entry.kind==='file',item=document.createElement('div');item.className=isFile?'file-attachment':'image-attachment';
+    const key=imageDraftKey(),box=$('imageAttachments');loadStoredDrafts(key);releaseInactiveAttachmentBuffers(key);box.replaceChildren();const entries=composerAttachments();box.classList.toggle('hidden',!entries.length);
+    for(const entry of entries){stageDraftEntry(entry,key,entry.kind==='file'?fileDrafts:imageDrafts);if((entry.file||entry.diskScope)&&!entry.data&&!entry.reader&&!entry.error)queueMicrotask(()=>readDraftAttachment(entry,key,entry.kind==='file'?fileDrafts:imageDrafts));const isFile=entry.kind==='file',item=document.createElement('div');item.className=(isFile?'file-attachment':'image-attachment')+((entry.error||entry.storageError)?' attachment-error':'');
       if(isFile){const info=document.createElement('div');info.className='file-info';const name=document.createElement('strong');name.textContent=entry.name;
         const meta=document.createElement('small');meta.textContent=(entry.type||'普通文件')+' · '+(entry.size<1024?entry.size+' B':(entry.size/1024).toFixed(1)+' KiB')+' · '+(entry.error?'读取失败':entry.data?'已就绪':'读取中…');info.append(name,meta);item.append(info)}
       else if(entry.data){const preview=document.createElement('img');preview.src=entry.data;preview.alt='待发送图片';item.append(preview)}else item.append(document.createTextNode(entry.error?'图片读取失败':entry.capture?'等待截图…':'读取图片…'));
+      if(entry.storageError){const warning=document.createElement('small');warning.className='attachment-storage-warning';warning.textContent=entry.storageReason||'本地暂存失败，原文件仍保留在此页，请勿关闭页面。';item.append(warning);const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试暂存';retry.onclick=()=>{entry.storageError=false;stageDraftEntry(entry,key,isFile?fileDrafts:imageDrafts,true)};item.append(retry)}
       if(entry.error){const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试读取';retry.onclick=()=>readDraftAttachment(entry,key,isFile?fileDrafts:imageDrafts);item.append(retry)}
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',isFile?'移除文件':'删除图片');
-      remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
+      remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;discardDraftEntry(entry,key);drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
+    if(draftDiskLoads.get(key)==='unavailable'){box.classList.remove('hidden');const warning=document.createElement('small');warning.textContent='本地附件草稿暂存不可用，原件不会自动删除。';const retry=document.createElement('button');retry.type='button';retry.textContent='重试本地草稿';retry.onclick=()=>{draftDiskLoads.delete(key);renderImageAttachments()};box.append(warning,retry)}
     if(composerImages().length&&imageDeliveryMode==='file_tool'&&(selectedThread?.provider||selectedProject?.provider||workspaceProvider)==='codex'){
       const hint=document.createElement('small');hint.className='attachment-delivery-hint';hint.textContent='此桌面接口通过文件工具向模型提供图片';hint.style.flexBasis='100%';box.append(hint);
     }
   }
   function readDraftAttachment(entry,key,drafts){
+    if(!entry.file&&entry.diskScope){restoreDraftEntry(entry,key,drafts);return}
     if(!entry.file||entry.data||entry.reader||key!==imageDraftKey()||!(drafts.get(key)||[]).includes(entry))return;
     entry.data=null;entry.error=false;const reader=new FileReader();entry.reader=reader;
     const refresh=()=>{if(imageDraftKey()===key){renderImageAttachments();refreshComposerMode()}};
@@ -4678,7 +4816,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     reader.readAsDataURL(entry.file);refresh();
   }
   function clearSentImages(request){
-    for(const [items,drafts] of [[request.images,imageDrafts],[request.files,fileDrafts]]){if(!items?.length)continue;const ids=new Set(items.map(item=>item.id));drafts.set(request.imageKey,(drafts.get(request.imageKey)||[]).filter(item=>!ids.has(item.id)))}
+    for(const [items,drafts] of [[request.images,imageDrafts],[request.files,fileDrafts]]){if(!items?.length)continue;const ids=new Set(items.map(item=>item.id));for(const entry of drafts.get(request.imageKey)||[])if(ids.has(entry.id))discardDraftEntry(entry,request.imageKey);drafts.set(request.imageKey,(drafts.get(request.imageKey)||[]).filter(item=>!ids.has(item.id)))}
     renderImageAttachments();
   }
   // Fixed overlays must not inherit the composer's backdrop-filter containing block.
@@ -5359,7 +5497,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
     queueSync({history:true,projects:true});
   }
-  let eventStream=null,eventThread=null,syncTimer=null,retryTimer=null,streamNeedCatchup=false,lastEventAt=Date.now();
+  let eventStream=null,eventThread=null,eventScopeKey='',syncTimer=null,retryTimer=null,streamNeedCatchup=false,lastEventAt=Date.now();
   const dirty={projects:false,history:false,jobs:false};
   const retryChanges={};
   function retrySync(changes){
@@ -5388,15 +5526,17 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
     await Promise.allSettled(tasks);
   }
+  function eventContextIdentity(){return JSON.stringify([accountPreferencesUser,currentMachine,machineEpoch,selectedThread?.id||pendingNewThreadId||'',selectedThread?.provider||''])}
   function startEvents(force=false){
     if(document.hidden)return;
-    const id=selectedThread?.id||pendingNewThreadId||'';
-    if(!force&&eventStream&&eventThread===id&&eventStream.readyState!==2)return;
-    eventStream?.close();eventThread=id;lastEventAt=Date.now();
+    const id=selectedThread?.id||pendingNewThreadId||'',scopeKey=eventContextIdentity();
+    if(!force&&eventStream&&eventThread===id&&eventScopeKey===scopeKey&&eventStream.readyState!==2)return;
+    eventStream?.close();eventThread=id;eventScopeKey=scopeKey;lastEventAt=Date.now();
     let openedOnce=false;
     const stream=new EventSource(machineUrl('/api/codex/events?thread='+encodeURIComponent(id)));eventStream=stream;
+    const current=()=>eventStream===stream&&scopeKey===eventContextIdentity()&&!authRedirecting;
     const syncOnConnect=()=>{
-      if(eventStream!==stream)return;
+      if(!current())return;
       lastEventAt=Date.now();
       if(selectedThread)renderThreadSubtitle();
       if(openedOnce&&!streamNeedCatchup)return;
@@ -5407,10 +5547,10 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     };
     stream.onopen=syncOnConnect;
     stream.addEventListener('ready',syncOnConnect);
-    stream.addEventListener('ping',()=>{if(eventStream===stream)lastEventAt=Date.now()});
-    stream.addEventListener('changes',event=>{if(eventStream!==stream)return;lastEventAt=Date.now();const changes=JSON.parse(event.data);if(changes.offline){streamNeedCatchup=true;renderThreadSubtitle('暂时未同步，等待重新连接');return}if(changes.jobs&&usesComposerQueue(id))changes.history=true;queueSync(changes)});
-    stream.addEventListener('stream',event=>{if(eventStream!==stream)return;lastEventAt=Date.now();handleStreamEvent(JSON.parse(event.data))});
-    stream.onerror=()=>{if(eventStream===stream){streamNeedCatchup=true;retrySync({projects:true,history:true,jobs:true});refreshLoginState();setTimeout(()=>{if(eventStream===stream&&streamNeedCatchup&&Date.now()-lastEventAt>8000)renderThreadSubtitle('连接恢复后会自动更新')},5000)}};
+    stream.addEventListener('ping',()=>{if(current())lastEventAt=Date.now()});
+    stream.addEventListener('changes',event=>{if(!current())return;lastEventAt=Date.now();const changes=JSON.parse(event.data);if(changes.offline){streamNeedCatchup=true;renderThreadSubtitle('暂时未同步，等待重新连接');return}if(changes.jobs&&usesComposerQueue(id))changes.history=true;queueSync(changes)});
+    stream.addEventListener('stream',event=>{if(!current())return;lastEventAt=Date.now();handleStreamEvent(JSON.parse(event.data))});
+    stream.onerror=()=>{if(current()){streamNeedCatchup=true;retrySync({projects:true,history:true,jobs:true});refreshLoginState();setTimeout(()=>{if(current()&&streamNeedCatchup&&Date.now()-lastEventAt>8000)renderThreadSubtitle('连接恢复后会自动更新')},5000)}};
   }
   // Lightweight safety-net poller & SSE watchdog:
   // - While running: poll fast /threads + /jobs every 2.5s, and /projects every 15s (6 ticks).
@@ -5429,7 +5569,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(codex&&idlePollTick%2===0)queueSync({history:true});
       if(idlePollTick%6===0)queueSync({projects:true,history:open&&!cacheFresh(selectedThread.id)});
     }
-    if(!eventStream||eventStream.readyState===2||(Date.now()-lastEventAt>60000)){
+    if(!eventStream||eventScopeKey!==eventContextIdentity()||eventStream.readyState===2||(Date.now()-lastEventAt>60000)){
       streamNeedCatchup=true;
       startEvents(true);
     }

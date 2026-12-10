@@ -20,6 +20,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.evaluate(confirm=>{if(accountPreferences)accountPreferences={...accountPreferences,sendMode:confirm?'confirm':'fast'};localStorage.setItem('workanywhere-send-mode',confirm?'confirm':'fast');refreshComposerMode()},confirm);assert.equal(await page.evaluate(()=>fastMode()),!confirm);
    await page.evaluate(png=>{const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'ack.png',{type:'image/png'}));document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},fixture.png);
    await page.waitForFunction(()=>composerImages()[0]?.data);
+   await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored);const diskScope=await page.evaluate(()=>draftDiskScope(imageDraftKey()));
    await page.locator('#reply').fill('accepted storage fault '+width+' '+confirm);
    await page.evaluate(()=>{window.originalStorageSet=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key.startsWith('working996-job')||key==='workanywhere-tracked-jobs')throw new DOMException('synthetic storage fault','QuotaExceededError');return window.originalStorageSet.call(this,key,value)}});
    const received=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/turns'));
@@ -30,6 +31,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert(!visible.includes('发送失败'), '202 must not be reported as send failure');assert(visible.includes('已受理'),'acknowledged recovery notice');
    assert.equal(await page.locator('#reply').inputValue(),'','accepted draft is consumed');
    assert.equal(await page.evaluate(()=>composerImages().length),0);
+   await page.evaluate(()=>draftAssetStore.writes);assert.equal(await page.evaluate(scope=>draftAssetStore.list(scope).then(rows=>rows.length),diskScope),0,'known 202 consumes the persisted draft too');
    if(process.env.TEST_SCREENSHOTS){fs.mkdirSync(process.env.TEST_SCREENSHOTS,{recursive:true});await page.screenshot({path:process.env.TEST_SCREENSHOTS+'/submission-ack-'+(desktop?'desktop-':provider+'-')+width+'-'+confirm+'.png',fullPage:true})}
    const tracked=await page.evaluate(id=>trackedJobs[id],accepted.job_id);assert(tracked);assert.equal(tracked.threadId,fixture.thread);
    assert.equal(tracked.attachments[0].id,accepted.attachments[0].id);assert.equal(posts,1);
@@ -67,6 +69,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    child.stdin.write(JSON.stringify({op:'fail',job:accepted.job_id})+'\n');await next();
    await page.evaluate(()=>pollTrackedJobs());
    assert.equal(await page.locator('#reply').inputValue(),'new device unsent draft','old source job failure must not restore over new-device draft');
+   if((await page.locator('#live').innerText()).includes('synthetic queued failure '+accepted.job_id))console.error('source-switch diagnostic',await page.evaluate(id=>({machine:currentMachine,epoch:machineEpoch,thread:selectedThread?{id:selectedThread.id,machine:selectedThread._machine}:null,machines,selectedMachines:[...selectedMachines],job:trackedJobs[id],live:document.getElementById('live').textContent}),accepted.job_id));
    assert(!(await page.locator('#live').innerText()).includes('synthetic queued failure '+accepted.job_id));
 
    await context.close();
@@ -89,6 +92,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(()=>!directBusy&&!document.getElementById('confirmSend').disabled);
    assert((await page.locator('body').innerText()).includes('发送失败'));
    assert.equal(await page.locator('#reply').inputValue(),'keep rejected draft');assert.equal(await page.evaluate(()=>composerImages().length),1);
+   await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored);assert.equal(await page.evaluate(()=>draftAssetStore.list(draftDiskScope(imageDraftKey())).then(rows=>rows.length)),1,'HTTP rejection preserves the persistent original');
    await context.close();
   }
   for(const width of [1280,390]){
@@ -114,11 +118,14 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.addInitScript(provider=>localStorage.setItem('workanywhere-provider',provider),provider);
    await page.goto(base+(provider==='codex'?'?codex=1':''));await page.locator('.thread').filter({hasText:'hello'}).first().click();
    await page.evaluate(confirm=>{if(accountPreferences)accountPreferences={...accountPreferences,sendMode:confirm?'confirm':'fast'};localStorage.setItem('workanywhere-send-mode',confirm?'confirm':'fast')},confirm);
+   await page.evaluate(png=>{const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'uncertain.png',{type:'image/png'}));document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},fixture.png);
+   await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.data&&composerImages()[0]?.stored);
    await page.locator('#reply').fill('lost response body');let posts=0,accepted;
    await page.route(/\/turns(?:\?|$)/,async route=>{posts++;const response=await route.fetch();accepted=await response.json();await route.fulfill({status:202,contentType:'application/json',body:'{"broken"'})});
    await page.click('#send');if(await page.locator('#confirmDialog').evaluate(d=>d.open))await page.click('#confirmSend');
    await page.waitForFunction(()=>!directBusy&&!document.getElementById('confirmSend').disabled);
    assert((await page.locator('body').innerText()).includes('发送状态未确认'));assert.equal(await page.locator('#reply').inputValue(),'lost response body');assert.equal(posts,1);
+   assert.equal(await page.evaluate(()=>composerImages().length),1);assert.equal(await page.evaluate(()=>draftAssetStore.list(draftDiskScope(imageDraftKey())).then(rows=>rows.length)),1,'uncertain ACK cannot delete the only local original');
    assert.equal((await context.request.get(base+'/api/codex/jobs/'+accepted.job_id+'?machine=host')).status(),200);
    await context.close();
   }
