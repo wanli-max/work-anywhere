@@ -11,11 +11,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  try{
   const fixture=await next();browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined});fs.mkdirSync('artifacts/claude-plugin-browser',{recursive:true});
   for(const width of [1280,390]){
-   const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage();page.setDefaultTimeout(7000);const errors=[],requests=[],mutations=[];let capabilities=0;
+   const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage();page.setDefaultTimeout(7000);const errors=[],requests=[],mutations=[];let capabilities=0,account='alice';
    page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().includes('/plugins/'))requests.push(r.url());if(r.url().includes('/capabilities'))capabilities++;if(r.method()==='POST'&&r.url().includes('/api/codex/'))mutations.push(r.url())});
+   await page.route('**/api/preferences',route=>route.fulfill({json:{user:account,revision:1,settings:{theme:'gemini-light',sendMode:'confirm',runningSend:'queued',fastDelivery:'queue'}}}));
    await context.addCookies([{name:'lab-session',value:fixture.session,domain:'127.0.0.1',path:'/'}]);
    try{
-    await page.goto('http://127.0.0.1:'+fixture.port);await page.locator('.thread').filter({hasText:'hello'}).first().click();await page.locator('#reply').fill('保留 Claude 草稿');
+    await page.goto('http://127.0.0.1:'+fixture.port);await page.waitForFunction(()=>accountPreferencesUser==='alice');await page.locator('.thread').filter({hasText:'hello'}).first().click();await page.locator('#reply').fill('保留 Claude 草稿');
     await page.locator('#attachmentAdd').click();assert.equal(await page.locator('#attachmentCodexModes').isVisible(),false);await page.locator('#attachmentPlugins').click();
     await page.locator('#pluginsDialogTitle').filter({hasText:'Claude Code'}).waitFor();await page.locator('.plugin-card').filter({hasText:'Enabled plugin'}).waitFor();
     assert(!await page.locator('#pluginList').innerText().then(t=>t.includes('private')));
@@ -55,6 +56,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
      await page.route(legacy,route=>route.fulfill({json:{provider:'claude',context:{thread:fixture.thread,cwd:'/another-project'},plugins:[]}}));
      await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('#pluginsError').filter({hasText:'项目范围'}).waitFor();assert.equal(await page.locator('.plugin-card').count(),0);await page.keyboard.press('Escape');await page.unroute(legacy);
     }
+    await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('.plugin-card').click();await page.locator('[data-plugin-command="enabled:hello"]').waitFor();
+    account='bob';await page.evaluate(()=>syncAccountPreferences());
+    assert.equal(await page.locator('#pluginsDialog').isVisible(),false,'account change invalidates the old component choice');
+    account='alice';await page.evaluate(()=>syncAccountPreferences());let releaseDetail;
+    const delayedDetail='**/api/codex/plugins/read?**';
+    await page.route(delayedDetail,async route=>{const response=await route.fetch();await new Promise(resolve=>releaseDetail=resolve);await route.fulfill({response})});
+    await page.locator('#attachmentAdd').click();await page.locator('#attachmentPlugins').click();await page.locator('.plugin-card').click();
+    for(let i=0;!releaseDetail&&i<100;i++)await page.waitForTimeout(20);
+    assert(releaseDetail,'old account detail read is actually pending');account='bob';await page.evaluate(()=>syncAccountPreferences());
+    const oldDetail=page.waitForResponse(r=>r.url().includes('/plugins/read'));releaseDetail();await oldDetail;await page.waitForTimeout(100);
+    assert.equal(await page.locator('#pluginsDialog').isVisible(),false,'late old-account response cannot reopen component selection');await page.unroute(delayedDetail);
+
     assert.equal(await page.locator('#reply').inputValue(),'保留 Claude 草稿');assert.equal(capabilities,0);assert.equal(mutations.length,0);
     assert(requests.length>=6&&requests.every(url=>new URL(url).searchParams.get('thread')===fixture.thread),'every catalog read remains bound to the selected thread');assert.deepEqual(errors,[]);
    }finally{await context.close()}

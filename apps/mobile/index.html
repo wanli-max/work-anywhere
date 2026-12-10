@@ -4112,6 +4112,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(!validPreferences(data))throw new Error('当前服务尚未支持账号设置');
       let owner='';try{owner=localStorage.getItem('workanywhere-preferences-user')||''}catch{}
       if((accountPreferencesUser&&accountPreferencesUser!==data.user)||(!accountPreferencesUser&&owner&&owner!==data.user))for(const key of Object.keys(pendingPreferences))delete pendingPreferences[key];
+      if(accountPreferencesUser!==data.user&&$('pluginsDialog').open)$('pluginsDialog').close();
       accountPreferencesUser=data.user;restorePendingPreferences(data.user);
       // Only the first device initializes an account. The server atomically keeps the winner.
       if(data.revision===0){
@@ -6669,7 +6670,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     return wrap;
   }
   let pluginDialogContext=null,pluginSearchGeneration=0,pluginDetailGeneration=0;
-  function pluginIdentityCurrent(ctx){return Boolean(ctx)&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id&&ctx.provider===selectedThread?.provider&&ctx.cwd===selectedProject?.root&&Object.hasOwn(providerNames,ctx.provider)}
+  function pluginIdentityCurrent(ctx){return Boolean(ctx)&&!authRedirecting&&ctx.user===accountPreferencesUser&&ctx.epoch===machineEpoch&&ctx.machine===currentMachine&&ctx.tid===selectedThread?.id&&ctx.provider===selectedThread?.provider&&ctx.cwd===selectedProject?.root&&Object.hasOwn(providerNames,ctx.provider)}
   function pluginContextCurrent(ctx){return pluginDialogContext===ctx&&pluginIdentityCurrent(ctx)&&$('pluginsDialog').open}
   function pluginResponseMatches(ctx,data){
     if(!data||typeof data!=='object')return false;
@@ -6764,7 +6765,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   async function openPluginsDialog(prefillQuery=''){
     hideSlashMenu();
     if(!selectedThread||!Object.hasOwn(providerNames,selectedThread.provider)){composeError('会话后端身份尚未确认，未读取插件目录');return}
-    const ctx={...goalContext(),cwd:selectedProject?.root};
+    const ctx={...goalContext(),cwd:selectedProject?.root,user:accountPreferencesUser};
     const caps=ctx.provider==='codex'?await loadCapabilities(false):null;
     if(!pluginIdentityCurrent(ctx))return;
     pluginDialogContext=ctx;activePluginDetail=null;
