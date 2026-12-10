@@ -4657,8 +4657,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         let settled=false;const fail=()=>{if(!settled){settled=true;reject(new Error('本地附件暂存不可用，原文件需保留'))}};
         const timer=setTimeout(fail,3000);
         try{
-          const request=indexedDB.open(this.name,1);
-          request.onupgradeneeded=()=>{const db=request.result;db.createObjectStore('metadata',{keyPath:'key'}).createIndex('scope','scope');db.createObjectStore('bodies')};
+          const request=indexedDB.open(this.name,2);
+          request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('metadata'))db.createObjectStore('metadata',{keyPath:'key'}).createIndex('scope','scope');if(!db.objectStoreNames.contains('bodies'))db.createObjectStore('bodies');if(!db.objectStoreNames.contains('scopeRevisions'))db.createObjectStore('scopeRevisions')};
           request.onsuccess=()=>{clearTimeout(timer);if(settled){request.result.close();return}settled=true;const db=request.result;db.onversionchange=()=>{db.close();this.opening=null};resolve(db)};
           request.onerror=request.onblocked=()=>{clearTimeout(timer);fail()};
         }catch{clearTimeout(timer);fail()}
@@ -4666,7 +4666,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     }
     async transaction(mode,action){
       const db=await this.open();return new Promise((resolve,reject)=>{
-        const tx=db.transaction(['metadata','bodies'],mode);let result,failure;
+        const tx=db.transaction(['metadata','bodies','scopeRevisions'],mode);let result,failure;
         tx.oncomplete=()=>resolve(result);tx.onerror=tx.onabort=()=>reject(new Error(failure||'本地附件暂存事务失败，原文件需保留'));
         try{action(tx,value=>{result=value},message=>{failure=message;tx.abort()})}catch(error){tx.abort();reject(error)}
       });
@@ -4676,15 +4676,27 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(!crypto.subtle)throw new Error('当前页面不支持附件完整性校验，原文件需保留');
       return [...new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))].map(n=>n.toString(16).padStart(2,'0')).join('');
     }
-    put(scope,id,kind,file){
-      const context=[...scope],scopeKey=this.scope(context),key=this.key(context,id);
+    async revision(scope){
+      const scopeKey=this.scope(scope);return this.transaction('readonly',(tx,done)=>{const request=tx.objectStore('scopeRevisions').get(scopeKey);request.onsuccess=()=>done(request.result??0)});
+    }
+    advanceRevision(tx,scopeKey,action){
+      const store=tx.objectStore('scopeRevisions'),request=store.get(scopeKey);
+      request.onsuccess=()=>{const value=request.result??0;if(!Number.isSafeInteger(value)||value<0||value>=Number.MAX_SAFE_INTEGER){tx.abort();return}try{store.put(value+1,scopeKey);action()}catch{tx.abort()}};
+    }
+    put(scope,id,kind,file,options={}){
+      const context=[...scope],scopeKey=this.scope(context),key=this.key(context,id),existing=options.existing===true;
       if(!['file','image'].includes(kind)||!(file instanceof Blob)||!Number.isSafeInteger(file.size)||file.size>20*1024*1024)throw new Error('附件草稿格式或大小无效');
       return this.write(async()=>{
+        const revision=await this.revision(context);if(!Number.isSafeInteger(revision)||revision<0)throw new Error('本地草稿修订无效，原文件需保留');
         const sha256=await this.digest(file);
         const metadata={key,scope:scopeKey,id,kind,name:String(file.name||'attachment').slice(0,255),type:file.type,size:file.size,sha256,lastModified:Number.isFinite(file.lastModified)?file.lastModified:0};
         return this.transaction('readwrite',(tx,done,abort)=>{
           const store=tx.objectStore('metadata'),old=store.get(key);
           old.onsuccess=()=>{
+            const current=tx.objectStore('scopeRevisions').get(scopeKey);
+            current.onsuccess=()=>{
+            if(existing&&!old.result){abort('附件草稿已在其他窗口移除或发送；原文件仍在当前页，可作为新附件暂存。');return}
+            if((current.result??0)!==revision){abort('附件草稿上下文在其他窗口已变化，请重新确认暂存；原文件仍在当前页。');return}
             if(old.result&&['kind','name','type','size','sha256'].some(name=>old.result[name]!==metadata[name])){tx.abort();return}
             const budget=store.index('scope').getAll(scopeKey);
             budget.onsuccess=()=>{
@@ -4693,6 +4705,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
               if(budget.result.length-(old.result?1:0)+1>draftSourceEntryLimit){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
               if(peers.some(row=>!Number.isSafeInteger(row.size)||row.size<0)||peers.reduce((sum,row)=>sum+row.size,0)+file.size>limit||(kind==='image'&&peers.length>=4)){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
               try{store.put(metadata);tx.objectStore('bodies').put(file,key);done(metadata)}catch{tx.abort()}
+            };
             };
           };
         });
@@ -4715,12 +4728,12 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(body.size!==metadata.size||body.type!==metadata.type||await this.digest(body)!==metadata.sha256)throw new Error('本地附件草稿校验失败，未使用损坏内容');
       return {metadata,file:new File([body],metadata.name,{type:metadata.type,lastModified:metadata.lastModified})};
     }
-    remove(scope,id){const key=this.key(scope,id);return this.write(()=>this.transaction('readwrite',tx=>{tx.objectStore('metadata').delete(key);tx.objectStore('bodies').delete(key)}))}
+    remove(scope,id){const key=this.key(scope,id),scopeKey=this.scope(scope);return this.write(()=>this.transaction('readwrite',tx=>this.advanceRevision(tx,scopeKey,()=>{tx.objectStore('metadata').delete(key);tx.objectStore('bodies').delete(key)})))}
     clear(scope){
-      const scopeKey=this.scope(scope);return this.write(()=>this.transaction('readwrite',tx=>{
+      const scopeKey=this.scope(scope);return this.write(()=>this.transaction('readwrite',tx=>this.advanceRevision(tx,scopeKey,()=>{
         const request=tx.objectStore('metadata').index('scope').openCursor(scopeKey);
         request.onsuccess=()=>{const cursor=request.result;if(cursor){tx.objectStore('bodies').delete(cursor.value.key);cursor.delete();cursor.continue()}};
-      }));
+      })));
     }
     async close(){await Promise.all([this.writes,this.reads]);const db=await this.opening;db?.close();this.opening=null}
   }
@@ -4759,11 +4772,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const scope=draftDiskScope(key);
     if(!scope||!(entry.file instanceof Blob)||entry.staging||entry.storageError||(!force&&entry.stored)||!draftEntryPresent(entry,key,drafts))return;
     entry.diskScope=scope;entry.storageError=false;entry.stageFile=entry.file;stagingDraftEntries.add(entry);
-    entry.staging=draftAssetStore.put(scope,entry.id,entry.kind==='file'?'file':'image',entry.file).then(()=>{
+    entry.staging=draftAssetStore.put(scope,entry.id,entry.kind==='file'?'file':'image',entry.file,{existing:entry.stored===true}).then(()=>{
       entry.stored=true;
       if(!draftEntryPresent(entry,key,drafts)){void draftAssetStore.remove(scope,entry.id).catch(()=>{});return}
       if(key!==imageDraftKey()){entry.file=null;entry.data=null}
-    }).catch(error=>{if(draftEntryPresent(entry,key,drafts)){entry.storageError=true;entry.storageReason=error.message.startsWith('同会话本地草稿')?error.message:null}}).finally(()=>{entry.staging=null;entry.stageFile=null;stagingDraftEntries.delete(entry);refreshDraftEntry(key)});
+    }).catch(error=>{if(draftEntryPresent(entry,key,drafts)){entry.storageError=true;entry.storageRetired=error.message.startsWith('附件草稿已在其他窗口');entry.storageReason=['同会话本地草稿','附件草稿已在其他窗口','附件草稿上下文在其他窗口'].some(prefix=>error.message.startsWith(prefix))?error.message:null}}).finally(()=>{entry.staging=null;entry.stageFile=null;stagingDraftEntries.delete(entry);refreshDraftEntry(key)});
   }
   function restoreDraftEntry(entry,key,drafts){
     if(entry.restoring||!entry.diskScope||entry.diskScope[0]!==accountPreferencesUser||key!==imageDraftKey()||!draftEntryPresent(entry,key,drafts))return;
@@ -4819,7 +4832,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(isFile){const info=document.createElement('div');info.className='file-info';const name=document.createElement('strong');name.textContent=entry.name;
         const meta=document.createElement('small');meta.textContent=(entry.type||'普通文件')+' · '+(entry.size<1024?entry.size+' B':(entry.size/1024).toFixed(1)+' KiB')+' · '+(entry.error?'读取失败':entry.data?'已就绪':'读取中…');info.append(name,meta);item.append(info)}
       else if(entry.data){const preview=document.createElement('img');preview.src=entry.data;preview.alt='待发送图片';item.append(preview)}else item.append(document.createTextNode(entry.error?'图片读取失败':entry.capture?'等待截图…':'读取图片…'));
-      if(entry.storageError){const warning=document.createElement('small');warning.className='attachment-storage-warning';warning.textContent=entry.storageReason||'本地暂存失败，原文件仍保留在此页，请勿关闭页面。';item.append(warning);const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试暂存';retry.onclick=()=>{entry.storageError=false;stageDraftEntry(entry,key,isFile?fileDrafts:imageDrafts,true)};item.append(retry)}
+      if(entry.storageError){const warning=document.createElement('small');warning.className='attachment-storage-warning';warning.textContent=entry.storageReason||'本地暂存失败，原文件仍保留在此页，请勿关闭页面。';item.append(warning);const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent=entry.storageRetired?'作为新附件暂存':'重试暂存';retry.onclick=()=>{if(key!==imageDraftKey())return;if(entry.storageRetired){entry.id=newAttachmentId();entry.stored=false;entry.storageRetired=false;entry.storageReason=null}entry.storageError=false;stageDraftEntry(entry,key,isFile?fileDrafts:imageDrafts,true)};item.append(retry)}
       if(entry.error){const retry=document.createElement('button');retry.type='button';retry.className='attachment-retry';retry.textContent='重试读取';retry.onclick=()=>readDraftAttachment(entry,key,isFile?fileDrafts:imageDrafts);item.append(retry)}
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label',isFile?'移除文件':'删除图片');
       remove.onclick=()=>{const drafts=isFile?fileDrafts:imageDrafts;discardDraftEntry(entry,key);drafts.set(key,(drafts.get(key)||[]).filter(other=>other.id!==entry.id));entry.reader?.abort();renderImageAttachments();refreshComposerMode()};item.append(remove);box.append(item)}
