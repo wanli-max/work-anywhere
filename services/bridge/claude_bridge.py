@@ -2088,6 +2088,19 @@ def execute(job):
                     process.terminate()
             except (OSError, ProcessLookupError):
                 pass
+        if process is not None and native_command and not command_validated and isinstance(getattr(process, 'pid', None), int):
+            # This initializer belongs to this rejected command, not another native window.
+            # Reap it before releasing the job so retries cannot accumulate owned children.
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                    process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            except OSError:
+                pass
         clear_thread_streams(thread_id)
         if provider == 'gemini' and GEMINI_ACCOUNT is not None:
             GEMINI_ACCOUNT.refresh_soon()  # the task used quota (or found agy signed out): show it now, not in 5 minutes

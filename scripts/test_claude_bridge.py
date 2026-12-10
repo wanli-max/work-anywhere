@@ -62,6 +62,53 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(job['status'], 'completed' if users else 'failed')
                 if users: self.assertEqual(users[0]['message']['content'], text)
 
+    def test_plugin_command_rechecks_live_child_surface_after_cached_selection(self):
+        import subprocess
+        import sys
+        b=self.bridge
+        root=Path(self.tmp.name)
+        child=root/'synthetic_command_child.py'
+        child.write_text("""import json,sys
+log,supported=sys.argv[1:]
+for line in sys.stdin:
+ event=json.loads(line)
+ with open(log,'a',encoding='utf-8') as out:out.write(json.dumps(event)+'\\n')
+ if event.get('type')=='control_request':
+  names=[{'name':'fixture:hello'}] if supported=='yes' else []
+  print(json.dumps({'type':'control_response','response':{'subtype':'success','request_id':'native-command','response':{'commands':names}}}),flush=True)
+ elif event.get('type')=='user':
+  print(json.dumps({'type':'result','result':'synthetic accepted','is_error':False}),flush=True)
+  break
+""",encoding='utf-8')
+        real_popen=subprocess.Popen
+        for supported in (False,True):
+            with self.subTest(supported=supported):
+                b.CLAUDE_COMMANDS.remember('claude',str(b.ROOT),{'commands':[{'name':'fixture:hello'}]})
+                accepted=self.submit(text='/fixture:hello keep arguments',mode='steer')
+                log=root/('writes-'+str(supported)+'.jsonl')
+                spawned=[]
+                def spawn(argv,**kwargs):
+                    self.assertEqual(argv[0],'claude')
+                    process=real_popen([sys.executable,'-u',str(child),str(log),'yes' if supported else 'no'],**kwargs)
+                    spawned.append(process)
+                    return process
+                with patch.object(b.subprocess,'Popen',side_effect=spawn):
+                    b.execute(b.STATE['jobs'][accepted['job_id']])
+                writes=[json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+                self.assertEqual(writes[0]['type'],'control_request')
+                users=[event for event in writes if event['type']=='user']
+                self.assertEqual(len(users),int(supported),'cached component cannot bypass the live initialized command surface')
+                if supported:self.assertEqual(users[0]['message']['content'],'/fixture:hello keep arguments')
+                job=b.STATE['jobs'][accepted['job_id']]
+                self.assertEqual(job['status'],'completed' if supported else 'failed')
+                self.assertEqual(b.user_text(job),'/fixture:hello keep arguments')
+                if not supported:self.assertIsNotNone(spawned[0].returncode,'rejected initializer must be reaped before execute returns')
+                for process in spawned:
+                    if process.poll() is None:process.kill()
+                    process.wait(timeout=3)
+                    for stream in (process.stdin,process.stdout,process.stderr):
+                        if stream is not None:stream.close()
+
     def test_compact_requires_boundary_and_keeps_session_identity(self):
         b = self.bridge
         for boundary in [False, True]:
