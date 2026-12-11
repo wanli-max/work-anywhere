@@ -39,6 +39,7 @@ from file_preview import PreviewError, preview_file, normalize_message_links
 from change_monitor import ChangeMonitor
 import claude_plugins
 import codex_native
+from codex_session import NativeSession, SessionError
 from gemini_provider import GeminiProvider, is_ready as gemini_ready
 
 HOME = Path.home()
@@ -807,11 +808,9 @@ def stop_goal_runner(thread_id: str) -> None:
     if proc and proc.poll() is None:
         try:
             if runner.get("turn_id") and proc.stdin:
-                proc.stdin.write(json.dumps({
-                    "jsonrpc": "2.0", "id": 99, "method": "turn/interrupt",
-                    "params": {"threadId": thread_id, "turnId": runner["turn_id"]}
-                }) + "\n")
-                proc.stdin.flush()
+                session = runner.get("session")
+                if session and session.connected:
+                    session.request("turn/interrupt", {"threadId": thread_id, "turnId": runner["turn_id"]})
         except OSError:
             pass
         codex_native._kill_quiet(proc)
@@ -823,9 +822,20 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
     with GOAL_RUNNERS_LOCK:
         existing = GOAL_RUNNERS.get(thread_id)
         if existing and not existing["stop"].is_set() and (existing.get("proc") is None or existing["proc"].poll() is None):
-            return False
+            session = existing.get("session")
+            if not existing.get("ready") or not session or not session.connected:
+                return False
+            if existing.get("turn_id") or existing.get("starting"):
+                return False
+            existing["starting"] = True
+            params = {"threadId": thread_id, "cwd": cwd, "input": [{"type": "text", "text": prompt_text}]}
+            if model:
+                params["model"] = model
+            # Reserve before sending; a timeout must not permit a second kickoff.
+            existing["start_id"] = session.request("turn/start", params)
+            return True
         stop_ev = threading.Event()
-        runner = {"stop": stop_ev, "proc": None, "turn_id": None}
+        runner = {"stop": stop_ev, "proc": None, "turn_id": None, "ready": False, "starting": True}
         GOAL_RUNNERS[thread_id] = runner
 
     def _run():
@@ -839,30 +849,11 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             runner["proc"] = proc
-            out_q: queue.Queue[str | None] = queue.Queue()
-
-            def _reader():
-                try:
-                    assert proc.stdout is not None
-                    for line in proc.stdout:
-                        out_q.put(line)
-                except OSError:
-                    pass
-                out_q.put(None)
-
-            threading.Thread(target=_reader, daemon=True).start()
-            req_id = 0
-
-            def send(msg: dict):
-                assert proc.stdin is not None
-                proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-                proc.stdin.flush()
-
-            req_id += 1
-            send({"jsonrpc": "2.0", "id": req_id, "method": "initialize", "params": {
+            session = NativeSession(proc)
+            runner["session"] = session
+            req_id = session.request("initialize", {
                 "clientInfo": {"name": "work-anywhere", "title": "Work Anywhere", "version": "1.0.0"},
-                "capabilities": {"experimentalApi": True}}})
-            send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+                "capabilities": {"experimentalApi": True}})
             resume_id = 0
             start_id = 0
             goal_check_id = 0
@@ -872,45 +863,50 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
             while not stop_ev.is_set():
                 wait_s = 1.0 if waiting_next_until is None else max(0.1, min(1.0, waiting_next_until - time.monotonic()))
                 try:
-                    raw = out_q.get(timeout=wait_s)
+                    ev = session.events.get(timeout=wait_s)
                 except queue.Empty:
-                    if waiting_next_until is not None and time.monotonic() >= waiting_next_until:
-                        # Confirm goal status from SQLite/app-server; exit loop if no longer active.
-                        g = codex_native.read_goals_sqlite(CODEX_HOME).get(thread_id)
-                        if not g or g.get("status") != "active":
-                            break
-                        waiting_next_until = time.monotonic() + 15.0
+                    if not session.connected:
+                        break
                     continue
-                if raw is None:
-                    break
-                try:
-                    ev = json.loads(raw)
-                except ValueError:
+                if ev.get("method") and "id" in ev:
+                    # Server requests must never collide with our RPC IDs or be
+                    # silently approved. Retain a bounded owner-local inbox.
+                    requests = runner.setdefault("requests", [])
+                    if len(requests) >= 32:
+                        runner["error"] = "Native approval inbox full; local handling required"
+                        session.detach()
+                        break
+                    requests.append(ev)
+                    PROJECTS_SNAPSHOT_AT = 0.0
                     continue
                 if ev.get("id") == 1:
                     if "error" in ev:
                         break
-                    req_id += 1
-                    resume_id = req_id
+                    session.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
                     rp = {"threadId": thread_id, "cwd": cwd}
                     if model:
                         rp["model"] = model
-                    send({"jsonrpc": "2.0", "id": resume_id, "method": "thread/resume", "params": rp})
+                    resume_id = session.request("thread/resume", rp)
                     continue
                 if resume_id and ev.get("id") == resume_id:
                     if "error" in ev:
                         break
-                    req_id += 1
-                    start_id = req_id
                     tp = {"threadId": thread_id, "cwd": cwd, "input": [{"type": "text", "text": prompt_text}]}
                     if model:
                         tp["model"] = model
-                    send({"jsonrpc": "2.0", "id": start_id, "method": "turn/start", "params": tp})
+                    start_id = session.request("turn/start", tp)
+                    runner["start_id"] = start_id
                     continue
-                if start_id and ev.get("id") == start_id:
+                with GOAL_RUNNERS_LOCK:
+                    current_start_id = runner.get("start_id")
+                if current_start_id and ev.get("id") == current_start_id:
                     if "error" in ev:
                         break
-                    runner["turn_id"] = ((ev.get("result") or {}).get("turn") or {}).get("id")
+                    runner["ready"] = True
+                    runner["starting"] = False
+                    acknowledged_turn = ((ev.get("result") or {}).get("turn") or {}).get("id")
+                    if acknowledged_turn != runner.get("last_completed_turn"):
+                        runner["turn_id"] = acknowledged_turn
                     waiting_next_until = None
                     continue
                 if goal_check_id and ev.get("id") == goal_check_id:
@@ -918,11 +914,13 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                     g = codex_native.normalize_goal((ev.get("result") or {}).get("goal"))
                     if not g or g.get("status") != "active":
                         goal_active = False
-                        break
                     waiting_next_until = time.monotonic() + 10.0
                     continue
                 method = ev.get("method")
                 params = ev.get("params") or {}
+                event_thread = params.get("threadId") or (params.get("turn") or {}).get("threadId")
+                if event_thread is not None and event_thread != thread_id:
+                    continue
                 if method == "thread/goal/updated":
                     g = codex_native.normalize_goal(params.get("goal"))
                     PROJECTS_SNAPSHOT_AT = 0.0
@@ -937,21 +935,21 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                         runner["turn_id"] = t["id"]
                     waiting_next_until = None
                 elif method == "turn/completed":
-                    runner["turn_id"] = None
+                    completed = (params.get("turn") or {}).get("id")
+                    runner["last_completed_turn"] = completed
+                    if not completed or runner.get("turn_id") == completed:
+                        runner["turn_id"] = None
                     PROJECTS_SNAPSHOT_AT = 0.0
                     t_status = (params.get("turn") or {}).get("status")
-                    if not goal_active or t_status in ("failed", "interrupted"):
-                        break
-                    req_id += 1
-                    goal_check_id = req_id
-                    send({"jsonrpc": "2.0", "id": goal_check_id, "method": "thread/goal/get", "params": {"threadId": thread_id}})
-        except OSError:
-            pass
+                    # Keep the owner available for metadata controls when paused;
+                    # Goal pause/clear never kills a live or completed turn.
+                    goal_check_id = session.request("thread/goal/get", {"threadId": thread_id})
+        except (OSError, SessionError) as exc:
+            runner["error"] = str(exc)
         finally:
-            if proc:
-                codex_native._kill_quiet(proc)
+            runner["ready"] = False
             with GOAL_RUNNERS_LOCK:
-                if GOAL_RUNNERS.get(thread_id) is runner:
+                if GOAL_RUNNERS.get(thread_id) is runner and (proc is None or proc.poll() is not None):
                     GOAL_RUNNERS.pop(thread_id, None)
             PROJECTS_SNAPSHOT_AT = 0.0
 
@@ -1255,15 +1253,38 @@ def goal_controller(tid):
             jobs = [j for j in JOBS.values() if j.get('thread_id') == tid]
             running = any(j.get('status') == 'running' for j in jobs)
             pending = any(j.get('status') == 'waiting' for j in jobs)
-        return {'state': 'running' if owned or running or kind == 'active' else ('idle' if kind == 'idle' else 'unknown'), 'pending': pending}
+        session = runner.get('session') if owned else None
+        controllable = bool(owned and runner.get('ready') and session and session.connected)
+        owner_busy = bool(owned and (not runner.get('ready') or runner.get('turn_id') or runner.get('starting')))
+        state = 'running' if owner_busy or running or (not owned and kind == 'active') else ('idle' if controllable or kind == 'idle' else 'unknown')
+        return {'state': state, 'pending': pending or bool(owned and runner.get('requests')), 'controllable': controllable, 'control_source': 'bridge_owner' if owned else 'external_or_unowned', 'approval_pending': bool(owned and runner.get('requests'))}
+    unowned = object()
+    def owner_rpc(method, params):
+        with GOAL_RUNNERS_LOCK:
+            owner = GOAL_RUNNERS.get(tid)
+        if owner is None:
+            return unowned
+        session = owner.get('session')
+        if not owner.get('ready') or not session or not session.connected:
+            raise SessionError('Owned connection unavailable; readback required, no competing writer started')
+        result = session.call(method, params)
+        if not isinstance(result, dict):
+            raise SessionError('Invalid owner receipt; no competing fallback permitted')
+        return result
+    def read():
+        result = owner_rpc('thread/goal/get', {'threadId': tid})
+        return {'goal': codex_native.normalize_goal(result.get('goal'))} if result is not unowned else codex_native.get_goal(CODEX, tid, CODEX_HOME)
     def write(fields):
         global PROJECTS_SNAPSHOT_AT
-        result = codex_native.set_goal(CODEX, tid, **fields)
+        params = {'threadId': tid, 'origin': 'user', **{('tokenBudget' if key == 'token_budget' else key): value for key, value in fields.items()}}
+        result = owner_rpc('thread/goal/set', params)
+        result = {'goal': codex_native.normalize_goal(result.get('goal'))} if result is not unowned else codex_native.set_goal(CODEX, tid, **fields)
         PROJECTS_SNAPSHOT_AT = 0.0
         return result
     def clear():
         global PROJECTS_SNAPSHOT_AT
-        result = codex_native.clear_goal(CODEX, tid)
+        result = owner_rpc('thread/goal/clear', {'threadId': tid, 'origin': 'user'})
+        result = {'cleared': bool(result.get('cleared', True))} if result is not unowned else codex_native.clear_goal(CODEX, tid)
         PROJECTS_SNAPSHOT_AT = 0.0
         return result
     def start(goal, model, operation):
@@ -1271,7 +1292,7 @@ def goal_controller(tid):
         if not Path(cwd).is_dir(): raise ValueError('Thread directory unavailable')
         return start_goal_runner(tid, cwd, "请围绕以下原生目标持续推进直到达成或被暂停：\n" + goal['objective'], model=model)
     return goal_control.GoalControl(QUEUE_DIR.parent / 'goal-operations', tid,
-        lambda: codex_native.get_goal(CODEX, tid, CODEX_HOME), runtime, write, clear, start)
+        read, runtime, write, clear, start)
 
 def plan_controller(tid):
     def authorize():

@@ -207,6 +207,97 @@ class DesktopGoalTests(unittest.TestCase):
         self.assertEqual(self.post({'status': 'blocked'})[0], 200)
         self.assertEqual(self.goal['status'], 'blocked'); self.assertEqual(self.b.JOBS, queued)
 
+    def test_owned_running_metadata_uses_same_session_without_start_or_stop(self):
+        from unittest.mock import Mock
+        requests = []
+        def call(method, params):
+            requests.append((method, params))
+            self.assertEqual(params['threadId'], desktop_fixture.THREAD)
+            if method == 'thread/goal/set':
+                self.goal.update({k: v for k, v in params.items() if k in ('status', 'objective')})
+            elif method == 'thread/goal/clear':
+                self.goal = None
+                return {'cleared': True}
+            return {'goal': copy.deepcopy(self.goal)}
+        session = Mock(connected=True, call=call)
+        runner = {'stop': threading.Event(), 'proc': Mock(), 'session': session,
+                  'ready': True, 'turn_id': 'synthetic-running-turn'}
+        runner['proc'].poll.return_value = None
+        self.b.GOAL_RUNNERS[desktop_fixture.THREAD] = runner
+        queued = copy.deepcopy(self.b.JOBS)
+        with (patch.object(self.b.codex_native, 'get_goal', side_effect=AssertionError('competing reader')),
+             patch.object(self.b.codex_native, 'set_goal', side_effect=AssertionError('competing writer')),
+             patch.object(self.b, 'stop_goal_runner') as stop):
+            self.assertEqual(self.post({'status': 'paused'})[0], 200)
+            self.assertEqual(self.post({'status': 'active', 'start': True})[0], 200)
+            self.assertEqual(self.post({}, clear=True)[0], 200)
+            stop.assert_not_called()
+        self.assertEqual(runner['turn_id'], 'synthetic-running-turn')
+        self.assertEqual(self.b.JOBS, queued)
+        self.assertFalse(runner['stop'].is_set())
+        self.assertNotIn('turn/start', [m for m, p in requests])
+
+    def test_disconnected_owner_cannot_fall_back_to_competing_instance(self):
+        from unittest.mock import Mock
+        proc = Mock(); proc.poll.return_value = None
+        self.b.GOAL_RUNNERS[desktop_fixture.THREAD] = {
+            'stop': threading.Event(), 'proc': proc, 'ready': True,
+            'session': Mock(connected=False), 'turn_id': None}
+        with patch.object(self.b.codex_native, 'set_goal', side_effect=AssertionError('competing writer')):
+            self.assertNotEqual(self.post({'status': 'active'})[0], 200)
+        self.assertFalse(self.calls)
+
+    def test_runner_retains_owner_after_pause_clear_and_completed_turn(self):
+        import subprocess
+        import sys
+        import time
+        script = '''import json,sys
+goal={'objective':'synthetic runner goal','status':'active','tokensUsed':7};starts=0
+def emit(value):print(json.dumps(value),flush=True)
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method');p=r.get('params',{});result={}
+ if m=='thread/goal/set':
+  if goal is None:goal={}
+  goal.update({k:v for k,v in p.items() if k in ('status','objective')})
+  result={'goal':goal};emit({'method':'thread/goal/updated','params':{'threadId':p['threadId'],'goal':goal}})
+ elif m=='thread/goal/get':result={'goal':goal}
+ elif m=='thread/goal/clear':goal=None;result={'cleared':True}
+ elif m=='turn/start':starts+=1;result={'turn':{'id':'turn-'+str(starts)}}
+ elif m=='test/complete':emit({'method':'turn/completed','params':{'threadId':p['threadId'],'turn':{'id':'turn-'+str(starts),'status':'completed'}}})
+ elif m=='test/stats':result={'starts':starts}
+ if 'id' in r:emit({'id':r['id'],'result':result})
+'''
+        proc = subprocess.Popen([sys.executable, '-u', '-c', script], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, encoding='utf-8')
+        def cleanup():
+            runner = self.b.GOAL_RUNNERS.get(desktop_fixture.THREAD)
+            if runner: runner['stop'].set()
+            if proc.poll() is None: proc.terminate()  # Test-owned synthetic process only.
+            proc.wait(timeout=5); proc.stdin.close()
+            if runner and runner.get('session'): runner['session']._reader.join(timeout=3)
+            proc.stdout.close()
+        self.addCleanup(cleanup)
+        def wait_for(predicate):
+            until = time.monotonic() + 4
+            while not predicate() and time.monotonic() < until: time.sleep(.01)
+            self.assertTrue(predicate())
+        with patch.object(self.b.subprocess, 'Popen', return_value=proc) as launch:
+            self.assertTrue(self.b.start_goal_runner(desktop_fixture.THREAD, str(self.case.root), 'synthetic turn'))
+            wait_for(lambda: self.b.GOAL_RUNNERS[desktop_fixture.THREAD].get('ready'))
+            runner = self.b.GOAL_RUNNERS[desktop_fixture.THREAD]
+            session = runner['session']
+            self.assertEqual(self.post({'status': 'paused'})[0], 200)
+            self.assertEqual(self.post({}, clear=True)[0], 200)
+            self.assertIsNone(proc.poll())
+            self.assertEqual(runner['turn_id'], 'turn-1')
+            session.call('test/complete', {'threadId': desktop_fixture.THREAD})
+            wait_for(lambda: runner.get('turn_id') is None)
+            self.assertIsNone(proc.poll())
+            self.assertEqual(self.post({'objective': 'explicit restore', 'status': 'paused'})[0], 200)
+            self.assertEqual(session.call('test/stats', {})['starts'], 1)
+            launch.assert_called_once()
+
 
 class GoalHTTPTests(unittest.TestCase):
     def setUp(self):

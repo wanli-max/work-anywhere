@@ -125,7 +125,7 @@ class GoalControl:
                     'error': '原操作结果仍未确认，未重复写入或启动；请刷新核对实际目标，编辑内容已保留'}, 'uncertain')
             record = {'fingerprint': fingerprint, 'at': time.time(), 'phase': 'preparing'}
             runtime = state['runtime']
-            if runtime.get('state') == 'running' or runtime.get('writer_busy'):
+            if (runtime.get('state') == 'running' or runtime.get('writer_busy')) and runtime.get('controllable') is not True:
                 return finish(409, {**state, 'code': 'goal_writer_busy', 'started': False,
                     'error': 'Goal状态与当前回合独立；本会话仍有执行或写入占用。请等待当前回合结束后刷新重试，任务和队列未取消。'})
             if not state['verified']:
