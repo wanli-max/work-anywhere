@@ -32,7 +32,7 @@ const tid='11111111-1111-4111-a111-111111111111';
     assert(header.overflow<=1,'brand must contain its text: '+headerDetail);
     assert(header.text.right<=header.row.right+1,'brand text must stay inside header: '+headerDetail);
     assert(header.text.right<=header.buttons.left+1||header.text.bottom<=header.buttons.top+1||header.buttons.bottom<=header.text.top+1,'painted brand must not cover header buttons: '+headerDetail);
-    assert.equal(await page.locator('.brand-actions button:visible').count(),3,'all header actions remain visible');
+    for(const id of ['feishuButton','planButton','inboxButton','settingsButton']) assert(await page.locator('.brand-actions #'+id).isVisible(),id+' remains visible');
     await page.locator('.thread').filter({hasText:'Menu test'}).first().click();
     await page.fill('#reply','Draft remains in place\nSecond draft line\nThird draft line');
     const before=await page.locator('#composerWrap').boundingBox();
