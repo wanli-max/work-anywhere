@@ -601,7 +601,7 @@ def _extract_json_obj(raw: str) -> dict:
     raise ValueError("router returned non-JSON output")
 
 
-def _call_llm_json(system_prompt: str, user_prompt: str, *, max_tokens: int = 500, timeout: int = 45) -> dict:
+def _call_llm_json(system_prompt: str, user_prompt: str, *, max_tokens: int = 500, timeout: int = 45, model_override: str | None = None) -> dict:
     cfg_path = Path(
         os.environ.get(
             "VOICEIDE_SUPER_AGENT_CONFIG",
@@ -614,7 +614,7 @@ def _call_llm_json(system_prompt: str, user_prompt: str, *, max_tokens: int = 50
         raise ValueError("invalid endpoint")
     key = Path(config["key_file"]).read_text(encoding="utf-8").strip()
     payload = {
-        "model": config["model"],
+        "model": model_override or config["model"],
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

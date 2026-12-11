@@ -13,6 +13,12 @@ Configuration and runtime data have separate ownership and backup rules; they ar
 
 Current mechanism limits: the restricted server gate accepts only the mobile entry/vendor JS/CSS and API/runner Python paths, with at most 30 files. It cannot deploy arbitrary static assets/templates or enforce main provenance for other clients; unchanged already-live resources can be inventoried and retained. New/changed unsupported paths require the existing authorized administrator process, not privilege escalation or editing the server publisher. The main/backup checks above are enforced by this repository client. No server publisher or permissions are changed by this workflow.
 
+## Runtime boundaries to preserve
+
+Bridge-owned Goal controls reuse the same native stdio owner. The owner still lives in the bridge process: do not restart the bridge while it owns a live or paused native session. Metadata pause/clear must not terminate the current turn. A desktop-owned stdio session without a supported control endpoint remains read-only from Work Anywhere; this release does not provide desktop hot takeover.
+
+The integrated live service worker caches static assets, but does not cache authenticated application documents. Offline navigation shows a bounded connection-error page; reconnecting loads the latest document. Local attachment drafts remain in their scoped persistent store. Do not describe this as a complete offline application shell or delete draft data while updating the service worker.
+
 ## Historical deployment notes
 
 The following records describe earlier topology; inspect current authentication/routing before using them.

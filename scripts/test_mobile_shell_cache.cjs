@@ -21,14 +21,16 @@ const worker=execFileSync(process.env.PYTHON||'python',['-X','utf8','-B','-c',"i
   await page.goto(url);await page.evaluate(async()=>{await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}))});
   await page.reload();assert.equal(await page.title(),'Shell one');
   version='two';await page.reload();assert.equal(await page.title(),'Shell two','online reload must show newly deployed shell immediately');
-  await context.setOffline(true);await page.reload();assert.equal(await page.title(),'Shell two','offline launch retains last successful shell');
+  await page.evaluate(async()=>{await fetch('/assets/synthetic.js');if(await caches.match('/'))throw Error('authenticated document was cached')});
+  await context.setOffline(true);await page.reload();assert.match(await page.locator('body').innerText(),/暂时无法连接网站/,'offline navigation must not restore an obsolete authenticated document');
+  assert.equal(await page.evaluate(async()=>{const r=await fetch('/assets/synthetic.js');return r.text()}),'// synthetic asset','static asset cache remains usable offline');
   await context.setOffline(false);deny=true;await page.reload();assert.equal(await page.title(),'Login','auth redirect must never show cached signed-in shell');
-  await context.setOffline(true);await page.goto(url);assert.match(await page.locator('body').innerText(),/离线/,'auth redirect clears obsolete shell cache');
+  await context.setOffline(true);await page.goto(url);assert.match(await page.locator('body').innerText(),/暂时无法连接网站/,'auth redirect never exposes a cached signed-in document');
   for(const status of [401,403]){
    await context.setOffline(false);deny=false;await page.goto(url);assert.equal(await page.title(),'Shell two');
    deny=status;await page.reload();assert.equal(await page.title(),'Denied');
-   await context.setOffline(true);await page.reload();assert.match(await page.locator('body').innerText(),/\u79bb\u7ebf/);
+   await context.setOffline(true);await page.reload();assert.match(await page.locator('body').innerText(),/暂时无法连接网站/);
   }
-  console.log('PASS: actual HTTP/Chrome service worker uses new online shell, offline fallback, auth redirect and cache removal');
+  console.log('PASS: actual HTTP/Chrome worker uses fresh network documents, bounded offline error, cached static assets and no authenticated-document fallback');
  }finally{if(browser)await browser.close();if(server)await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});

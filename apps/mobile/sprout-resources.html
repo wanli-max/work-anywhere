@@ -1,0 +1,102 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>验证资源</title>
+<link rel="stylesheet" href="https://research.oridock.com/static/source-han-font.css?v=task-title-type-20261118">
+<style>
+:root{--avatar-size:76px;--resource-body:12px;--resource-heading:13px;--paper:#faf8f4;--panel:#fffefa;--ink:#302e2b;--muted:#665d54;--line:#e4ddd3;--green-text:#aa4d32;--settled:#2ba568;--spent:#b5b5b5;font:var(--resource-body)/1.5 var(--resource-font,Inter,"Sprout Han Sans","Microsoft YaHei",system-ui,sans-serif);color:var(--ink);background:var(--paper);font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;padding:12px 0 0}button,input,select{font:inherit;color:inherit}button,a,summary{ -webkit-tap-highlight-color:transparent}button{cursor:pointer}a{color:var(--green-text);text-decoration:none}a:hover{text-decoration:underline}
+.assistant-card{background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:0 0 12px;position:relative;margin-bottom:0}.cli-section{padding:12px 0;border-bottom:1px solid var(--line)}
+.assistant-main{display:flex;align-items:flex-start;gap:15px}.panda-avatar{width:var(--avatar-size);height:var(--avatar-size);flex:none;display:grid;place-items:center;border-radius:0;background:transparent;box-shadow:none;transition:filter .25s}.panda-avatar img{width:var(--avatar-size);height:var(--avatar-size);object-fit:contain}
+[data-online="false"] .panda-avatar{filter:grayscale(1);opacity:.55}.assistant-copy{grid-auto-rows:20px;align-items:center;min-width:0;flex:1;display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:6px;row-gap:8px;padding-right:20px}.assistant-heading{grid-column:2;display:flex;align-items:center;gap:8px;height:20px}.assistant-heading h3{line-height:20px;white-space:nowrap}h3{font-size:var(--resource-heading);letter-spacing:-.3px;font-weight:650;margin:0}
+.status{display:inline-flex;align-items:center;gap:4px;font-size:var(--resource-heading);line-height:20px;height:20px;color:var(--settled);white-space:nowrap}.status:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--settled);box-shadow:0 0 0 3px #72a16e16}[data-online="false"] .status{color:var(--muted)}[data-online="false"] .status:before{background:var(--spent);box-shadow:none}
+.assistant-caption{grid-column:2;font-size:var(--resource-body);line-height:19px;color:var(--muted);margin:0}.model-line{height:20px;grid-column:2;display:grid;grid-template-columns:14px minmax(0,1fr);align-items:center;column-gap:6px;color:var(--green-text);font-size:var(--resource-body);line-height:20px;min-width:0}.model-line svg{width:14px;height:14px;display:block;align-self:center}.model-line span{display:block;line-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.assistant-settings>summary{position:absolute;top:0;right:0;list-style:none;width:20px;height:20px;display:grid;place-items:center;color:var(--muted);cursor:pointer;border-radius:7px}.assistant-settings>summary::-webkit-details-marker{display:none}.assistant-settings>summary:hover{background:color-mix(in srgb,var(--ink) 5%,transparent);color:var(--green-text)}.assistant-settings>summary svg{width:14px;height:14px}.settings-form{padding-top:14px;margin-top:14px;border-top:1px solid var(--line)}.settings-form label{display:block;font-size:var(--resource-body);margin-bottom:5px}.settings-form input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);outline:none}.settings-form input:focus{border-color:var(--green-text)}.settings-note{font-size:var(--resource-body);line-height:1.7;color:var(--muted);margin:6px 0 9px}.save-button{padding:5px 12px;border:0;border-radius:7px;background:var(--green-text);color:#fff;font-size:var(--resource-body)}.save-note{font-size:var(--resource-body);color:var(--green-text);margin:6px 0 0}
+.section-heading{height:24px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}.section-heading h3{line-height:20px;font-size:var(--resource-heading);font-weight:600}.cli-controls{height:24px;display:flex;align-items:center;justify-content:flex-end;gap:9px;min-width:0;flex:1}.device-picker{height:24px;position:relative;min-width:0;max-width:52%;display:flex;align-items:center;gap:5px;color:var(--muted);font-size:var(--resource-body)}.device-picker svg{width:12px;height:12px;flex:none}.device-picker select{min-width:0;max-width:100%;font-size:var(--resource-body);white-space:nowrap;text-overflow:ellipsis;border:0;background:transparent;height:24px;line-height:19px;padding:0;color:var(--muted);outline-offset:3px}
+.usage-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.quota-card{min-width:0;display:flex;flex-direction:column;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel);--provider:var(--green-text);position:relative;overflow:hidden}.quota-card.gemini{--provider:#7582d7}.quota-card.claude{--provider:#c78361}
+.provider-head{display:flex;align-items:center;gap:6px;min-width:0;height:40px;flex:none}.provider-copy{min-width:0;display:grid;grid-template-rows:20px 20px;align-items:center}.provider-logo{width:28px;height:28px;flex:none;display:grid;place-items:center;color:var(--provider)}.provider-logo svg{width:24px;height:24px}.codex .provider-logo svg{width:24px;height:24px}.gemini .provider-logo svg{width:24px;height:24px}.claude .provider-logo{color:#c57b56}
+.quota-card[data-ready="false"] .provider-logo{filter:grayscale(1);opacity:.45}
+.quota-card h4{font-size:var(--resource-heading);line-height:20px;font-weight:650;margin:0}.provider-status{font-size:var(--resource-body);color:var(--muted);display:block;line-height:19px;margin:0}.quota-card[data-ready="false"] .provider-status{color:var(--muted)}
+.quota-summary{height:20px;display:flex;align-items:center;justify-content:space-between;gap:4px;margin:8px 0;white-space:nowrap}.quota-value{font-size:var(--resource-heading);line-height:20px;font-weight:550;letter-spacing:-.3px;font-variant-numeric:tabular-nums;margin:0;color:var(--ink)}.quota-value small{font-size:inherit;font-weight:400;letter-spacing:0;margin-left:2px;color:var(--muted)}
+.quota-label{line-height:19px;font-size:var(--resource-body);color:var(--muted);margin:0;white-space:nowrap}.quota-meter{height:3px;border-radius:6px;overflow:hidden;background:color-mix(in srgb,var(--ink) 8%,transparent)}.quota-meter i{display:block;height:100%;border-radius:inherit;background:var(--provider);opacity:.7;transition:width .4s}
+.quota-detail{min-height:36px;font-size:var(--resource-body);line-height:1.5;color:var(--muted);margin:8px 0 0;overflow-wrap:anywhere}.quota-detail span,.quota-detail time{display:block;line-height:18px}.quota-detail time{font-variant-numeric:tabular-nums;white-space:nowrap}.resources-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:var(--resource-body);margin-top:10px}.resources-footer p{margin:0;min-width:0}.refresh-button{width:24px;height:24px;flex:none;border:0;background:none;color:var(--muted);padding:2px;display:grid;place-items:center}.refresh-button svg{width:14px;height:14px}.connection-note{font-size:var(--resource-body);color:var(--muted);margin:6px 0 0;display:none}.connection-note:not(:empty){display:block}#deviceState{line-height:19px;font-size:var(--resource-body);color:var(--muted);margin:0;white-space:nowrap}button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--green-text);outline-offset:3px}@media(max-width:340px){.assistant-card{padding:0 0 12px}.assistant-main{gap:11px}.usage-grid{gap:8px}.quota-card{padding:10px}.quota-value{font-size:var(--resource-heading)}.quota-summary{gap:4px}}
+@media(max-width:420px){:root[data-large-type="true"] .usage-grid{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}
+</style>
+<section class="assistant-card" id="assistantCard" data-online="false">
+ <div class="assistant-main">
+  <div class="panda-avatar" role="img" aria-label="小熊猫助手">
+   <img src="/assets/redpanda.png?v=2" alt="" width="76" height="76">
+  </div>
+  <div class="assistant-copy"><div class="assistant-heading"><h3>小助理</h3><span id="assistant" class="status">连接中</span></div><p class="assistant-caption">跟进实验 · 汇总结论</p><div class="model-line"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2m10-4h2m-2 4h2"/></svg><span id="assistantModel">正在读取模型</span></div></div>
+ </div>
+ <details class="assistant-settings"><summary aria-label="设置小助理模型" title="设置小助理模型"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9 3 6 0 1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1 1-3Z"/></svg></summary><div class="settings-form"><label for="model">小助理模型</label><input id="model" placeholder="留空使用系统默认模型"><p class="settings-note">填写已接入的模型 ID，仅用于你的验证监控与总结。</p><button id="save" class="save-button" type="button">保存设置</button><p id="saved" class="save-note" role="status"></p></div></details>
+</section>
+<section class="cli-section"><div class="section-heading"><h3>CLI</h3><div class="cli-controls"><label class="device-picker"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="1.5" y="2" width="13" height="9" rx="1.5"/><path d="M5 14h6m-3-3v3"/></svg><select id="device" aria-label="执行设备"></select></label><span id="deviceState"></span><button id="refresh" class="refresh-button" type="button" aria-label="刷新资源" title="刷新资源"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M13 6a5.3 5.3 0 1 0 .2 4M13 2v4H9"/></svg></button></div></div><div id="usage" class="usage-grid"></div><p id="notice" class="connection-note" role="status"></p></section>
+<script>
+const $=id=>document.getElementById(id);let generation=0,refreshing=false;
+async function api(path,options={}){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(30000),...options});if(r.status===401)throw Error('请先打开 WorkAnywhere 登录，再刷新资源。');if(!r.ok)throw Error('读取失败（'+r.status+'）');return r.json()}
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function assistant(a){$('assistantCard').dataset.online=String(Boolean(a.online));$('assistant').textContent=a.online?'在线':'离线';$('assistantModel').textContent=a.model||'模型未配置';if(document.activeElement!==$('model'))$('model').value=a.custom_model||''}
+async function device(){const token=++generation,id=$('device').value;$('usage').replaceChildren();$('deviceState').textContent='检测设备…';if(!id)$('deviceState').textContent='暂无自有设备';
+const results=id?await Promise.allSettled([api('/api/codex/projects?machine='+encodeURIComponent(id)),api('/api/codex/usage?machine='+encodeURIComponent(id))]):[{status:'fulfilled',value:{online:false,providers:[]}},{status:'fulfilled',value:{}}];if(token!==generation)return;
+const d=results[0].status==='fulfilled'?results[0].value:{online:false,providers:[]};$('deviceState').textContent=!id?'暂无自有设备':d.online===false?'设备离线':'设备已连接';
+
+const reported=d.providers||[...new Set((d.projects||[]).map(p=>p.provider||'codex'))].map(id=>({id,ready:true}));
+const payload=results[1].status==='fulfilled'?results[1].value:null;
+const icons={
+codex:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></svg>',
+gemini:'<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="gemini-color" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#8763dc"/><stop offset=".5" stop-color="#527fe9"/><stop offset="1" stop-color="#6ebde1"/></linearGradient></defs><path fill="url(#gemini-color)" d="M12 1c1.5 6.8 4.2 9.5 11 11-6.8 1.5-9.5 4.2-11 11C10.5 16.2 7.8 13.5 1 12 7.8 10.5 10.5 7.8 12 1Z"/></svg>',
+claude:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M8 3l8 18M3 8l18 8M3 16l18-8M8 21 16 3"/></svg>'};
+for(const id of ['codex','gemini','claude']){
+ const provider=reported.find(p=>p.id===id),ready=Boolean(provider&&provider.ready!==false);
+ const box=node('article','');box.className='quota-card '+id;box.dataset.ready=String(ready);
+ const icon=document.createElement('div');icon.className='provider-logo';icon.innerHTML=icons[id];icon.setAttribute('aria-label',({codex:'Codex / GPT',gemini:'Gemini',claude:'Claude'}[id])+' 图标');
+ const name=node('h4',({codex:'Codex',gemini:'Gemini',claude:'Claude'}[id]));const dot=node('span',ready?'可用':'未连接');dot.className='provider-status';
+ const header=node('div','');header.className='provider-head';const copy=node('div','');copy.className='provider-copy';copy.append(name,dot);header.append(icon,copy);box.append(header);
+ const u=payload?(payload.usageByProvider?(payload.usageByProvider[id]||{}):((d.provider===id||(!d.provider&&id==='codex'))?payload:{})):{};
+ const limits=Object.values(u.rateLimitsByLimitId||{});if(!limits.length&&u.rateLimits)limits.push(u.rateLimits);
+ const windows=limits.filter(l=>!l.extra).flatMap(l=>[l.primary,l.secondary].filter(w=>typeof w?.usedPercent==='number'));
+ const main=windows.find(w=>w.windowDurationMins===10080);
+ const value=node('div','');value.className='quota-value';
+ const label=node('p','本周剩余');label.className='quota-label';
+ const expired=main?.resetsAt&&main.resetsAt*1000<=Date.now();
+ if(main&&!expired){value.textContent=String(Math.round(Math.max(0,Math.min(100,100-main.usedPercent))));value.append(node('small','%'))}else value.textContent='—';
+ const summary=node('div','');summary.className='quota-summary';summary.append(value,label);box.append(summary);
+ const meter=document.createElement('div');meter.className='quota-meter';const fill=document.createElement('i');fill.style.width=main&&!expired?Math.max(0,Math.min(100,100-main.usedPercent))+'%':'0%';meter.append(fill);box.append(meter);
+ const detail=node('p','');detail.className='quota-detail';
+ const reset=node('time',main?.resetsAt?new Date(main.resetsAt*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'—');
+ if(main?.resetsAt)reset.dateTime=new Date(main.resetsAt*1000).toISOString();
+ detail.append(node('span','重置时间'),reset);
+ detail.title=u.error||u.reason||(expired?'等待周额度重置更新':!main?(ready?'接口未提供周额度':'连接后显示周额度'):u.stale?'上次读取结果':'每周额度重置时间');box.append(detail);
+ if(u.error)box.title=u.error;
+ $('usage').append(box);
+}
+
+}
+async function refresh(){if(refreshing)return;refreshing=true;$('refresh').disabled=true;try{const d=await api('/api/sprout-verifications/resources');assistant(d.assistant);const old=$('device').value;$('device').replaceChildren();for(const m of d.machines||[])$('device').add(new Option(m.label||m.id,m.id));if([...$('device').options].some(o=>o.value===old))$('device').value=old;$('notice').textContent='';await device()}catch(e){$('notice').textContent=e.message;$('assistantCard').dataset.online='false';$('assistant').textContent='未连接';$('assistantModel').textContent='';$('usage').replaceChildren();$('deviceState').textContent='未连接';$('device').replaceChildren()}finally{refreshing=false;$('refresh').disabled=false}}
+$('device').onchange=device;$('refresh').onclick=refresh;$('save').onclick=async()=>{$('save').disabled=true;try{const d=await api('/api/sprout-verifications/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:$('model').value.trim()})});assistant(d.assistant);$('saved').textContent='已保存，从下一次总结生效。'}catch(e){$('saved').textContent=e.message}finally{$('save').disabled=false}};
+const sproutOrigin='https://research.oridock.com';
+let lastHeight=0;
+function reportHeight(){const height=Math.ceil(document.body.getBoundingClientRect().height);if(height!==lastHeight){lastHeight=height;parent.postMessage({type:'sprout-resource-height',height},sproutOrigin)}}
+window.addEventListener('message',event=>{
+ if(event.origin!==sproutOrigin||event.source!==parent||event.data?.type!=='sprout-resource-theme')return;
+ const data=event.data;
+ for(const key of ['--paper','--panel','--ink','--muted','--line','--green-text','--settled','--spent']){
+  if(typeof data.variables?.[key]==='string'&&CSS.supports('color',data.variables[key]))document.documentElement.style.setProperty(key,data.variables[key]);
+ }
+ document.documentElement.dataset.largeType=String(parseFloat(data.typography?.body||'12')>12);
+ for(const [name,value] of Object.entries(data.typography||{})){if(['body','heading'].includes(name)&&typeof value==='string'&&CSS.supports('font-size',value))document.documentElement.style.setProperty('--resource-'+name,value)}
+ if(typeof data.fontFamily==='string')document.documentElement.style.setProperty('--resource-font',data.fontFamily);
+ document.documentElement.style.colorScheme=data.theme==='dark'?'dark':'light';
+ reportHeight();
+});
+new ResizeObserver(reportHeight).observe(document.body);
+
+window.addEventListener('message',async event=>{
+ if(event.origin!==sproutOrigin||event.source!==parent)return;
+ if(event.data?.type==='sprout-resource-session'){
+  try{await api('/api/auth/sprout-session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:event.data.ticket})});document.querySelector('.panda-avatar img').src='/assets/redpanda.png?v=2&connected=1';await refresh()}
+  catch(e){$('notice').textContent=e.message}
+ }else if(event.data?.type==='sprout-resource-denied'){$('notice').textContent='仅 lipengwan 可访问验证资源。';$('assistant').textContent='无访问权限';$('assistantModel').textContent=''}
+});
+parent.postMessage({type:'sprout-resource-ready'},sproutOrigin);
+setInterval(()=>{if(!document.hidden&&$('device').options.length)refresh()},45000);if(parent===window)refresh();
+</script></html>

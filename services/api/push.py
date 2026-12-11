@@ -370,31 +370,15 @@ class Notifier:
             self.sleep(POLL_SECONDS)
 
 
-SERVICE_WORKER = r"""// Work Anywhere: keeps an offline shell while checking the network first for page navigations,
-// shows cloud push notices when pinged, and opens the target session on tap.
-const SHELL_CACHE='wa-shell-v1';
-const SHELL_ASSETS=['/','/assets/markdown-it.min.js?v=1'];
-self.addEventListener('install',event=>{
-  event.waitUntil((async()=>{
-    try{
-      const cache=await caches.open(SHELL_CACHE);
-      await Promise.all(SHELL_ASSETS.map(async url=>{
-        const controller=new AbortController();
-        const timeout=setTimeout(()=>controller.abort(),8000);
-        try{
-          const res=await fetch(url,{credentials:'include',cache:'no-cache',signal:controller.signal});
-          if(res&&res.ok&&res.type==='basic'&&!res.redirected)await cache.put(url,res.clone());
-        }catch(_){}finally{clearTimeout(timeout)}
-      }));
-    }catch(_){}
-    await self.skipWaiting();
-  })());
-});
+SERVICE_WORKER = r"""// Work Anywhere: cache static assets, never an authenticated application document.
+// An old shell can retain obsolete login/reconnection code indefinitely on a slow link.
+const SHELL_CACHE='wa-assets-v2';
+self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>{
   event.waitUntil((async()=>{
     try{
       const keys=await caches.keys();
-      await Promise.all(keys.filter(k=>k!==SHELL_CACHE).map(k=>caches.delete(k)));
+      await Promise.all(keys.filter(k=>(k.startsWith('wa-shell-')||k.startsWith('wa-assets-'))&&k!==SHELL_CACHE).map(k=>caches.delete(k)));
     }catch(_){}
     await self.clients.claim();
   })());
@@ -404,39 +388,28 @@ self.addEventListener('fetch',event=>{
   if(req.method!=='GET')return;
   const url=new URL(req.url);
   if(url.origin!==self.location.origin)return;
-  const isShellDoc=url.pathname==='/'||url.pathname==='/index.html';
+  const isShellDoc=url.pathname==='/'||url.pathname==='/index.html'||url.pathname==='/app';
   const isAsset=url.pathname.startsWith('/assets/');
   if(!isShellDoc&&!isAsset)return;
   event.respondWith((async()=>{
-    const cache=await caches.open(SHELL_CACHE);
-    const cacheKey=isShellDoc?'/':req;
-    const cached=await cache.match(cacheKey);
-    if(isAsset&&cached)return cached;
-    // Bound network-first navigation: an existing shell must remain usable on a stalled link.
+    let cache;
+    if(isAsset){
+      try{cache=await caches.open(SHELL_CACHE);const cached=await cache.match(req);if(cached)return cached}catch(_){}
+    }
     const controller=new AbortController();
-    const hardTimeout=setTimeout(()=>controller.abort(),12000);
-    const netFetch=(async()=>{
-      try{
-        const res=await fetch(req,{cache:'no-cache',signal:controller.signal});
-        // Headers alone do not mean the page downloaded. Race the complete body against the shell fallback.
-        if(res&&res.ok&&res.type==='basic'&&!res.redirected){
-          await res.clone().arrayBuffer();
-          try{await cache.put(cacheKey,res.clone())}catch(_){}
-        }else if(isShellDoc&&res&&(res.redirected||res.type==='opaqueredirect'||res.status===401||res.status===403)){
-          try{await cache.delete('/')}catch(_){}
-        }
-        return res;
-      }catch(_){return null}
-      finally{clearTimeout(hardTimeout)}
-    })();
-    event.waitUntil(netFetch.then(()=>{}));
-    let fallbackTimer;
+    const timeout=setTimeout(()=>controller.abort(),12000);
     try{
-      const response=cached
-        ? await Promise.race([netFetch,new Promise(resolve=>{fallbackTimer=setTimeout(()=>resolve(cached),1200)})])
-        : await netFetch;
-      return response||cached||new Response('连接暂时中断，请重新打开页面。',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
-    }finally{clearTimeout(fallbackTimer)}
+      const response=await fetch(req,{cache:isShellDoc?'no-store':'no-cache',signal:controller.signal});
+      // Include the body in the deadline; headers can arrive before a connection stalls.
+      if(response.ok&&response.type==='basic'&&!response.redirected){
+        await response.clone().arrayBuffer();
+        if(isAsset&&cache)try{await cache.put(req,response.clone())}catch(_){}
+      }
+      return response;
+    }catch(_){
+      return new Response(isShellDoc?'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Work Anywhere</title><main style="font:18px system-ui;padding:32px"><h1>暂时无法连接网站</h1><p>请检查网络，然后重试。</p><a href="/">重新连接</a> · <a href="/login">重新登录</a></main>':'资源暂时无法加载',
+        {status:503,headers:{'Content-Type':isShellDoc?'text/html; charset=utf-8':'text/plain; charset=utf-8','Cache-Control':'no-store'}});
+    }finally{clearTimeout(timeout)}
   })());
 });
 self.addEventListener('push',event=>event.waitUntil((async()=>{

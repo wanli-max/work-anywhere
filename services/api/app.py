@@ -28,6 +28,8 @@ from inbox import InboxMixin, start_forward_cleanup
 from onboarding_form import handle as onboarding_handle
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from plan_mode import PlanMixin, PlanStore, start_plan_watch_loop
+import sprout_monitor
+import sprout_auth
 from feishu import FeishuMixin, FeishuService
 from team_share import (
     SHARED_MACHINE_PREFIX,
@@ -682,6 +684,9 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
     def do_GET(self) -> None:
         url = urlsplit(self.path)
         path = url.path
+        if path == '/sprout-resources':
+            body=(ROOT / 'apps' / 'mobile' / 'sprout-resources.html').read_bytes()
+            return self._write_body(200,'text/html; charset=utf-8',body,'no-store',[('Content-Security-Policy',"frame-ancestors https://research.oridock.com https://996.oridock.com 'self'")])
         if self.auth_get(path):
             return
         if not self.allow_request(path):
@@ -697,6 +702,8 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
         if self.inbox_get(path):
             return
         if self.team_get(path):
+            return
+        if sprout_monitor.handle(self,path):
             return
         if self.super_agent_get(path):
             return
@@ -1150,6 +1157,8 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
                               base=machine['base'], token_file=machine['token_file'])
 
     def do_POST(self) -> None:
+        if sprout_auth.handle(self, urlsplit(self.path).path):
+            return
         if self.auth_post(urlsplit(self.path).path):
             return
         if not self.allow_request(urlsplit(self.path).path):
@@ -1166,6 +1175,8 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
         if self.inbox_post(path):
             return
         if self.team_post(path):
+            return
+        if sprout_monitor.handle(self,path,post=True):
             return
         if self.super_agent_post(path):
             return
@@ -1656,6 +1667,7 @@ if __name__ == "__main__":
         package_dispatch_fn=package_dispatcher(Handler),
         spawn_route_fn=lambda user, message: receive(Handler, user, message),
     )
+    sprout_monitor.start(Handler)
     start_plan_watch_loop(
         plan_store=Handler.plan_store,
         lookup_workspace=Handler.lookup_workspace,
