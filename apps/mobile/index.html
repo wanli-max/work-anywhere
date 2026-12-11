@@ -5138,10 +5138,10 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
             if(old.result&&['kind','name','type','size','sha256'].some(name=>old.result[name]!==metadata[name])){tx.abort();return}
             const budget=store.index('scope').getAll(scopeKey);
             budget.onsuccess=()=>{
-              const peers=budget.result.filter(row=>row.key!==key&&row.kind===kind);
-              const limit=kind==='image'?1024*1024:20*1024*1024;
+              const peers=budget.result.filter(row=>row.key!==key);
+              const limit=20*1024*1024;
               if(budget.result.length-(old.result?1:0)+1>draftSourceEntryLimit){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
-              if(peers.some(row=>!Number.isSafeInteger(row.size)||row.size<0)||peers.reduce((sum,row)=>sum+row.size,0)+file.size>limit||(kind==='image'&&peers.length>=4)){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
+              if(peers.some(row=>!Number.isSafeInteger(row.size)||row.size<0)||peers.reduce((sum,row)=>sum+row.size,0)+file.size>limit||((kind==='image'||file.type.startsWith('image/'))&&peers.filter(row=>row.kind==='image'||row.type?.startsWith('image/')).length>=4)){abort('同会话本地草稿超过附件限制，请先处理其他窗口草稿；原文件仍在当前页。');return}
               try{store.put(metadata);tx.objectStore('bodies').put(file,key);done(metadata)}catch{tx.abort()}
             };
             };
@@ -5355,27 +5355,30 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   $('attachmentPhotoInput').onchange=()=>{const key=photoDraftKey,files=[...$('attachmentPhotoInput').files];$('attachmentPhotoInput').value='';if(key!==null)addComposerImages(files,key)};
   $('attachmentFile').onclick=()=>{filePickerKey=imageDraftKey();closeAttachmentMenu();$('attachmentFileInput').value='';$('attachmentFileInput').click()};
   $('attachmentFileInput').onchange=()=>{const key=filePickerKey,files=[...$('attachmentFileInput').files];$('attachmentFileInput').value='';if(key!==null)addComposerFiles(files,key)};
+  function draftAttachmentBytes(key){return [...(imageDrafts.get(key)||[]),...(fileDrafts.get(key)||[])].reduce((sum,item)=>sum+item.size,0)}
+  function draftImageCount(key){return (imageDrafts.get(key)||[]).length+(fileDrafts.get(key)||[]).filter(item=>item.type?.startsWith('image/')).length}
   function addComposerImages(files,key=imageDraftKey()){
     if(!files.length||!acceptDraftSources(files))return;const images=imageDrafts.get(key)||[];
-    if(images.length+files.length>4){composeError('最多粘贴 4 张图片');return}
+    if(draftImageCount(key)+files.length>4){composeError('最多粘贴 4 张图片');return}
     if(files.some(file=>!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))){composeError('支持 PNG、JPEG、GIF 和 WebP 图片');return}
-    if(images.reduce((sum,image)=>sum+image.size,0)+files.reduce((sum,file)=>sum+file.size,0)>1024*1024){composeError('图片总大小不能超过 1 MB');return}
+    const total=draftAttachmentBytes(key)+files.reduce((sum,file)=>sum+file.size,0);if(total>20*1024*1024){composeError('图片与文件合计 '+(total/1024/1024).toFixed(2)+' MiB，不能超过 20 MiB');return}
     composeError('');imageDrafts.set(key,images);
     for(const file of files){const image={id:newAttachmentId(),name:file.name,type:file.type,size:file.size,data:null,file};images.push(image);readDraftAttachment(image,key,imageDrafts)}
     renderImageAttachments();refreshComposerMode();
   }
   function addComposerFiles(files,key=imageDraftKey()){
     if(!files.length||!acceptDraftSources(files))return;const items=fileDrafts.get(key)||[];
-    if(items.reduce((sum,item)=>sum+item.size,0)+files.reduce((sum,file)=>sum+file.size,0)>20*1024*1024){composeError('普通文件总大小不能超过 20 MiB');return}
+    if(draftImageCount(key)+files.filter(file=>file.type.startsWith('image/')).length>4){composeError('每条消息最多添加 4 张图片，包括作为文件添加的图片');return}
+    const total=draftAttachmentBytes(key)+files.reduce((sum,file)=>sum+file.size,0);if(total>20*1024*1024){composeError('图片与文件合计 '+(total/1024/1024).toFixed(2)+' MiB，不能超过 20 MiB');return}
     composeError('');fileDrafts.set(key,items);
     for(const file of files){const item={id:newAttachmentId(),kind:'file',name:file.name,type:file.type,size:file.size,data:null,file};items.push(item);readDraftAttachment(item,key,fileDrafts)}
     renderImageAttachments();refreshComposerMode();
   }
   $('attachmentScreenshot').onclick=async()=>{
     if(screenshotBusy||!navigator.mediaDevices?.getDisplayMedia)return;
-    if(!acceptDraftSources([{size:1024*1024}])){closeAttachmentMenu(true);return}screenshotSourceReservation=1024*1024;
+    const captureReserve=Math.min(20*1024*1024,Math.max(1,draftSourceByteLimit-retainedDraftSources().bytes));if(!acceptDraftSources([{size:captureReserve}])){closeAttachmentMenu(true);return}screenshotSourceReservation=captureReserve;
     const key=imageDraftKey(),items=imageDrafts.get(key)||[];
-    if(items.length>=4){screenshotSourceReservation=0;closeAttachmentMenu();composeError('最多粘贴 4 张图片');return}
+    if(draftImageCount(key)>=4){screenshotSourceReservation=0;closeAttachmentMenu();composeError('最多粘贴 4 张图片');return}
     const pendingImage={id:newAttachmentId(),size:0,data:null,capture:true};items.push(pendingImage);imageDrafts.set(key,items);
     screenshotBusy=true;closeAttachmentMenu();renderImageAttachments();refreshComposerMode();let stream=null,video=null,timer;
     const removePending=()=>imageDrafts.set(key,(imageDrafts.get(key)||[]).filter(item=>item!==pendingImage));

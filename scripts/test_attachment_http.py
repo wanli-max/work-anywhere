@@ -111,6 +111,43 @@ class AttachmentHTTPTests(unittest.TestCase):
         self.assertEqual(code, 202, raw)
         return json.loads(raw)
 
+    def test_large_image_and_file_share_exact_twenty_mib_budget(self):
+        original = PNG + b'x' * (2 * 1024 * 1024 - len(PNG))
+        ordinary = b'y' * (18 * 1024 * 1024)
+        item = {'id': 'b' * 32, 'name': 'mixed.bin',
+                'data': 'data:application/octet-stream;base64,' + base64.b64encode(ordinary).decode()}
+        payload = {'text': 'large screenshot', 'images': [image(original)], 'files': [item],
+                   'mode': 'queue', 'confirmed': True}
+        code, raw, _ = self.call(self.base + '/turns?machine=host/device', payload, timeout=30)
+        self.assertEqual(code, 202, raw[:300])
+        accepted = json.loads(raw)
+        self.assertEqual(len(accepted['attachments']), 2)
+        for aid, expected in ((AID, original), ('b' * 32, ordinary)):
+            code, data, _ = self.call(self.base + '/attachments/' + aid + '?machine=host/device', timeout=30)
+            self.assertEqual(code, 200)
+            self.assertEqual(data, expected)
+        item['data'] = 'data:application/octet-stream;base64,' + base64.b64encode(ordinary + b'y').decode()
+        code, raw, _ = self.call(self.base + '/turns?machine=host/device', payload, timeout=30)
+        self.assertEqual(code, 400, raw[:300])
+        self.assertIn('20 MiB', raw.decode())
+        # The rejected request must leave the accepted source assets intact.
+        self.assertEqual(self.b.asset_store().read(self.thread, AID)[1], original)
+        self.bridge.shutdown(); self.bridge.server_close()
+        with patch.dict(os.environ, WORKANYWHERE_CONFIG=str(self.root / 'config.json')):
+            spec = importlib.util.spec_from_file_location('reopened_large_asset_bridge', ROOT / 'services/bridge/claude_bridge.py')
+            reopened = importlib.util.module_from_spec(spec); spec.loader.exec_module(reopened)
+        server = self.start(reopened.Handler)
+        self.relays.items['device']['local_port'] = server.server_address[1]
+        code, raw, _ = self.call(self.base + '?machine=host/device')
+        self.assertEqual(code, 200)
+        row = next(m for m in json.loads(raw)['messages'] if m['id'] == accepted['job_id'] + ':user')
+        self.assertEqual(row['attachments'], accepted['attachments'])
+        import forward_export
+        packet = forward_export.build(self.thread, [row], {'message_ids': [row['id']]},
+                                      reopened.asset_store(), self.root, allowed_roots=[])
+        self.assertEqual(packet['package']['issues'], [])
+        self.assertEqual(sorted(base64.b64decode(asset['data']) for asset in packet['assets']), sorted([original, ordinary]))
+
     def test_queue_history_and_resource_survive_reload(self):
         accepted = self.submit_image()
         code, raw, _ = self.call(self.base + '?machine=host/device')

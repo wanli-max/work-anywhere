@@ -48,7 +48,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getDisplayMedia:async options=>{
    window.captureOptions=options;if(window.captureMode==='reject')throw new DOMException('cancelled','NotAllowedError');
    if(window.captureMode==='hold')await new Promise(resolve=>window.releaseCapture=resolve);
-   const canvas=document.createElement('canvas');canvas.width=window.captureMode==='large'?720:160;canvas.height=window.captureMode==='large'?720:80;const ctx=canvas.getContext('2d');if(window.captureMode==='large'){const pixels=ctx.createImageData(canvas.width,canvas.height);for(let at=0;at<pixels.data.length;at+=65536)crypto.getRandomValues(pixels.data.subarray(at,Math.min(at+65536,pixels.data.length)));ctx.putImageData(pixels,0,0)}else ctx.fillRect(0,0,160,80);window.captureCanvas=canvas;
+   const canvas=document.createElement('canvas');canvas.width=window.captureMode==='oversize'?3600:window.captureMode==='large'?720:160;canvas.height=canvas.width===160?80:canvas.width;const ctx=canvas.getContext('2d');if(['large','oversize'].includes(window.captureMode)){const pixels=ctx.createImageData(canvas.width,canvas.height);for(let at=0;at<pixels.data.length;at+=65536)crypto.getRandomValues(pixels.data.subarray(at,Math.min(at+65536,pixels.data.length)));ctx.putImageData(pixels,0,0)}else ctx.fillRect(0,0,160,80);window.captureCanvas=canvas;
    const stream=canvas.captureStream(10);for(const track of stream.getTracks()){const stop=track.stop.bind(track);track.stop=()=>{window.stoppedTracks++;stop()}}return stream;
   }}});
  });
@@ -60,7 +60,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
  async function paste(count=1,plain='',size=0){await page.evaluate(({png,count,plain,size})=>{
   const data=new DataTransfer();if(plain)data.setData('text/plain',plain);
-  for(let i=0;i<count;i++)data.items.add(new File([size?new Uint8Array(size):Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'image.png',{type:'image/png'}));
+  for(let i=0;i<count;i++)data.items.add(new File([size?(()=>{const bytes=new Uint8Array(size);bytes.set(Uint8Array.from(atob(png),c=>c.charCodeAt(0)));return bytes})():Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'image.png',{type:'image/png'}));
   document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
  },{png,count,plain,size});await page.waitForFunction(()=>composerImages().every(image=>image.data))}
  if(process.env.ATTACHMENT_FEATURES){
@@ -126,9 +126,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await page.evaluate(()=>window.releaseCapture());await page.waitForFunction(()=>!screenshotBusy);
   assert.equal(await page.locator('#imageAttachments img').count(),0,'removed pending capture must not reappear');
   await page.evaluate(()=>window.captureMode='large');await page.click('#attachmentAdd');await page.click('#attachmentScreenshot');
-  await page.waitForFunction(()=>!screenshotBusy);assert.equal(await page.locator('#imageAttachments img').count(),0,'oversize screenshot rejected');
+  await page.waitForFunction(()=>!screenshotBusy);assert.equal(await page.locator('#imageAttachments img').count(),1,'normal screenshot above 1MiB accepted');
+  assert((await page.evaluate(()=>composerImages()[0].size))>1024*1024);
+  await page.locator('.image-attachment button[aria-label="删除图片"]').click();
+  await page.evaluate(()=>window.captureMode='oversize');await page.click('#attachmentAdd');await page.click('#attachmentScreenshot');
+  await page.waitForFunction(()=>!screenshotBusy);assert.equal(await page.locator('#imageAttachments img').count(),0,'over 20MiB screenshot rejected');
   assert.equal(await page.locator('.file-attachment').count(),1,'oversize screenshot preserves existing file');
-  assert.match(await page.locator('#composeError').innerText(),/1 MB|1 MiB/);
+  assert.match(await page.locator('#composeError').innerText(),/20 MiB/);
   await page.evaluate(()=>Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{}}));await page.click('#attachmentAdd');
   assert.equal(await page.locator('#attachmentScreenshot').isDisabled(),true);assert.match(await page.locator('#attachmentScreenshotHint').innerText(),/不支持/);
   assert.deepEqual(errors,[]);console.log('PASS: synthetic screen capture pipeline/stop/cancel/isolation; file cards, mixed/file-only payloads, limits, old bridge, retry and file picker cancellation');return;
@@ -221,8 +225,18 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await paste(4);await paste();assert.equal(await page.locator('#imageAttachments img').count(),4);
  assert.match(await page.locator('#composeError').innerText(),/最多/);
  await page.locator('#imageAttachments button').evaluateAll(buttons=>buttons.forEach(button=>button.click()));
- await paste(1,'',1024*1024+1);assert.equal(await page.locator('#imageAttachments img').count(),0);
- assert.match(await page.locator('#composeError').innerText(),/1 MB/);
+ await paste(1,'',2*1024*1024);assert.equal(await page.locator('#imageAttachments img').count(),1,'above 1MiB paste accepted');
+ assert.equal(await page.evaluate(()=>composerImages()[0].size),2*1024*1024);
+ await page.evaluate(()=>addComposerFiles([new File([new Uint8Array(18*1024*1024)],'exact-budget.bin',{type:'application/octet-stream'})]));
+ await page.waitForFunction(()=>composerFiles()[0]?.data);
+ assert.equal(await page.locator('.file-attachment').count(),1,'20MiB combined draft accepted');
+ await page.evaluate(()=>addComposerFiles([new File(['x'],'over.bin',{type:'application/octet-stream'})]));
+ assert.equal(await page.locator('.file-attachment').count(),1,'one byte over budget preserves prior draft');
+ assert.match(await page.locator('#composeError').innerText(),/20 MiB/);
+ await page.locator('.file-attachment button[aria-label="移除文件"]').click();
+ await page.locator('.image-attachment button[aria-label="删除图片"]').click();
+ await paste(1,'',20*1024*1024+1);assert.equal(await page.locator('#imageAttachments img').count(),0);
+ assert.match(await page.locator('#composeError').innerText(),/20 MiB/);
  listing.image_paste=false;await paste();await page.evaluate(()=>{imagePasteSupported=false});const beforeOld=posts.length;await page.click('#send');await page.waitForSelector('#composeError:not(.hidden)');assert.equal(posts.length,beforeOld);assert.match(await page.locator('#composeError').innerText(),/更新桥接/);
  assert.deepEqual(errors,[]);console.log('PASS: paste previews, delete, mixed text, session isolation, retry, image-only Enter, busy send, count/size limits');
  }finally{await browser.close()}

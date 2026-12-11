@@ -7,11 +7,34 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services' / 'bridge'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services' / 'api'))
-from image_attachments import attachment_prompt, MAX_IMAGE_BYTES
+from image_attachments import attachment_prompt, MAX_IMAGE_BYTES, MAX_FILE_BYTES, decode_attachments
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
 def image(raw=PNG, mime='image/png'):
     return {'data': 'data:' + mime + ';base64,' + base64.b64encode(raw).decode(), 'name': '../../escape.png'}
+
+
+class AttachmentBudgetTests(unittest.TestCase):
+    def file(self, raw):
+        return {'name': 'renamed.bin', 'data': 'data:application/octet-stream;base64,' + base64.b64encode(raw).decode()}
+
+    def test_large_screenshot_retains_original_bytes(self):
+        raw = PNG + b'x' * (2 * 1024 * 1024)
+        images, files = decode_attachments([image(raw)])
+        self.assertEqual(images[0][0], raw)
+        self.assertEqual(files, [])
+
+    def test_exact_combined_budget_and_one_byte_over(self):
+        raw = PNG + b'x' * (2 * 1024 * 1024 - len(PNG))
+        ordinary = b'y' * (MAX_FILE_BYTES - len(raw))
+        decoded, files = decode_attachments([image(raw)], [self.file(ordinary)])
+        self.assertEqual(len(decoded[0][0]) + len(files[0][0]), MAX_FILE_BYTES)
+        with self.assertRaises(ValueError):
+            decode_attachments([image(raw)], [self.file(ordinary + b'y')])
+
+    def test_renamed_image_files_do_not_bypass_image_count(self):
+        with self.assertRaises(ValueError):
+            decode_attachments([image()] * 4, [self.file(PNG)])
 
 class ImageTests(unittest.TestCase):
     def test_roundtrip_multiple_images_uses_generated_local_paths(self):

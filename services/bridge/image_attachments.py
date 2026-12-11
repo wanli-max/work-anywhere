@@ -6,8 +6,8 @@ import re
 import shutil
 import uuid
 
-MAX_IMAGE_BYTES = 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_BYTES = MAX_FILE_BYTES
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 IMAGE_TYPES = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'}
 
@@ -37,7 +37,7 @@ def decode_attachments(images, files=None, *, forwarded=False):
         raise ValueError('最多粘贴 4 张图片')
     decoded = []
     total = 0
-    image_limit = MAX_FILE_BYTES if forwarded else MAX_IMAGE_BYTES
+    image_limit = MAX_FILE_BYTES
     for image in images:
         if not isinstance(image, dict) or not isinstance(image.get('data'), str):
             raise ValueError('图片格式无效')
@@ -55,7 +55,7 @@ def decode_attachments(images, files=None, *, forwarded=False):
                  len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP')
         total += len(raw)
         if not valid or total > image_limit:
-            raise ValueError('图片格式无效，或图片总大小超过 ' + ('20 MiB' if forwarded else '1 MB'))
+            raise ValueError('图片格式无效，或图片与文件合计超过 20 MiB')
         decoded.append((raw, IMAGE_TYPES[mime]))
     if files is None:
         files = []
@@ -63,6 +63,7 @@ def decode_attachments(images, files=None, *, forwarded=False):
         raise ValueError('文件附件格式无效')
     decoded_files = []
     file_total = 0
+    image_count = len(images)
     for item in files:
         if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not isinstance(item.get('data'), str):
             raise ValueError('文件附件格式无效')
@@ -80,8 +81,13 @@ def decode_attachments(images, files=None, *, forwarded=False):
         except (ValueError, binascii.Error):
             raise ValueError('文件编码无效') from None
         file_total += len(raw)
-        if file_total + (total if forwarded else 0) > MAX_FILE_BYTES:
-            raise ValueError('转发附件合计超过 20 MiB' if forwarded else '普通文件总大小超过 20 MiB')
+        if file_total + total > MAX_FILE_BYTES:
+            raise ValueError('图片与文件合计超过 20 MiB')
+        if (raw.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a')) or
+                len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP'):
+            image_count += 1
+            if not forwarded and image_count > 4:
+                raise ValueError('每条消息最多添加 4 张图片，包括作为文件添加的图片')
         decoded_files.append((raw, suffix, name))
     return decoded, decoded_files
 
