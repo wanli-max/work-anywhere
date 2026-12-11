@@ -247,11 +247,24 @@ class NativeTests(unittest.TestCase):
             with closing(sqlite3.connect(Path(directory) / '.codex/state_5.sqlite')) as db, db:
                 db.execute('CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, updated_at INTEGER, model TEXT, archived INTEGER, source TEXT, rollout_path TEXT)')
                 db.executemany('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)', [(t, str(Path(directory) / 'proj'), t, 1, 'gpt', 0, 'vscode', None) for t in ('open', 'closed')])
-            (Path(directory) / '.codex/thread-writer-locks/open.lock').write_text('')
-            found = {i['id']: i.get('local_open') for i in native.discover() if i['provider'] == 'codex'}
-            self.assertEqual(found, {'open': True, 'closed': False})
-            self.assertTrue(native.codex_thread_open('open'))
-            self.assertFalse(native.codex_thread_open('closed'))
+            path = Path(directory) / '.codex/thread-writer-locks/open.lock'
+            path.write_text('')
+            self.assertFalse(native.codex_thread_open('open'), 'an orphan file is not a writer')
+            with path.open('r+b', buffering=0) as held:
+                import os
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                found = {i['id']: i.get('local_open') for i in native.discover() if i['provider'] == 'codex'}
+                self.assertEqual(found, {'open': True, 'closed': False})
+                self.assertTrue(native.codex_thread_open('open'))
+                self.assertFalse(native.codex_thread_open('closed'))
+            self.assertTrue(path.exists(), 'probing never deletes a lock')
+            self.assertFalse(native.codex_thread_open('open'))
+            self.assertEqual(path.read_bytes(), b'', 'probing never writes lock contents')
 
     def test_codex_subagent_messages_citations_and_aborted_turns(self):
         msg = lambda role, text, kind='message': {'type': 'response_item', 'payload': {'type': kind, **({'role': role} if role else {}),

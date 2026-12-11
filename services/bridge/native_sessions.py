@@ -345,9 +345,40 @@ def codex_command(item):
 
 
 def codex_thread_open(thread_id):
-    """Whether a Codex window holds this thread open: Codex keeps a writer lock file meanwhile, and refuses to open
-    the thread anywhere else."""
-    return bool(thread_id) and (HOME / '.codex/thread-writer-locks' / f'{thread_id}.lock').exists()
+    """Probe an existing OS writer lock; the native RPC remains authoritative.
+
+    Never delete a lock or treat its filename as proof of ownership. Inspection
+    failures fail closed rather than promising that a thread can be written.
+    """
+    if not isinstance(thread_id, str) or not thread_id or '/' in thread_id or '\\' in thread_id:
+        return False
+    path = HOME / '.codex/thread-writer-locks' / (thread_id + '.lock')
+    try:
+        if path.is_symlink():
+            return True
+        with path.open('r+b', buffering=0) as handle:
+            if os.name == 'nt':
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                try:
+                    opened, current = os.fstat(handle.fileno()), path.stat()
+                    return (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    opened, current = os.fstat(handle.fileno()), path.stat()
+                    return (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 IDE_CONTEXT = re.compile(r'<(ide_opened_file|ide_selection)>.*</\1>', re.S)
