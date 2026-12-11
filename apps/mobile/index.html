@@ -1882,6 +1882,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   });
   let projects=[],selectedThread=null,selectedProject=null,historyCursor=null,historyVersion=0,historyBusy=0,projectBusy=false,projectFingerprint='';
   const threadCache=new Map(),prefetchCache=new Map(),initialHistoryLimit=5,maxCachedThreads=20;
+  const historyCacheSchema=2;
   function persistLastThread(id,entry){
     if(!id||!entry||selectedThread?.id!==id||entry.cacheMachine!==currentMachine||entry.cacheUser!==accountPreferencesUser)return;
     try{
@@ -1890,10 +1891,10 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
       const tail=recent.map(m=>{
         const text=m.text||'';
         if(!m.pending&&text.length>8000)partial=true;
-        return {id:m.id,role:m.role,phase:m.phase,text:m.pending?text:text.slice(0,8000),...(m.attachments?.length?{attachments:messageAssets(m.attachments)}:{}),...(m.pending?{pending:true,...(m.priorUserIds?{priorUserIds:m.priorUserIds}:{})}:{})};
+        return {id:m.id,role:m.role,phase:m.phase,text:m.pending?text:text.slice(0,8000),...(m.attachments?.length?{attachments:messageAssets(m.attachments)}:{}),...(m.pending?{pending:true,sentAt:m.sentAt,...(m.priorUserIds?{priorUserIds:m.priorUserIds}:{})}:{})};
       });
       const project=selectedProject&&{id:selectedProject.id,name:selectedProject.name,root:selectedProject.root,provider:selectedProject.provider};
-      const snapshot={id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,project,thread:selectedThread,nextCursor:entry.nextCursor,rev:entry.rev||0,partial,messages:tail};
+      const snapshot={schema:historyCacheSchema,id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,project,thread:selectedThread,nextCursor:entry.nextCursor,rev:entry.rev||0,partial,messages:tail};
       const limit=65536;
       let payload=JSON.stringify(snapshot);
       if(payload.length>limit){
@@ -2000,7 +2001,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   }
   function storeThread(id){
     const entry=cachedThreadEntry(id);if(!entry||entry.partial)return;
-    const record={id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,messages:entry.messages.filter(item=>!item.pending),nextCursor:entry.nextCursor??null,updatedAt:entry.updatedAt||0,rev:entry.rev||0,usedAt:lastUsedAt=Math.max(Date.now(),lastUsedAt+1)};
+    const record={schema:historyCacheSchema,id,cacheMachine:entry.cacheMachine,cacheUser:entry.cacheUser,messages:entry.messages.filter(item=>!item.pending),nextCursor:entry.nextCursor??null,updatedAt:entry.updatedAt||0,rev:entry.rev||0,usedAt:lastUsedAt=Math.max(Date.now(),lastUsedAt+1)};
     let size=Infinity;try{size=JSON.stringify(record).length}catch{}
     void threadDb().then(db=>{
       if(!db)return;
@@ -2021,7 +2022,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
       const request=db.transaction('threads').objectStore('threads').index('usedAt').getAll();
       request.onsuccess=()=>{
         const current=[...threadCache];threadCache.clear();
-        for(const record of request.result){if(record.cacheUser!==accountPreferencesUser||typeof record.cacheMachine!=='string')continue;threadCache.set(record.id,{cacheMachine:record.cacheMachine,cacheUser:record.cacheUser,messages:record.messages,nextCursor:record.nextCursor,updatedAt:record.updatedAt,rev:record.rev||0});lastUsedAt=Math.max(lastUsedAt,record.usedAt||0)}
+        for(const record of request.result){if(record.schema!==historyCacheSchema||record.cacheUser!==accountPreferencesUser||typeof record.cacheMachine!=='string')continue;threadCache.set(record.id,{cacheMachine:record.cacheMachine,cacheUser:record.cacheUser,messages:record.messages,nextCursor:record.nextCursor,updatedAt:record.updatedAt,rev:record.rev||0});lastUsedAt=Math.max(lastUsedAt,record.usedAt||0)}
         for(const [id,entry] of current){threadCache.delete(id);threadCache.set(id,entry)}
         while(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);
         resolve();
@@ -2042,10 +2043,20 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     return wrap;
   }
   // show=false only caches the message, for a session that is no longer the one on screen.
+  function showLocalEcho(item){
+    if(!item.pending)return true;
+    const id=item.id?.replace(/^local:/,''),tracked=trackedJobs[id];
+    return id===jobId||Boolean(tracked&&['waiting','queued','running'].includes(tracked.status))||Boolean(item.sentAt&&Date.now()-item.sentAt<120000);
+  }
+  function hideStaleLocalEchoes(threadId){
+    const cached=cachedThreadEntry(threadId);if(!cached||selectedThread?.id!==threadId)return;
+    const hidden=new Set(cached.messages.filter(item=>!showLocalEcho(item)).map(item=>item.id));
+    for(const node of [...$('messages').children])if(hidden.has(node.dataset.messageId))node.remove();
+  }
   function rememberSent(threadId,text,job,show=true,priorUserIds,attachments=[]){
     const cached=cachedThreadEntry(threadId)||{messages:[],nextCursor:null};
     if(cached.messages.some(item=>item.id==='local:'+job||item.id===job+':user'))return;
-    cached.messages.push({id:'local:'+job,role:'user',text,pending:true,attachments:messageAssets(attachments),...(priorUserIds?{priorUserIds:[...priorUserIds]}:{})});cacheThread(threadId,cached);
+    cached.messages.push({id:'local:'+job,role:'user',text,pending:true,sentAt:Date.now(),attachments:messageAssets(attachments),...(priorUserIds?{priorUserIds:[...priorUserIds]}:{})});cacheThread(threadId,cached);
     if(show)bubble('user',text,$('messages'),'local:'+job,null,false,false,attachments);
   }
   // An identical prompt can be submitted more than once. A native row belongs to just one local submission.
@@ -2074,16 +2085,17 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     const cached=cachedThreadEntry(threadId);if(!cached)return;
     const known=new Set(cached.messages.filter(item=>!item.pending).map(item=>item.id));
     for(const item of incoming){
-      if(item.role!=='user'||typeof item.id!=='string'||known.has(item.id))continue;
+      if(item.role!=='user'||typeof item.id!=='string')continue;
+      const alreadyKnown=known.has(item.id);
       const eligible=local=>local.pending&&(!historicalIds||historicalIds.has(local.id))&&!local.priorUserIds?.includes(item.id);
       const exact=cached.messages.findIndex(local=>eligible(local)&&local.id==='local:'+item.id.replace(/:user$/,''));
-      const index=exact>=0?exact:cached.messages.findIndex(local=>eligible(local)&&local.text===item.text&&sameMessageAssets(local.attachments,item.attachments));
+      const index=exact>=0?exact:cached.messages.findIndex(local=>eligible(local)&&(!alreadyKnown||Array.isArray(local.priorUserIds))&&local.text===item.text&&sameMessageAssets(local.attachments,item.attachments));
       if(index<0)continue;
       const local=cached.messages[index];
       claimSentRow(threadId,local.text,item.id,local.id.slice(6));
       const node=selectedThread?.id===threadId&&[...$('messages').children].find(node=>node.dataset.messageId===local.id);
       known.add(item.id);
-      if(historicalIds){node?.remove();cached.messages.splice(index,1)}
+      if(historicalIds||alreadyKnown){if(node)node.remove();cached.messages.splice(index,1)}
       else{if(node)node.dataset.messageId=item.id;cached.messages[index]=item}
     }
   }
@@ -2095,7 +2107,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     const epoch=machineEpoch,machine=currentMachine,owner=accountPreferencesUser,key=owner+'\0'+machine+'\0'+threadId;
     const eligible=()=>new Set((cachedThreadEntry(threadId)?.messages||[]).filter(item=>{
       const job=trackedJobs[item.id?.replace(/^local:/,'')];
-      return item.pending&&(!job||!['waiting','queued','running'].includes(job.status));
+      return item.pending&&showLocalEcho(item)&&(!job||!['waiting','queued','running'].includes(job.status));
     }).map(item=>item.id));
     const ids=eligible();if(!ids.size)return;
     const fingerprint=JSON.stringify([...ids]),previous=olderPendingReads.get(key);
@@ -2103,7 +2115,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     const lane={busy:true,fingerprint,cursor:previous?.fingerprint===fingerprint?previous.cursor||cursor:cursor,retryAfter:0};
     olderPendingReads.set(key,lane);const seen=new Set();
     try{
-      for(let page=0;page<10&&lane.cursor;page++){
+      for(let page=0;page<1&&lane.cursor;page++){
         if(seen.has(lane.cursor)){lane.cursor=null;break}seen.add(lane.cursor);
         const data=await api(historyPath(threadId,'?limit=20&cursor='+encodeURIComponent(lane.cursor)));
         if(owner!==accountPreferencesUser||epoch!==machineEpoch||selectedThread?.id!==threadId)return;
@@ -2113,9 +2125,30 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
         lane.cursor=data.next_cursor||null;
         if(![...ids].some(id=>eligible().has(id)))break;
       }
-      lane.retryAfter=Date.now()+(lane.cursor?1000:30000);
-    }catch(error){lane.retryAfter=Date.now()+5000} // Preserve unresolved sends for the next sync/retry.
+      lane.retryAfter=Date.now()+30000;
+    }catch(error){lane.retryAfter=Date.now()+30000} // Preserve unresolved sends for the next sync/retry.
     finally{lane.busy=false}
+  }
+  function authoritativeDesktopTail(cached,incoming){
+    if(!incoming.length)return cached;
+    const ids=new Set(incoming.map(item=>item.id));
+    const first=cached.findIndex(item=>!item.pending&&ids.has(item.id));
+    if(first<0)return cached;
+    // A desktop page contains complete turns through the latest turn. Its covered tail replaces the cached tail.
+    return [...cached.slice(0,first).filter(item=>!item.pending&&!ids.has(item.id)),...incoming,...cached.filter(item=>item.pending&&showLocalEcho(item))];
+  }
+  function orderHistoryMessages(messages,incoming){
+    const pending=messages.filter(item=>item.pending);
+    const ordered=[...new Map(messages.filter(item=>!item.pending).map(item=>[item.id,item])).values()];
+    let anchor=null;
+    for(let i=incoming.length-1;i>=0;i--){
+      const item=incoming[i],old=ordered.findIndex(entry=>entry.id===item.id);
+      if(old>=0)ordered.splice(old,1);
+      const next=anchor===null?-1:ordered.findIndex(entry=>entry.id===anchor);
+      ordered.splice(next>=0?next:old>=0?Math.min(old,ordered.length):ordered.length,0,item);
+      anchor=item.id;
+    }
+    return [...ordered,...pending];
   }
   let jobBusy=false;
   let jobId=null,jobCursor=0,jobTimer=null,jobIsNew=false,jobThreadId=null,jobProjectId=null,pending=null;
@@ -3806,7 +3839,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
       rebuildMergedProjects();
       if(anyData)configureWorkspace(anyData);
       const savedThread=JSON.parse(localStorage.getItem(machineKey('workanywhere-swr-thread'))||'null');
-      if(savedThread?.id&&Array.isArray(savedThread.messages)&&savedThread.cacheMachine===currentMachine&&savedThread.cacheUser===accountPreferencesUser){
+      if(savedThread?.schema===historyCacheSchema&&savedThread?.id&&Array.isArray(savedThread.messages)&&savedThread.cacheMachine===currentMachine&&savedThread.cacheUser===accountPreferencesUser){
         const partial=savedThread.partial!==false;
         threadCache.set(savedThread.id,{cacheMachine:currentMachine,cacheUser:accountPreferencesUser,messages:savedThread.messages,partial,rev:savedThread.rev||0,nextCursor:partial?null:savedThread.nextCursor||null});
       }
@@ -3830,7 +3863,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
         if(cached){
           historyCursor=cached.nextCursor||null;$('older').classList.toggle('hidden',!historyCursor);
           const frag=document.createDocumentFragment();
-          for(const item of cached.messages)bubble(bubbleRole(item.role),item.text,frag,item.id,item.phase,false,false,item.attachments);
+          for(const item of cached.messages){if(!showLocalEcho(item))continue;bubble(bubbleRole(item.role),item.text,frag,item.id,item.phase,false,false,item.attachments)}
           $('messages').replaceChildren(frag);scrollToBottom(false);
         }
       }
@@ -4218,7 +4251,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
       // A saved stream is still being written only while its session runs; a stop seen elsewhere ends it.
       const fragment=document.createDocumentFragment(),running=isRunning(selectedThread);
       const lastCachedIdx=cached.messages.length-1;
-      for(let i=0;i<cached.messages.length;i++){const item=cached.messages[i];bubble(bubbleRole(item.role),item.text,fragment,item.id,item.phase,!!item.streaming&&running&&i===lastCachedIdx,false,item.attachments)}
+      for(let i=0;i<cached.messages.length;i++){const item=cached.messages[i];if(!showLocalEcho(item))continue;bubble(bubbleRole(item.role),item.text,fragment,item.id,item.phase,!!item.streaming&&running&&i===lastCachedIdx,false,item.attachments)}
       $('messages').append(fragment);renderQuestions();scrollToBottom(false);
       // A copy read after the session's last activity already shows the finished turn.
       if(cacheFresh(selectedThread.id)){markViewed(selectedThread.id);queueSync({history:true})}
@@ -4231,6 +4264,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     // A shortened preview or an older history format needs a whole first page and its matching cursor.
     const cachedEntry=cachedThreadEntry(selectedThread.id);
     if(automatic&&(cachedEntry?.partial||(cachedEntry?.rev||0)!==listedRev(selectedThread.id)))automatic=false;
+    hideStaleLocalEchoes(selectedThread.id);
     historyBusy++;
     const id=selectedThread.id,version=++historyVersion,listed=listedTime(id),context=eventContextIdentity();
     const current=()=>version===historyVersion&&selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting;
@@ -4278,6 +4312,15 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
       // The latest page is merged only when it reaches the cached messages or is the whole history; otherwise it replaces them as a new first page, so no turns go missing in between.
       const cachedIds=new Set((cachedThreadEntry(id)?.messages||[]).map(item=>item.id));
       if(automatic&&data.messages.some(item=>item.role==='assistant'||item.phase?.startsWith('turn_')))clearLiveStatus();
+      if(automatic&&!cliBridge()){
+        const entry=cachedThreadEntry(id);
+        if(entry){
+          const merged=authoritativeDesktopTail(entry.messages,data.messages);
+          const keep=new Set(merged.map(item=>item.id));
+          for(const node of [...box.children])if(node.dataset.messageId&&!keep.has(node.dataset.messageId))node.remove();
+          entry.messages=merged;
+        }
+      }
       if(automatic&&(!data.next_cursor||data.messages.some(item=>cachedIds.has(item.id)))){
         const existing=new Map([...box.children].map(node=>[node.dataset.messageId,node]));let changed=false;
         const streamingNodes=[...box.children].filter(node=>node.dataset.streaming);
@@ -4312,6 +4355,13 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
           if(index===undefined){cachedById.set(item.id,cached.messages.length);cached.messages.push(item)}
           else cached.messages[index]=item;
         }
+        const beforeOrder=cached.messages.map(item=>item.id).join('\0');
+        cached.messages=orderHistoryMessages(cached.messages,data.messages);
+        if(beforeOrder!==cached.messages.map(item=>item.id).join('\0')){
+          const orderedNodes=new Map([...box.children].map(node=>[node.dataset.messageId,node]));
+          for(const item of cached.messages){const node=orderedNodes.get(item.id);if(node)box.append(node)}
+          changed=true;
+        }
         // A request the latest page no longer lists was answered (here or elsewhere) or its turn stopped or ended: it leaves
         // the cache, so reopening the session cannot show it again; on screen only an answer given here stays.
         const latest=new Set(data.messages.map(item=>item.id)),gone=cached.messages.filter(item=>item.role==='approval'&&!latest.has(item.id));
@@ -4323,7 +4373,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
         return;
       }
       const oldHeight=viewport.scrollHeight,oldTop=viewport.scrollTop,fragment=document.createDocumentFragment();
-      const localPending=older?[]:(cachedThreadEntry(id)?.messages||[]).filter(item=>item.pending);
+      const localPending=older?[]:(cachedThreadEntry(id)?.messages||[]).filter(item=>item.pending&&showLocalEcho(item));
       const liveBefore=older?[]:[...box.children].filter(node=>node.dataset.streaming==='1');
       const incomingIds=new Set(data.messages.map(item=>item.id));
       const allItems=[...data.messages,...localPending];

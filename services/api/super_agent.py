@@ -40,7 +40,7 @@ REPO_DOC_CANDIDATES = ("README.md", "AGENTS.md", "CLAUDE.md", "pyproject.toml", 
 MAX_ROLE_LEN = 240
 
 DEFAULT_TEAM_ROLES: dict[str, dict[str, str]] = {
-    "陈峰": {"display_name": "陈峰", "role": 'Work Anywhere 联合开发者（与黄、宇豪同属联合开发团队；不具有管理员权限。权限申请、平台配置及 Work Anywhere 需求由小助理联系管理员 lipengwan267 的小助理处理）'},
+    "chenfeng": {"display_name": "陈峰", "role": 'Work Anywhere 联合开发者（与黄、宇豪同属联合开发团队；不具有管理员权限。权限申请、平台配置及 Work Anywhere 需求由小助理联系管理员 lipengwan267 的小助理处理）'},
     "lipengwan267": {
         "display_name": "万里",
         "role": "管理员用户 · Work Anywhere 项目管理者（拥有平台最高管理与配置权限；承接所有成员的权限申请、账号配置与 Work Anywhere 需求，需要对方补充信息时主动多轮追问让对方提供）",
