@@ -35,11 +35,20 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    const image=await row.locator('img').getAttribute('src');
    const response=await context.request.get(new URL(image,base).href);assert.equal(response.status(),200);
    assert.deepEqual(await response.body(),Buffer.from(fixture.png,'base64'));
+   let fileUrl;
+   if(fixture.mixed){
+    const download=row.getByRole('link',{name:'下载 mixed-note.txt',exact:true});
+    await download.waitFor();fileUrl=new URL(await download.getAttribute('href'),base).href;
+    const file=await context.request.get(fileUrl);assert.equal(file.status(),200);
+    assert.deepEqual(await file.body(),Buffer.from(fixture.file,'base64'));
+    assert(!(await row.innerText()).includes('[用户上传的文件]'));
+   }
    if(width===1280)await command('remove_source');
    await page.reload();await page.waitForFunction(mid=>document.querySelector('[data-message-id="'+mid+'"] img')?.naturalWidth===320,messageId);
    assert.equal(await row.locator('.message-body').innerText(),'原话保留');
-   const exported=await command('export');assert.equal(exported.text,'原话保留');assert.equal(exported.assets,1);
-   await page.screenshot({path:'artifacts/legacy-native-view/history-'+width+'.png',animations:'disabled'});
+   if(fixture.mixed){const file=await context.request.get(fileUrl);assert.equal(file.status(),200);assert.deepEqual(await file.body(),Buffer.from(fixture.file,'base64'))}
+   const exported=await command('export');assert.equal(exported.text,'原话保留');assert.equal(exported.assets,fixture.mixed?2:1);
+   await page.screenshot({path:'artifacts/legacy-native-view/history-'+(fixture.mixed?'mixed-':'')+width+'.png',animations:'disabled'});
    assert.deepEqual(errors,[]);await context.close();
   }
   console.log('Legacy native imageView proof: actual image bytes, original text, source-offline reload and export passed at 1280/390.');
