@@ -379,10 +379,12 @@ self.addEventListener('install',event=>{
     try{
       const cache=await caches.open(SHELL_CACHE);
       await Promise.all(SHELL_ASSETS.map(async url=>{
+        const controller=new AbortController();
+        const timeout=setTimeout(()=>controller.abort(),8000);
         try{
-          const res=await fetch(url,{credentials:'include',cache:'no-cache'});
+          const res=await fetch(url,{credentials:'include',cache:'no-cache',signal:controller.signal});
           if(res&&res.ok&&res.type==='basic'&&!res.redirected)await cache.put(url,res.clone());
-        }catch(_){}
+        }catch(_){}finally{clearTimeout(timeout)}
       }));
     }catch(_){}
     await self.skipWaiting();
@@ -410,18 +412,31 @@ self.addEventListener('fetch',event=>{
     const cacheKey=isShellDoc?'/':req;
     const cached=await cache.match(cacheKey);
     if(isAsset&&cached)return cached;
-    const netFetch=fetch(req,{cache:'no-cache'}).then(async res=>{
-      // Cache failures must not turn an auth response into an offline fallback.
+    // Bound network-first navigation: an existing shell must remain usable on a stalled link.
+    const controller=new AbortController();
+    const hardTimeout=setTimeout(()=>controller.abort(),12000);
+    const netFetch=(async()=>{
       try{
+        const res=await fetch(req,{cache:'no-cache',signal:controller.signal});
+        // Headers alone do not mean the page downloaded. Race the complete body against the shell fallback.
         if(res&&res.ok&&res.type==='basic'&&!res.redirected){
-          await cache.put(cacheKey,res.clone());
+          await res.clone().arrayBuffer();
+          try{await cache.put(cacheKey,res.clone())}catch(_){}
         }else if(isShellDoc&&res&&(res.redirected||res.type==='opaqueredirect'||res.status===401||res.status===403)){
-          await cache.delete('/');
+          try{await cache.delete('/')}catch(_){}
         }
-      }catch(_){}
-      return res;
-    }).catch(()=>null);
-    return (await netFetch)||cached||new Response('离线，请检查网络连接',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+        return res;
+      }catch(_){return null}
+      finally{clearTimeout(hardTimeout)}
+    })();
+    event.waitUntil(netFetch.then(()=>{}));
+    let fallbackTimer;
+    try{
+      const response=cached
+        ? await Promise.race([netFetch,new Promise(resolve=>{fallbackTimer=setTimeout(()=>resolve(cached),1200)})])
+        : await netFetch;
+      return response||cached||new Response('连接暂时中断，请重新打开页面。',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+    }finally{clearTimeout(fallbackTimer)}
   })());
 });
 self.addEventListener('push',event=>event.waitUntil((async()=>{

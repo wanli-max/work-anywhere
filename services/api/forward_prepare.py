@@ -9,6 +9,7 @@ from pathlib import PureWindowsPath, PurePosixPath
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 import zlib
 from forward_store import ForwardError, MAX_BYTES, identifier
 from team_share import effective_project_name, is_guest_sandbox_project, sandbox_project_name
@@ -43,13 +44,51 @@ def fetch_source(machine, thread_id, payload):
         try: result = _read(error, 65536)
         except (ValueError, OSError, zlib.error, ForwardError): result = {}
         if error.code == 404 and result.get('error') in (None, 'Not found', 'Not Found'):
-            raise ForwardError(501, '此设备的桥接尚不支持完整附件转发，请升级桥接后重试') from None
+            return fetch_plain_source(machine, thread_id, payload)
         raise ForwardError(error.code, result.get('error') or '源消息导出失败', result.get('issues')) from None
     except ForwardError: raise
     except (OSError, urllib.error.URLError):
         raise ForwardError(503, '源机器暂未连接，尚未确认可用的转发预览，请稍后重试') from None
     except (ValueError, zlib.error):
         raise ForwardError(502, '源转发结果格式无效，请刷新后重试') from None
+
+
+def fetch_plain_source(machine, thread_id, payload):
+    """Compatibility for an owned legacy bridge: resolve selected IDs from history."""
+    if machine.get('shared_share'):
+        raise ForwardError(501, '此共享设备尚不支持消息导出，请升级桥接后重试')
+    wanted = set(payload['message_ids'])
+    selected, seen_cursors, cursor = {}, set(), None
+    token = machine['token_file'].read_text(encoding='ascii').strip()
+    for _ in range(8):
+        query = {'limit': 100, **({'cursor': cursor} if cursor else {})}
+        request = urllib.request.Request(machine['base'] + '/threads/' + thread_id + '?' + urlencode(query),
+            headers={'X-Voiceide-Bridge-Token': token, 'Accept-Encoding': 'gzip'})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                history = _read(response)
+        except urllib.error.HTTPError as exc:
+            raise ForwardError(exc.code, '无法核对源会话正文，请刷新后重试') from None
+        messages = history.get('messages')
+        if not isinstance(messages, list):
+            raise ForwardError(502, '源会话未返回可核对的消息记录')
+        for message in messages:
+            if not isinstance(message, dict) or message.get('id') not in wanted: continue
+            text = message.get('text')
+            if not isinstance(text, str) or message.get('role') not in ('user', 'assistant'):
+                raise ForwardError(409, '所选消息不是可转发的文本消息')
+            if (any(message.get(key) for key in ('attachments', 'images', 'files', 'assets', 'links', 'content'))
+                    or re.search(r'!\[|<img\b|(?:file|sandbox):|[a-zA-Z]:[\\/]|\]\(\s*(?:/|\.\.?/)', text, re.I)):
+                raise ForwardError(501, '此设备目前仅支持纯文本转发；所选消息含图片或文件引用，请升级桥接后转发完整内容')
+            selected[message['id']] = {'id': message['id'], 'role': message['role'], 'text': text,
+                                       'attachments': [], 'links': []}
+        if wanted.issubset(selected):
+            return {'version': 1, 'package': {'version': 1, 'source_thread_id': thread_id,
+                    'messages': list(selected.values()), 'issues': [], 'assets': []}, 'assets': []}
+        cursor = history.get('next_cursor')
+        if not cursor or cursor in seen_cursors: break
+        seen_cursors.add(cursor)
+    raise ForwardError(409, '未能在源会话核对全部所选消息，请减少选择或刷新后重试')
 
 
 def exclusive_guest_project(project, projects, user, host):

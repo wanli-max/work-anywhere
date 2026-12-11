@@ -27,6 +27,7 @@ from rewrite import RewriteMixin
 from inbox import InboxMixin, start_forward_cleanup
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from plan_mode import PlanMixin, PlanStore, start_plan_watch_loop
+from feishu import FeishuMixin, FeishuService
 from team_share import (
     SHARED_MACHINE_PREFIX,
     TeamShareMixin,
@@ -149,7 +150,7 @@ def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
         request = urllib.request.Request(base + path, headers={"X-Voiceide-Bridge-Token": token})
         with urllib.request.urlopen(request, timeout=25) as response:
             mime = response.headers.get_content_type()
-            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "application/octet-stream"}:
+            if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/octet-stream"}:
                 return 502, {"error": "附件服务返回了不支持的资源类型"}, None
             if response.headers.get("Content-Encoding") not in (None, "identity"):
                 return 502, {"error": "附件服务返回了不支持的编码"}, None
@@ -212,7 +213,7 @@ def known_task(task_id: str) -> bool:
     )
 
 
-class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
+class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushMixin, RewriteMixin, InboxMixin, MeetingMixin, WebAuthMixin, BaseHTTPRequestHandler):
     package_dispatch_supported = True
     session_store = SessionStore(os.environ.get("VOICEIDE_SESSIONS", "/var/lib/voiceide/auth-sessions.sqlite3"))
     allowed_origin = ALLOWED_ORIGIN
@@ -222,6 +223,10 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
     team_store = TeamShareStore(os.environ.get("VOICEIDE_TEAM_SHARES", str(PREFERENCES / "team-shares.sqlite3")))
     super_agent_store = SuperAgentStore(os.environ.get("VOICEIDE_SUPER_AGENT", str(PREFERENCES / "super-agent.sqlite3")))
     plan_store = PlanStore(os.environ.get("VOICEIDE_PLANS", str(PREFERENCES / "plan-mode.sqlite3")))
+    feishu_service = FeishuService(
+        os.environ.get("VOICEIDE_FEISHU_DIR", "/var/lib/voiceide/feishu"),
+        os.environ.get("VOICEIDE_LARK_CLI_BIN", "/usr/local/bin/lark-cli"),
+    )
     super_agent_bridge_request = staticmethod(bridge_request)
     super_agent_workspace_machines = staticmethod(workspace_machines)
     # Phone notifications: each login's devices, and the key the push services check (made on first use).
@@ -575,7 +580,7 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
     def _serve_bound_attachment(self, machine, thread_id, asset_id):
         return self._serve_bridge_attachment(machine, '/threads/' + thread_id + '/attachments/' + asset_id)
 
-    def _serve_bridge_attachment(self, machine, path, *, raster_only=False):
+    def _serve_bridge_attachment(self, machine, path, *, raster_only=False, inline_pdf=False, pdf_only=False, download=False):
         if not ATTACHMENT_TRANSFERS.acquire(timeout=1):
             return self.send_json(503, {'code': 'attachment_transfer_busy',
                 'error': '附件下载较多，请稍后重试；附件原件未删除'})
@@ -589,6 +594,15 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             if raster_only and mime not in {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}:
                 body.close()
                 return self.send_json(502, {'error': '图片服务未返回可显示的栅格图片'})
+            if inline_pdf or pdf_only:
+                signature = body.read(5)
+                body.seek(0)
+                if pdf_only and signature != b'%PDF-':
+                    body.close()
+                    return self.send_json(502, {'error': '目标文件不是有效的 PDF'})
+                if signature == b'%PDF-':
+                    mime = 'application/pdf'
+                    disposition = 'attachment' if download else 'inline'
             if raster_only:
                 disposition = disposition or 'inline'
             return self._write_attachment_file(status, mime, body, disposition)
@@ -684,6 +698,8 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
         if self.super_agent_get(path):
             return
         if self.plan_get(path, parse_qs(url.query)):
+            return
+        if self.feishu_get(path, parse_qs(url.query)):
             return
         if path == '/api/codex/events':
             machine, _, error = self.machine_target()
@@ -895,6 +911,8 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             denied = self._check_shared_thread(machine, attachment[1])
             if denied:
                 return self.send_json(*denied)
+            if parse_qs(url.query).get('inline', ['0'])[0] == '1':
+                return self._serve_bridge_attachment(machine, '/threads/' + attachment[1] + '/attachments/' + attachment[2], inline_pdf=True)
             return self._serve_bound_attachment(machine, attachment[1], attachment[2])
         image_match = re.fullmatch(r'/api/codex/threads/([0-9a-f-]{36})/image', path)
         if image_match:
@@ -917,6 +935,20 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
             if not target or len(target) > 4096: return self.send_json(400, {'error': '无效图片路径'})
             return self._serve_bridge_attachment(machine,
                 '/threads/' + image_match[1] + '/image?' + urlencode({'path': target}), raster_only=True)
+        pdf_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/pdf", path)
+        if pdf_match:
+            m_chk, _, m_err = self.machine_target()
+            if m_err:
+                return self.send_json(*m_err)
+            if m_chk.get("shared_share"):
+                return self.send_json(403, {"error": "团队共享设备不支持直接预览宿主机 PDF"})
+            qs = parse_qs(url.query)
+            target = qs.get("path", [""])[0]
+            if not target or len(target) > 4096:
+                return self.send_json(400, {"error": "无效文件路径"})
+            return self._serve_bridge_attachment(m_chk,
+                '/threads/' + pdf_match.group(1) + '/pdf?' + urlencode({'path': target}),
+                pdf_only=True, download=qs.get('download', ['0'])[0] == '1')
         file_match = re.fullmatch(r"/api/codex/threads/([0-9a-f-]{36})/file", path)
         if file_match:
             m_chk, _, m_err = self.machine_target()
@@ -1007,6 +1039,10 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
         if path == "/assets/owl-night.jpg":
             return self.send_file(ROOT / "apps" / "mobile" / "assets" / "owl-night.jpg",
                                   "image/jpeg",
+                                  cache_control="public, max-age=604800")
+        if path == "/assets/santa-sleigh.png":
+            return self.send_file(ROOT / "apps" / "mobile" / "assets" / "santa-sleigh.png",
+                                  "image/png",
                                   cache_control="public, max-age=604800")
         if path == "/" and not self.machines():
             name = html.escape(self.workspace()[0])
@@ -1129,6 +1165,8 @@ class Handler(PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShareMixin, PushM
         if self.super_agent_post(path):
             return
         if self.plan_post(path):
+            return
+        if self.feishu_post(path):
             return
         if self.meeting_post(path, self.dispatch_meeting):
             return

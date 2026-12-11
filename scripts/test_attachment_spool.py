@@ -215,5 +215,30 @@ class SpoolTests(unittest.TestCase):
         handler._write_attachment_file.assert_not_called()
 
 
+    def test_pdf_preview_preserves_stream_and_inline_disposition(self):
+        for download in (False, True):
+            source = self.original_temp(mode='w+b')
+            raw = b'%PDF-1.7 synthetic bounded preview'
+            source.write(raw); source.seek(0)
+            handler = SimpleNamespace(send_json=Mock(), _write_attachment_file=Mock())
+            with patch.object(self.api, 'bridge_attachment', return_value=(200, source, ('application/octet-stream', None))):
+                self.api.Handler._serve_bridge_attachment(handler, {'base': '', 'token_file': ''}, '/pdf', pdf_only=True, download=download)
+            args = handler._write_attachment_file.call_args.args
+            self.assertEqual(args[:2], (200, 'application/pdf'))
+            self.assertEqual(args[3], 'attachment' if download else 'inline')
+            self.assertEqual(args[2].read(), raw)
+            source.close()
+
+    def test_invalid_pdf_is_rejected_and_spool_closed(self):
+        source = self.original_temp(mode='w+b')
+        source.write(b'<html>not PDF</html>'); source.seek(0)
+        handler = SimpleNamespace(send_json=Mock(), _write_attachment_file=Mock())
+        with patch.object(self.api, 'bridge_attachment', return_value=(200, source, ('application/pdf', None))):
+            self.api.Handler._serve_bridge_attachment(handler, {'base': '', 'token_file': ''}, '/pdf', pdf_only=True)
+        self.assertTrue(source.closed)
+        self.assertEqual(handler.send_json.call_args.args[0], 502)
+        handler._write_attachment_file.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

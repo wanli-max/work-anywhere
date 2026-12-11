@@ -1258,6 +1258,159 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 .plugin-detail-section strong{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
 .plugin-detail-actions{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
 .plugin-detail-actions .primary{margin-left:auto}
+/* Feishu CLI extension & compact Google-style sidebar header */
+.side-top{padding:16px 14px 10px}
+.sidebar>.side-top{padding-bottom:10px}
+.brand-row{flex-wrap:nowrap;gap:4px}
+.brand-row .brand{font-size:16px;padding-left:0;letter-spacing:-.35px}
+.brand-row .brand:before{width:30px;height:30px;margin-right:7px}
+.brand-actions{gap:0}
+.brand-actions .feishu-button,.brand-actions .plan-button,.brand-actions .inbox-button,.brand-row .brand-actions .settings-button{flex:0 0 32px;width:32px;height:32px;min-height:32px;padding:6px}
+.brand-actions .feishu-button svg,.brand-actions .plan-button svg,.brand-actions .inbox-button svg,.brand-row .brand-actions .settings-button svg{width:18px;height:18px}
+.brand-actions .plan-badge,.brand-actions .inbox-badge{top:1px;right:0}
+@media(max-width:700px){
+  .side-top{padding:16px 14px 10px}
+  .brand-row .brand{font-size:18px}
+  .brand-actions .feishu-button,.brand-actions .plan-button,.brand-actions .inbox-button,.brand-row .brand-actions .settings-button{flex:0 0 34px;width:34px;height:34px;min-height:34px;padding:6px}
+  .brand-actions .feishu-button svg,.brand-actions .plan-button svg,.brand-actions .inbox-button svg,.brand-row .brand-actions .settings-button svg{width:19px;height:19px}
+}
+/* Fixed-width compact device pills: always fits 4 per row, scrollable beyond 4 */
+.machine-row{display:flex;align-items:center;gap:6px;margin:0 14px 8px;min-width:0}
+.machine-row .machine-switch{flex:1 1 auto;min-width:0;background:var(--seg-track);padding:3px;gap:4px;border-radius:999px;align-items:center;height:36px}
+.provider-switch.machine-switch[data-banner="1"]{border-radius:999px;padding:3px;justify-content:flex-start}
+.provider-switch.machine-switch button.machine-pill{position:relative;flex:0 0 calc((100% - 12px) / 4);width:calc((100% - 12px) / 4);min-width:0;max-width:calc((100% - 12px) / 4);height:30px;min-height:30px;padding:0 6px;gap:4px;border-radius:999px;font-size:11.5px;font-weight:500;justify-content:center;align-items:center;overflow:hidden}
+.provider-switch.machine-switch button.machine-pill[aria-pressed="true"]{background:var(--seg-on);color:var(--ink);font-weight:600;box-shadow:var(--shadow-sm),inset 0 0 0 1px var(--line)}
+.provider-switch.machine-switch button.machine-pill[data-origin="shared"]{color:#c5221f}
+.provider-switch.machine-switch button.machine-pill[data-origin="shared"][aria-pressed="true"]{color:#c5221f;box-shadow:var(--shadow-sm),inset 0 0 0 1px rgba(217,48,37,.35)}
+html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pill[data-origin="shared"],html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pill[data-origin="shared"][aria-pressed="true"]{color:#f28b82}
+.provider-switch.machine-switch button.machine-pill .machine-dot{flex:none;width:7.5px;height:7.5px;margin:0;border-radius:50%;background:#9aa0a6}
+.provider-switch.machine-switch button.machine-pill .machine-dot[data-state="online"]{background:#1e8e3e;box-shadow:0 0 0 2.5px rgba(30,142,62,.22)}
+.provider-switch.machine-switch button.machine-pill .machine-dot[data-state="offline"]{background:#d93025;box-shadow:0 0 0 2.5px rgba(217,48,37,.24)}
+.provider-switch.machine-switch button.machine-pill .machine-dot[data-state="pending"]{background:#f59e0b;box-shadow:0 0 0 2.5px rgba(245,158,11,.22);animation:stream-pulse 1.2s ease-in-out infinite}
+html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pill .machine-dot[data-state="online"]{background:#34d399;box-shadow:0 0 0 2.5px rgba(52,211,153,.24)}
+html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pill .machine-dot[data-state="offline"]{background:#f87171;box-shadow:0 0 0 2.5px rgba(248,113,113,.26)}
+.provider-switch.machine-switch button.machine-pill[data-state="offline"]{opacity:.78;box-shadow:inset 0 0 0 1px rgba(217,48,37,.32)}
+.provider-switch.machine-switch button.machine-pill[data-state="offline"][aria-pressed="true"]{opacity:1;box-shadow:var(--shadow-sm),inset 0 0 0 1.2px rgba(217,48,37,.55)}
+.provider-switch.machine-switch button.machine-pill .machine-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.provider-switch.machine-switch button.machine-pill .machine-pill-badge{flex:none;min-width:13px;height:13px;padding:0 3px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:8.5px;font-weight:700;line-height:13px;text-align:center}
+/* Pixel-aligned 2x2 right-hand action icons (68px = 32 + 4 + 32) on both rows */
+.machine-row-tools{display:flex;align-items:center;gap:4px;flex:0 0 68px;width:68px;justify-content:flex-end}
+.machine-row-tools .machine-share-btn,.machine-row-tools #refresh{display:inline-flex!important;align-items:center;justify-content:center;flex:0 0 32px;width:32px;height:32px;min-width:32px;min-height:32px;padding:0;border:0;border-radius:999px;background:var(--surface);color:var(--ink-2)}
+.machine-row-tools .machine-share-btn svg,.machine-row-tools #refresh svg{width:16px;height:16px}
+:where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .machine-row-tools #refresh:hover{background:var(--surface-hover);color:var(--ink)}
+.search-action-row.compact-tool-row{display:flex;align-items:center;gap:6px;margin:0 14px 8px;min-width:0}
+.search-action-row.compact-tool-row #providerSwitch{flex:1 1 auto;min-width:0;margin:0;padding:3px;gap:3px;height:36px;align-items:center}
+.search-action-row.compact-tool-row #providerSwitch button{flex:1 1 0;min-width:0;height:30px;min-height:30px;padding:0 6px;gap:4px;font-size:12px}
+.search-action-row.compact-tool-row #providerSwitch button svg{width:14px;height:14px;flex:none}
+.search-action-row.compact-tool-row #providerSwitch button>span:not(.tool-flags){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search-action-row.compact-tool-row #providerSwitch button .tool-flags{top:2px;right:3px}
+.search-action-row.compact-tool-row.is-searching #providerSwitch{display:none}
+.search-action-row.compact-tool-row .compact-search{flex:0 0 32px;width:32px;margin:0;display:flex;align-items:center;min-width:0}
+.search-action-row.compact-tool-row:not(.is-searching) .compact-search{margin-right:-2px}
+.search-action-row.compact-tool-row .compact-search:not(.is-open):before{display:none}
+.search-action-row.compact-tool-row .compact-search:not(.is-open) #sessionSearch{display:none}
+.search-action-row.compact-tool-row .compact-search-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 32px;width:32px;height:32px;min-width:32px;min-height:32px;padding:0;border:0;border-radius:999px;background:var(--surface);color:var(--ink-2)}
+.search-action-row.compact-tool-row .compact-search-btn svg{width:16px;height:16px}
+:where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .search-action-row.compact-tool-row .compact-search-btn:hover{background:var(--surface-hover);color:var(--ink)}
+.search-action-row.compact-tool-row .compact-search.is-open{flex:1 1 auto;width:auto;margin-left:0;margin-right:0}
+.search-action-row.compact-tool-row .compact-search.is-open .compact-search-btn{display:none}
+.search-action-row.compact-tool-row .compact-search.is-open:before{left:10px;width:14px;height:14px;margin-top:-7px}
+.search-action-row.compact-tool-row .compact-search.is-open #sessionSearch{display:block;width:100%;height:32px;padding:0 10px 0 30px;font-size:13.5px}
+@media(max-width:700px){
+  .search-action-row.compact-tool-row .compact-search.is-open #sessionSearch{font-size:16px}
+}
+.search-action-row.compact-tool-row .session-tools{gap:0;flex:0 0 32px;width:32px}
+.search-action-row.compact-tool-row .session-tools .session-action{width:32px;min-width:32px;height:32px;min-height:32px;padding:0;border-radius:999px;background:var(--surface)}
+.search-action-row.compact-tool-row .session-tools .action-new:before{font-size:21px;line-height:18px}
+/* Hide phone-discussion entry & collapsible single-line quick chat */
+.phone-discussion-entry{display:none!important}
+.sidebar>.sidebar-bottom{padding:2px 14px max(8px,env(safe-area-inset-bottom));min-height:0}
+.quick-chat-wrap{padding:6px 14px 2px}
+.quick-chat-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:38px;padding:0 6px 0 14px;border:1px solid var(--composer-border);border-radius:999px;background:var(--composer-bg);color:var(--ink-2);font-size:13px;font-weight:500;cursor:pointer;text-align:left;transition:background .15s,border-color .15s}
+:where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .quick-chat-bar:hover{background:var(--surface-hover);color:var(--ink)}
+.quick-chat-bar-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;color:var(--muted);transition:transform .18s ease,background .15s}
+.quick-chat-bar-icon svg{width:16px;height:16px}
+.quick-chat-wrap:not(.is-expanded) .quick-composer{display:none}
+.quick-chat-wrap.is-expanded .quick-chat-bar{min-height:28px;padding:0 4px 4px 10px;border-color:transparent;background:transparent;border-radius:0;font-size:12px;color:var(--muted)}
+.quick-chat-wrap.is-expanded .quick-chat-bar-icon{transform:rotate(180deg)}
+/* Inline PDF preview inside filePreviewDialog and message attachments */
+.pdf-preview-bar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.pdf-preview-bar a{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 12px;border-radius:999px;font-size:12.5px;text-decoration:none}
+.pdf-preview-frame{width:100%;height:64dvh;min-height:320px;border:1px solid var(--line);border-radius:12px;background:#fff;display:block}
+.message-asset-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.message-asset-preview{min-height:30px;padding:4px 11px;border-radius:999px;font-size:12px}
+/* Single-line compact chat header meta (project · short device + running badge) */
+.chat-meta{flex-wrap:nowrap;gap:6px;overflow:hidden}
+.chat-meta .chat-subtitle{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-meta .thread-activity{flex:none;white-space:nowrap}
+#runningLabel:empty{display:none}
+/* Proper English + Chinese typography: crisp Latin font on iOS/macOS/Windows + word-boundary wrapping */
+:root{font-family:"SF Pro Text","Helvetica Neue","Segoe UI",Roboto,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.cli-mode:not(.desktop-multi) .chat-title-line .chat-title,.chat-title-line .chat-title,.bubble,.markdown,.plan-task-title,.plan-task-result,.inbox-item-preview,.inbox-detail-body,.goal-objective,.feishu-item-title,.feishu-item-body,.feishu-doc-body,.preview{overflow-wrap:break-word;word-break:normal}
+.feishu-button{position:relative;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:999px;background:transparent;color:var(--ink-2)}
+:where(html:not(.cli-mode),html.desktop-multi,body.can-hover) .feishu-button:hover{background:var(--surface-hover);color:var(--ink)}
+.feishu-button.is-connected{color:var(--accent)}
+.feishu-dot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--ok-dot);box-shadow:0 0 0 2px var(--sidebar-bg)}
+.feishu-dot.warn{background:var(--warn)}
+#feishuDialog{width:min(95vw,660px);max-height:88dvh;overflow:auto}
+#feishuClose{display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;min-height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2)}
+#feishuClose svg{width:18px;height:18px}
+.feishu-title-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.feishu-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--surface-strong);color:var(--muted)}
+.feishu-pill.ok{background:var(--ok-soft);color:var(--ok)}
+.feishu-pill.warn{background:var(--warn-soft);color:var(--warn)}
+.feishu-head-actions{display:flex;align-items:center;gap:4px;margin-left:auto}
+.feishu-setup{margin:0 0 12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden}
+.feishu-setup>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;font-size:13px;font-weight:600;color:var(--ink)}
+.feishu-setup>summary::-webkit-details-marker{display:none}
+.feishu-setup-body{padding:0 14px 14px;display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line)}
+.feishu-step{padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.feishu-step-title{font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.feishu-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.feishu-row input[type="text"],.feishu-row input[type="search"],.feishu-row input[type="password"],.feishu-row select{flex:1 1 160px;min-width:0;min-height:36px;padding:7px 11px;border:1px solid var(--line-strong);border-radius:10px;background:var(--field-bg);color:var(--ink);font-size:13px}
+.feishu-row button{min-height:36px;padding:6px 13px;border-radius:999px;font-size:12.5px}
+.feishu-manual{border:1px dashed var(--line-strong);border-radius:12px;padding:8px 10px;background:var(--card)}
+.feishu-manual>summary{cursor:pointer;font-size:12px;color:var(--muted);font-weight:600}
+.feishu-manual-fields{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.feishu-auth-box{padding:12px;border-radius:12px;border:1px solid var(--line-strong);background:var(--card);display:flex;flex-direction:column;gap:8px}
+.feishu-auth-box .feishu-auth-link{display:inline-flex;align-items:center;justify-content:center;padding:9px 16px;border-radius:999px;background:var(--primary-bg);color:var(--on-accent);text-decoration:none;font-size:13.5px;font-weight:600;text-align:center}
+.feishu-auth-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;font-weight:700;letter-spacing:.08em;padding:4px 10px;border-radius:8px;background:var(--surface);color:var(--ink);display:inline-block}
+.feishu-qr{width:168px;height:168px;border-radius:10px;border:1px solid var(--line);background:#fff;padding:6px;align-self:center}
+.feishu-note{margin:0;font-size:12px;color:var(--muted);line-height:1.5}
+.feishu-tabs{display:flex;align-items:center;gap:4px;padding:3px;border-radius:999px;background:var(--surface);border:1px solid var(--line);margin-bottom:12px;overflow-x:auto;scrollbar-width:none}
+.feishu-tabs::-webkit-scrollbar{display:none}
+.feishu-tab{flex:1 0 auto;padding:6px 12px;min-height:32px;border:0;border-radius:999px;background:transparent;color:var(--muted);font-size:12.5px;font-weight:600;white-space:nowrap}
+.feishu-tab[aria-selected="true"]{background:var(--accent);color:var(--on-accent)}
+.feishu-pane{display:flex;flex-direction:column;gap:10px}
+.feishu-list{display:flex;flex-direction:column;gap:8px;max-height:42dvh;overflow:auto}
+.feishu-item{padding:10px 12px;border:1px solid var(--line);border-radius:13px;background:var(--card);display:flex;flex-direction:column;gap:6px}
+.feishu-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.feishu-item-title{font-size:13.5px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.feishu-item-meta{font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.feishu-item-body{font-size:12.5px;color:var(--ink-2);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto}
+.feishu-item-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.feishu-item-actions button,.feishu-item-actions a{min-height:28px;padding:4px 10px;border-radius:999px;font-size:11.5px;text-decoration:none}
+.feishu-doc-view{padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--field-bg);display:flex;flex-direction:column;gap:8px}
+.feishu-doc-body{max-height:38dvh;overflow:auto;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.feishu-send-box{padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--surface);display:flex;flex-direction:column;gap:8px}
+.feishu-send-box textarea{width:100%;min-height:66px;max-height:160px;padding:8px 11px;border:1px solid var(--line-strong);border-radius:10px;background:var(--field-bg);color:var(--ink);font-size:13px;line-height:1.45;resize:vertical}
+.feishu-chips{display:flex;gap:6px;flex-wrap:wrap}
+.feishu-chip{min-height:26px;padding:3px 10px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);color:var(--ink-2);font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.feishu-cli-out{margin:0;padding:10px 12px;border-radius:12px;background:var(--cmd-bg);color:var(--cmd-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;max-height:36dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.feishu-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);cursor:pointer}
+
+#effortControls{padding:10px 8px;border-top:1px solid var(--line)}
+#effortControls label{display:block;font-size:13px;color:var(--ink-2);margin-bottom:6px}
+#effortSelect{width:100%;font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--field-bg);color:var(--ink)}
+#effortControls{padding:8px;margin:0 0 8px;border:1px solid var(--line);border-radius:12px;background:var(--field-bg)}
+.effort-heading{font-size:13px;color:var(--ink-2);margin-bottom:6px}
+#effortButtons{display:flex;flex-wrap:wrap;gap:5px}
+#effortButtons button{width:auto;min-height:30px;margin:0;padding:5px 9px;font-size:12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink-2);box-shadow:none}
+#effortButtons button[aria-pressed="true"]{background:var(--accent-soft);color:var(--on-accent-soft);border-color:var(--accent)}
+.gpt-effort-controls{padding:8px;margin:0 0 8px;border:1px solid var(--line);border-radius:12px;background:var(--field-bg)}
+.gpt-effort-buttons{display:flex;flex-wrap:wrap;gap:5px}
+.gpt-effort-buttons button{width:auto;min-height:30px;margin:0;padding:5px 9px;font-size:12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink-2);box-shadow:none}
+.gpt-effort-buttons button[aria-pressed="true"]{background:var(--accent-soft);color:var(--on-accent-soft);border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -1298,31 +1451,46 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   <svg class="owl-sky" viewBox="0 0 1200 500" preserveAspectRatio="xMaxYMin slice" fill="none">
     <defs>
       <radialGradient id="owlMoonGlow" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#fff4cc" stop-opacity=".46"/>
-        <stop offset="45%" stop-color="#f5df9c" stop-opacity=".14"/>
-        <stop offset="100%" stop-color="#f5df9c" stop-opacity="0"/>
+        <stop offset="0%" stop-color="#e8d6a4" stop-opacity=".28"/>
+        <stop offset="45%" stop-color="#d8c084" stop-opacity=".09"/>
+        <stop offset="100%" stop-color="#d8c084" stop-opacity="0"/>
       </radialGradient>
       <radialGradient id="owlMoonDisc" cx="38%" cy="34%" r="65%">
-        <stop offset="0%" stop-color="#fffbe6"/>
-        <stop offset="72%" stop-color="#f5df9c"/>
-        <stop offset="100%" stop-color="#d8be7c"/>
+        <stop offset="0%" stop-color="#e4d6ae"/>
+        <stop offset="72%" stop-color="#c9b27a"/>
+        <stop offset="100%" stop-color="#a58e5a"/>
       </radialGradient>
     </defs>
     <circle cx="1048" cy="112" r="142" fill="url(#owlMoonGlow)"/>
-    <circle cx="1048" cy="112" r="44" fill="url(#owlMoonDisc)"/>
-    <circle cx="1034" cy="100" r="8" fill="#dfc482" opacity=".38"/>
-    <circle cx="1062" cy="126" r="11" fill="#d5b874" opacity=".32"/>
-    <circle cx="1064" cy="96" r="5" fill="#dfc482" opacity=".3"/>
+    <circle cx="1048" cy="112" r="44" fill="url(#owlMoonDisc)" opacity=".88"/>
+    <circle cx="1034" cy="100" r="8" fill="#b39a62" opacity=".34"/>
+    <circle cx="1062" cy="126" r="11" fill="#a88f58" opacity=".28"/>
+    <circle cx="1064" cy="96" r="5" fill="#b39a62" opacity=".26"/>
+    <image class="santa-silhouette" href="/assets/santa-sleigh.png?v=1" x="988" y="108" width="122" height="57" preserveAspectRatio="xMidYMid meet"/>
     <g fill="#e8f1ff">
-      <circle cx="140" cy="72" r="1.4" opacity=".55"/><circle cx="248" cy="128" r="1.1" opacity=".4"/>
-      <circle cx="380" cy="58" r="1.6" opacity=".6"/><circle cx="496" cy="144" r="1.2" opacity=".45"/>
-      <circle cx="622" cy="82" r="1.5" opacity=".55"/><circle cx="744" cy="166" r="1.1" opacity=".4"/>
-      <circle cx="836" cy="64" r="1.7" opacity=".68"/><circle cx="918" cy="148" r="1.2" opacity=".48"/>
-      <circle cx="956" cy="54" r="1.3" opacity=".52"/><circle cx="1144" cy="74" r="1.4" opacity=".56"/>
-      <circle cx="1128" cy="212" r="1.2" opacity=".42"/><circle cx="786" cy="224" r="1" opacity=".35"/>
-      <circle cx="564" cy="210" r="1.1" opacity=".36"/><circle cx="312" cy="196" r="1.2" opacity=".38"/>
-      <path d="M884 86l2.4 6.2 6.2 2.4-6.2 2.4-2.4 6.2-2.4-6.2-6.2-2.4 6.2-2.4Z" fill="#fff4cf" opacity=".62"/>
-      <path d="M446 92l1.8 4.6 4.6 1.8-4.6 1.8-1.8 4.6-1.8-4.6-4.6-1.8 4.6-1.8Z" fill="#d8ecff" opacity=".48"/>
+      <circle cx="42" cy="48" r="1.2" opacity=".52"/><circle cx="96" cy="114" r=".9" opacity=".38"/><circle cx="140" cy="72" r="1.4" opacity=".62"/>
+      <circle cx="188" cy="34" r="1.1" opacity=".46"/><circle cx="218" cy="172" r="1" opacity=".36"/><circle cx="248" cy="128" r="1.2" opacity=".48"/>
+      <circle cx="294" cy="52" r=".9" opacity=".42"/><circle cx="312" cy="196" r="1.2" opacity=".44"/><circle cx="352" cy="108" r="1" opacity=".38"/>
+      <circle cx="380" cy="58" r="1.6" opacity=".68"/><circle cx="418" cy="158" r="1.1" opacity=".42"/><circle cx="468" cy="42" r=".9" opacity=".4"/>
+      <circle cx="496" cy="144" r="1.3" opacity=".52"/><circle cx="536" cy="76" r="1" opacity=".44"/><circle cx="564" cy="210" r="1.2" opacity=".42"/>
+      <circle cx="598" cy="36" r="1.4" opacity=".58"/><circle cx="622" cy="82" r="1.5" opacity=".62"/><circle cx="662" cy="146" r=".9" opacity=".38"/>
+      <circle cx="698" cy="56" r="1.2" opacity=".5"/><circle cx="724" cy="118" r="1.1" opacity=".46"/><circle cx="744" cy="166" r="1.2" opacity=".48"/>
+      <circle cx="786" cy="224" r="1.1" opacity=".42"/><circle cx="798" cy="38" r="1" opacity=".48"/><circle cx="822" cy="134" r="1.3" opacity=".54"/>
+      <circle cx="836" cy="64" r="1.7" opacity=".74"/><circle cx="868" cy="186" r="1.1" opacity=".46"/><circle cx="902" cy="42" r="1.2" opacity=".56"/>
+      <circle cx="918" cy="148" r="1.3" opacity=".54"/><circle cx="934" cy="236" r="1" opacity=".42"/><circle cx="956" cy="54" r="1.4" opacity=".6"/>
+      <circle cx="972" cy="198" r="1.2" opacity=".48"/><circle cx="1012" cy="44" r="1.1" opacity=".52"/><circle cx="1084" cy="48" r="1.2" opacity=".56"/>
+      <circle cx="1116" cy="176" r="1.1" opacity=".46"/><circle cx="1128" cy="212" r="1.3" opacity=".52"/><circle cx="1144" cy="74" r="1.5" opacity=".64"/>
+      <circle cx="1168" cy="136" r="1" opacity=".48"/><circle cx="1178" cy="34" r="1.2" opacity=".54"/><circle cx="1162" cy="264" r="1.1" opacity=".42"/>
+      <circle cx="1056" cy="252" r="1" opacity=".4"/><circle cx="988" cy="296" r="1.2" opacity=".44"/><circle cx="892" cy="284" r="1.1" opacity=".4"/>
+      <circle cx="814" cy="312" r="1" opacity=".36"/><circle cx="712" cy="268" r="1.2" opacity=".42"/><circle cx="628" cy="294" r=".9" opacity=".34"/>
+      <circle cx="484" cy="256" r="1.1" opacity=".38"/><circle cx="364" cy="278" r="1" opacity=".34"/><circle cx="232" cy="262" r="1.2" opacity=".38"/>
+      <circle cx="112" cy="242" r="1" opacity=".36"/><circle cx="848" cy="248" r="1.3" opacity=".5"/><circle cx="1096" cy="298" r="1.2" opacity=".46"/>
+      <path d="M884 86l2.4 6.2 6.2 2.4-6.2 2.4-2.4 6.2-2.4-6.2-6.2-2.4 6.2-2.4Z" fill="#fff4cf" opacity=".68"/>
+      <path d="M446 92l1.8 4.6 4.6 1.8-4.6 1.8-1.8 4.6-1.8-4.6-4.6-1.8 4.6-1.8Z" fill="#d8ecff" opacity=".56"/>
+      <path d="M962 174l1.6 4.2 4.2 1.6-4.2 1.6-1.6 4.2-1.6-4.2-4.2-1.6 4.2-1.6Z" fill="#fff4cf" opacity=".58"/>
+      <path d="M1134 246l1.5 3.8 3.8 1.5-3.8 1.5-1.5 3.8-1.5-3.8-3.8-1.5 3.8-1.5Z" fill="#d8ecff" opacity=".52"/>
+      <path d="M756 82l1.6 4 4 1.6-4 1.6-1.6 4-1.6-4-4-1.6 4-1.6Z" fill="#fff4cf" opacity=".54"/>
+      <path d="M268 78l1.5 3.8 3.8 1.5-3.8 1.5-1.5 3.8-1.5-3.8-3.8-1.5 3.8-1.5Z" fill="#d8ecff" opacity=".48"/>
     </g>
   </svg>
   <svg class="owl-forest" viewBox="0 0 1440 320" preserveAspectRatio="xMidYMax slice" fill="none">
@@ -1334,16 +1502,16 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
 <div class="shell" id="shell">
   <aside class="sidebar">
     <div class="side-top">
-      <div class="brand-row"><div class="brand">Work <span>Anywhere</span></div><div class="brand-actions"><button id="planButton" class="plan-button" type="button" aria-label="计划模式" aria-haspopup="dialog" aria-controls="planDialog" title="每日/每周计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9.5 10.6 11l2.8-3"/><path d="M15 9.5h2"/><path d="M9 15h8"/></svg><span id="planBadge" class="plan-badge hidden" aria-hidden="true"></span></button><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button></div></div>
+      <div class="brand-row"><div class="brand">Work <span>Anywhere</span></div><div class="brand-actions"><button id="feishuButton" class="feishu-button" type="button" aria-label="飞书 CLI" aria-haspopup="dialog" aria-controls="feishuDialog" title="飞书 CLI 扩展"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4 3 11.2l6.8 2.6L17 7.8l-5.3 7.6 5.9 4.6L21 4z"/><path d="M11.7 15.4 10 20l2.8-2.3"/></svg><span id="feishuDot" class="feishu-dot hidden" aria-hidden="true"></span></button><button id="planButton" class="plan-button" type="button" aria-label="计划模式" aria-haspopup="dialog" aria-controls="planDialog" title="每日/每周计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9.5 10.6 11l2.8-3"/><path d="M15 9.5h2"/><path d="M9 15h8"/></svg><span id="planBadge" class="plan-badge hidden" aria-hidden="true"></span></button><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button></div></div>
 
 
     </div>
     <div aria-live="assertive"><button id="sendFailure" class="compose-error send-failure hidden" type="button"></button><div id="archiveFailure" class="compose-error send-failure hidden"></div></div>
-    <div id="machineRow" class="machine-row"><div id="machineSwitch" class="provider-switch machine-switch" role="group" aria-label="设备"></div><button id="teamShareQuick" class="machine-share-btn" type="button" aria-haspopup="dialog" aria-controls="teamShareDialog" title="团队共享（Team）" aria-label="团队共享（Team）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51 15.42 17.49M15.41 6.51 8.59 10.49"/></svg></button></div>
-    <div id="providerSwitch" class="provider-switch hidden" role="group" aria-label="AI 工具"></div>
-    <div class="search-action-row"><div id="sessionSearchBox" class="session-search"><input id="sessionSearch" type="search" placeholder="搜索会话或项目" aria-label="搜索会话或项目" autocomplete="off" enterkeyhint="search"></div><div class="session-tools"><button id="newButton" class="session-action action-new" type="button" title="新建会话" aria-label="新建会话"></button><button id="refresh" class="session-action action-refresh" type="button" aria-label="刷新会话" title="刷新会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M4.8 9a7.5 7.5 0 0 1 12.4-3L20 10M4 14l2.8 4A7.5 7.5 0 0 0 19.2 15"/></svg></button></div></div>
+    <div id="machineRow" class="machine-row"><div id="machineSwitch" class="provider-switch machine-switch" role="group" aria-label="设备"></div><div class="machine-row-tools"><button id="teamShareQuick" class="machine-share-btn" type="button" aria-haspopup="dialog" aria-controls="teamShareDialog" title="团队共享（Team）" aria-label="团队共享（Team）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.59 13.51 15.42 17.49M15.41 6.51 8.59 10.49"/></svg></button><button id="refresh" class="session-action action-refresh" type="button" aria-label="刷新会话" title="刷新会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M4.8 9a7.5 7.5 0 0 1 12.4-3L20 10M4 14l2.8 4A7.5 7.5 0 0 0 19.2 15"/></svg></button></div></div>
+    <div class="search-action-row compact-tool-row"><div id="providerSwitch" class="provider-switch hidden" role="group" aria-label="AI 工具"></div><div id="sessionSearchBox" class="session-search compact-search"><button id="sessionSearchToggle" class="compact-search-btn" type="button" aria-label="搜索会话或项目" title="搜索会话或项目"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><input id="sessionSearch" type="search" placeholder="搜索会话或项目" aria-label="搜索会话或项目" autocomplete="off" enterkeyhint="search"></div><div class="session-tools"><button id="newButton" class="session-action action-new" type="button" title="新建会话" aria-label="新建会话"></button></div></div>
     <nav id="projects" class="projects" aria-label="Codex 项目和会话"></nav>
     <div id="quickChatWrap" class="quick-chat-wrap">
+      <button id="quickChatToggle" class="quick-chat-bar" type="button" aria-expanded="false" aria-controls="quickReply"><span>常规对话</span><span class="quick-chat-bar-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg></span></button>
       <div id="quickChatError" class="compose-error hidden" role="alert"></div>
       <div class="composer quick-composer">
         <textarea id="quickReply" rows="1" aria-label="普通会话" placeholder="普通会话"></textarea>
@@ -1355,7 +1523,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
               <div id="quickUsageDetail" class="usage-box" role="status"></div>
               <div class="model-menu-title" id="quickModelMenuTitle">模型</div>
               <label class="codex-speed hidden"><span>Codex 速度</span><select id="quickSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label>
-              <div id="quickModelOptions" class="model-options" role="menu" aria-labelledby="quickModelMenuTitle"></div>
+              <div id="quickEffortControls" class="gpt-effort-controls" hidden><div class="effort-heading">GPT 推理强度</div><div id="quickEffortButtons" class="gpt-effort-buttons" role="group" aria-label="GPT 推理强度"></div></div><div id="quickModelOptions" class="model-options" role="menu" aria-labelledby="quickModelMenuTitle"></div>
             </div>
           </div>
           <div id="quickUsage" class="usage-inline" role="status" aria-label="剩余额度"></div>
@@ -1371,7 +1539,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     </div>
   </aside>
   <main class="chat">
-    <header class="chat-head"><button id="back" class="secondary back" type="button">‹ 会话</button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel">最近</span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></header>
+    <header class="chat-head"><button id="back" class="secondary back" type="button">‹ 会话</button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel"></span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></header>
 
     <div id="forwardSelectionBar" class="hidden" role="region" aria-label="选择要转发的消息"><span id="forwardSelectionCount" aria-live="polite"></span><button id="forwardSelectionCancel" class="secondary" type="button">取消多选</button><button id="forwardSelectionNext" class="primary" type="button">选好了，下一步</button></div>
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
@@ -1389,7 +1557,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         <div class="goal-card-top"><span id="goalStatusPill" class="goal-pill" role="status"></span><button id="goalObjectiveText" class="goal-objective" type="button" aria-label="查看目标详情" aria-expanded="false" aria-controls="goalDetails"><span id="goalSummaryText"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><div class="goal-actions"><button id="goalEditBtn" class="secondary " type="button" aria-label="修改目标" title="修改目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="goalToggleBtn" class="secondary " type="button" aria-label="暂停目标" title="暂停目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg></button><button id="goalContinueBtn" class="secondary hidden" type="button" aria-label="继续推进目标" title="继续推进目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l11 7-11 7Z"/></svg></button><button id="goalClearBtn" class="secondary goal-clear" type="button" aria-label="清除目标" title="清除目标"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button></div></div>
         <div id="goalDetails" class="goal-details" role="region" aria-label="目标详情" hidden><div id="goalStats" class="goal-stats"></div><div id="goalFullObjective"></div><div id="goalRuntimeText" class="goal-stats" role="status"></div><button id="goalRefreshBtn" class="secondary " type="button" aria-label="刷新目标状态" title="刷新目标状态"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M18 18A8 8 0 0 1 4 12"/></svg></button></div>
       </section>
-      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small><div id="attachmentCodexModes"><hr><button id="attachmentGoal" type="button" role="menuitem">◎ Goal · 目标模式</button><button id="attachmentPlan" type="button" role="menuitem" disabled aria-describedby="attachmentPlanHint">☷ Plan mode · 计划模式</button><small id="attachmentPlanHint">当前桥接尚未接入原生计划模式切换</small></div><hr><button id="attachmentPlugins" type="button" role="menuitem">⊞ Add plugins</button></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
+      <div class="composer"><textarea id="reply" rows="1" aria-label="发送给当前 Codex 会话" placeholder="输入下一步…"></textarea><div class="compose-actions"><div class="attachment-picker"><button id="attachmentAdd" type="button" aria-label="添加附件" title="添加附件" aria-haspopup="menu" aria-expanded="false" aria-controls="attachmentMenu">＋</button><div id="attachmentMenu" class="attachment-menu hidden" role="menu" aria-label="添加附件"><button id="attachmentScreenshot" type="button" role="menuitem" disabled>截图</button><small id="attachmentScreenshotHint"></small><button id="attachmentPhoto" type="button" role="menuitem">上传照片</button><button id="attachmentFile" type="button" role="menuitem">上传文件</button><small>任意类型文件；合计 20 MiB</small><div id="attachmentCodexModes"><hr><button id="attachmentGoal" type="button" role="menuitem">◎ Goal · 目标模式</button><button id="attachmentPlan" type="button" role="menuitem" disabled aria-describedby="attachmentPlanHint">☷ Plan mode · 计划模式</button><small id="attachmentPlanHint">当前桥接尚未接入原生计划模式切换</small></div><hr><button id="attachmentPlugins" type="button" role="menuitem">⊞ Add plugins</button></div><input id="attachmentPhotoInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><input id="attachmentFileInput" type="file" multiple hidden></div><div class="model-picker"><button id="modelButton" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelOptions" title="切换模型"><span id="modelButtonIcon" class="model-button-icon" aria-hidden="true"></span><span id="modelButtonLabel" class="model-button-label">读取模型…</span><svg id="permissionIcon" class="permission-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="权限"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg><svg class="model-caret" viewBox="5 5 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="threadSpeedButton" class="codex-speed-button hidden" type="button" aria-label="Codex 速度，跟随 Codex" title="选择 Codex 速度" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></svg><span>跟随</span></button><div id="modelBackdrop" class="model-backdrop hidden"></div><div id="modelMenu" class="model-menu hidden"><div id="usageDetail" class="usage-box" role="status"></div><div class="model-menu-title" id="modelMenuTitle">模型</div><label class="codex-speed hidden"><span>Codex 速度</span><select id="threadSpeed"></select><small class="speed-hint">Fast 加快输出，会增加额度消耗；从下一条消息生效。</small></label><div id="effortControls" hidden><div class="effort-heading">推理强度</div><div id="effortButtons" role="group" aria-label="推理强度"></div><select id="effortSelect" hidden aria-label="推理强度"></select></div><div id="modelOptions" class="model-options" role="menu" aria-labelledby="modelMenuTitle"></div><div id="permissionMenu" class="permission-menu"></div></div></div><div id="usage" class="usage-inline" role="status" aria-label="本周剩余额度"></div><button id="quota" class="quota-inline" type="button" aria-haspopup="menu" aria-controls="modelMenu" aria-expanded="false"></button><span id="composeSpacer" class="compose-spacer"></span><button id="rewriteDraft" class="secondary draft-tool hidden" type="button" data-state="idle" aria-label="整理表达" title="整理表达：整理输入框里的文字，保留原意，不会发送"><svg class="draft-icon draft-icon-rewrite" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.9 9a1.5 1.5 0 0 0 1 1l5.6 2-5.6 2a1.5 1.5 0 0 0-1 1L12 20.5 10.1 15a1.5 1.5 0 0 0-1-1L3.5 12l5.6-2a1.5 1.5 0 0 0 1-1z"/><path d="M19 2.5v4M17 4.5h4"/></svg><svg class="draft-icon draft-icon-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span id="rewriteDraftLabel">整理</span></button><button id="clear" class="secondary" type="button">清空</button><button id="draftActionsButton" class="draft-actions-button" type="button" aria-label="输入框操作" title="输入框操作" aria-haspopup="dialog" aria-controls="draftActionsDialog"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><button id="stop" class="icon stop-button hidden" type="button" aria-label="停止" title="停止"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button><button id="send" class="primary" type="button">发送</button></div></div><span id="draftStatus" class="visually-hidden" role="status"></span>
       <select id="modelSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="" disabled>读取模型…</option></select>
       <div class="hint" id="jobStatus">可以用手机输入法的语音输入；发送前会显示确认。</div>
     </div>
@@ -1429,7 +1597,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div class="team-incoming-title">已获授权的团队通道</div>
     <ul id="teamIncomingList" class="relay-list"></ul>
   </div>
-</dialog><dialog id="accountsDialog" tabindex="-1" aria-labelledby="accountsTitle">
+</dialog>
+<dialog id="accountsDialog" tabindex="-1" aria-labelledby="accountsTitle">
   <div class="settings-head"><h2 id="accountsTitle">账号与订阅 <span class="account-experiment">实验</span></h2><button id="accountsClose" class="secondary" type="button" aria-label="关闭账号与订阅">关闭</button></div>
   <p class="account-note">查看这台机器上各编程工具的默认登录账号和订阅。</p>
   <div class="account-device"><label for="accountMachine">机器</label><select id="accountMachine"></select><button id="accountsRefresh" class="secondary" type="button">刷新</button></div>
@@ -1492,6 +1661,157 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     <div class="plugin-detail-actions"><button id="pluginDetailBack" class="secondary" type="button">‹ 返回列表</button><button id="pluginUseBtn" class="primary" type="button">带入对话</button></div>
   </div>
 </dialog>
+<dialog id="feishuDialog" tabindex="-1" aria-labelledby="feishuTitle">
+  <div class="settings-head">
+    <div class="feishu-title-wrap"><h2 id="feishuTitle">飞书 CLI</h2><span id="feishuStatusPill" class="feishu-pill">检查中…</span></div>
+    <div class="feishu-head-actions">
+      <button id="feishuRefreshStatus" class="secondary" type="button" style="min-height:32px;padding:4px 10px;font-size:12px">刷新</button>
+      <button id="feishuClose" type="button" aria-label="关闭飞书扩展"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+  </div>
+  <div id="feishuError" class="compose-error hidden" role="alert"></div>
+  <p id="feishuNotice" class="feishu-note hidden" role="status"></p>
+  <details id="feishuSetupCard" class="feishu-setup" open>
+    <summary><span id="feishuSetupSummary">飞书应用与账号授权（云端按账号隔离）</span><span id="feishuVersionTag" class="feishu-note"></span></summary>
+    <div class="feishu-setup-body">
+      <div class="feishu-step">
+        <div class="feishu-step-title">1. 绑定飞书应用</div>
+        <div class="feishu-row">
+          <select id="feishuBrand" aria-label="飞书品牌" style="flex:0 0 130px"><option value="feishu">飞书 (Feishu)</option><option value="lark">Lark 国际版</option></select>
+          <button id="feishuInitNewBtn" class="primary" type="button">一键创建并配置应用</button>
+          <button id="feishuRemoveCfgBtn" class="secondary hidden" type="button">重置应用</button>
+        </div>
+        <details class="feishu-manual">
+          <summary>已有飞书自建应用？手动填写 App ID / App Secret</summary>
+          <div class="feishu-manual-fields">
+            <div class="feishu-row"><input id="feishuAppId" type="text" placeholder="App ID（如 cli_xxxxxxxx）" autocomplete="off"><input id="feishuAppSecret" type="password" placeholder="App Secret" autocomplete="off"><button id="feishuInitManualBtn" class="secondary" type="button">验证并保存</button></div>
+          </div>
+        </details>
+        <div id="feishuInitBox" class="feishu-auth-box hidden"></div>
+      </div>
+      <div id="feishuAuthStep" class="feishu-step hidden">
+        <div class="feishu-step-title">2. 飞书账号 OAuth 登录</div>
+        <p id="feishuAccountMeta" class="feishu-note"></p>
+        <div class="feishu-row">
+          <select id="feishuScopePreset" aria-label="授权权限范围">
+            <option value="recommend">全部推荐权限（消息/文档/日程/任务/多维表格等）</option>
+            <option value="core">核心常用权限（im, docs, calendar, task, drive, wiki）</option>
+            <option value="calendar">仅补充：日程权限 (calendar)</option>
+            <option value="docs">仅补充：云文档/知识库权限 (docs, wiki, drive)</option>
+            <option value="im">仅补充：消息/群聊权限 (im)</option>
+            <option value="task">仅补充：任务权限 (task)</option>
+          </select>
+          <button id="feishuLoginBtn" class="primary" type="button">飞书账号授权登录</button>
+          <button id="feishuScopesBtn" class="secondary" type="button">查看权限</button>
+          <button id="feishuLogoutBtn" class="secondary hidden" type="button">退出账号</button>
+        </div>
+        <div id="feishuLoginBox" class="feishu-auth-box hidden"></div>
+      </div>
+    </div>
+  </details>
+  <div id="feishuWorkspace" class="hidden">
+    <div class="feishu-tabs" role="tablist" aria-label="飞书功能">
+      <button class="feishu-tab" type="button" role="tab" data-feishu-tab="calendar" aria-selected="true">日程</button>
+      <button class="feishu-tab" type="button" role="tab" data-feishu-tab="docs" aria-selected="false">云文档</button>
+      <button class="feishu-tab" type="button" role="tab" data-feishu-tab="im" aria-selected="false">消息</button>
+      <button class="feishu-tab" type="button" role="tab" data-feishu-tab="task" aria-selected="false">任务</button>
+      <button class="feishu-tab" type="button" role="tab" data-feishu-tab="cli" aria-selected="false">CLI 命令台</button>
+    </div>
+    <section id="feishuPaneCalendar" class="feishu-pane">
+      <div class="feishu-row">
+        <select id="feishuCalRange" aria-label="日程范围" style="flex:0 0 120px"><option value="today">今天</option><option value="3d">近 3 天</option><option value="week">未来 7 天</option></select>
+        <button id="feishuCalLoadBtn" class="primary" type="button">加载日程</button>
+        <button id="feishuCalInsertAllBtn" class="secondary hidden" type="button">整页带入对话</button>
+      </div>
+      <div id="feishuCalList" class="feishu-list"></div>
+    </section>
+    <section id="feishuPaneDocs" class="feishu-pane hidden">
+      <form id="feishuDocSearchForm" class="feishu-row">
+        <input id="feishuDocQuery" type="search" placeholder="搜索飞书云文档 / 知识库关键词…" autocomplete="off">
+        <button id="feishuDocSearchBtn" class="primary" type="submit">搜索</button>
+      </form>
+      <div class="feishu-row">
+        <input id="feishuDocDirectRef" type="text" placeholder="或直接粘贴飞书文档链接 / token 读取正文…" autocomplete="off">
+        <select id="feishuDocScope" aria-label="读取范围" style="flex:0 0 92px"><option value="full">全文</option><option value="outline">大纲</option></select>
+        <button id="feishuDocFetchBtn" class="secondary" type="button">读取</button>
+      </div>
+      <div id="feishuDocList" class="feishu-list"></div>
+      <div id="feishuDocView" class="feishu-doc-view hidden">
+        <div class="feishu-item-head">
+          <strong id="feishuDocViewTitle" class="feishu-item-title">文档正文</strong>
+          <div class="feishu-item-actions">
+            <button id="feishuDocCopyBtn" class="secondary" type="button">复制</button>
+            <button id="feishuDocUseBtn" class="primary" type="button">带入对话</button>
+            <button id="feishuDocCloseViewBtn" class="secondary" type="button">收起</button>
+          </div>
+        </div>
+        <div id="feishuDocViewBody" class="feishu-doc-body markdown"></div>
+      </div>
+    </section>
+    <section id="feishuPaneIm" class="feishu-pane hidden">
+      <form id="feishuImSearchForm" class="feishu-row">
+        <input id="feishuImQuery" type="search" placeholder="留空列最近会话，或输入关键词搜索群聊…" autocomplete="off">
+        <button id="feishuImLoadBtn" class="primary" type="submit">加载会话</button>
+      </form>
+      <div id="feishuChatList" class="feishu-list"></div>
+      <div id="feishuChatDetail" class="feishu-doc-view hidden">
+        <div class="feishu-item-head">
+          <div><strong id="feishuChatTitle" class="feishu-item-title">会话消息</strong><div id="feishuChatSub" class="feishu-item-meta"></div></div>
+          <div class="feishu-item-actions">
+            <button id="feishuChatRefreshBtn" class="secondary" type="button">刷新</button>
+            <button id="feishuChatUseBtn" class="secondary" type="button">带入对话</button>
+            <button id="feishuChatBackBtn" class="secondary" type="button">返回列表</button>
+          </div>
+        </div>
+        <div id="feishuMsgList" class="feishu-list"></div>
+        <div class="feishu-send-box">
+          <textarea id="feishuSendText" placeholder="输入要发送到当前飞书会话的消息…"></textarea>
+          <div class="feishu-row">
+            <label class="feishu-check"><input id="feishuSendMd" type="checkbox"><span>Markdown 格式</span></label>
+            <label class="feishu-check"><input id="feishuSendDryRun" type="checkbox"><span>仅预览 (--dry-run)</span></label>
+            <button id="feishuSendBtn" class="primary" type="button" style="margin-left:auto">发送到飞书</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="feishuPaneTask" class="feishu-pane hidden">
+      <div class="feishu-row">
+        <select id="feishuTaskState" aria-label="任务状态" style="flex:0 0 110px"><option value="open">未完成</option><option value="done">已完成</option><option value="all">全部</option></select>
+        <input id="feishuTaskQuery" type="search" placeholder="筛选任务关键词（可选）" autocomplete="off">
+        <button id="feishuTaskLoadBtn" class="primary" type="button">刷新任务</button>
+      </div>
+      <div class="feishu-send-box">
+        <div class="feishu-row">
+          <input id="feishuTaskSummary" type="text" placeholder="快速新建飞书任务标题…" autocomplete="off">
+          <input id="feishuTaskDue" type="text" placeholder="截止（如 relative:+2d）" style="flex:0 1 170px" autocomplete="off">
+          <button id="feishuTaskCreateBtn" class="primary" type="button">新建任务</button>
+        </div>
+      </div>
+      <div id="feishuTaskList" class="feishu-list"></div>
+    </section>
+    <section id="feishuPaneCli" class="feishu-pane hidden">
+      <div class="feishu-chips" id="feishuCliPresets">
+        <button type="button" class="feishu-chip" data-cmd="auth status --json">auth status</button>
+        <button type="button" class="feishu-chip" data-cmd="calendar +agenda">calendar +agenda</button>
+        <button type="button" class="feishu-chip" data-cmd="im +chat-list --types p2p,group">im +chat-list</button>
+        <button type="button" class="feishu-chip" data-cmd="docs +search --query &quot;周报&quot;">docs +search</button>
+        <button type="button" class="feishu-chip" data-cmd="task +get-my-tasks --complete=false">task +get-my-tasks</button>
+        <button type="button" class="feishu-chip" data-cmd="drive +list">drive +list</button>
+      </div>
+      <form id="feishuCliForm" class="feishu-row">
+        <input id="feishuCliInput" type="text" placeholder="输入 lark-cli 子命令，如 calendar +agenda 或 docs +search --query OKR" autocomplete="off" spellcheck="false">
+        <label class="feishu-check"><input id="feishuCliDryRun" type="checkbox"><span>dry-run</span></label>
+        <button id="feishuCliRunBtn" class="primary" type="submit">执行</button>
+      </form>
+      <div id="feishuCliMeta" class="feishu-row hidden">
+        <span id="feishuCliSummary" class="feishu-note"></span>
+        <button id="feishuCliCopyBtn" class="secondary" type="button" style="margin-left:auto;min-height:28px;padding:3px 10px;font-size:11.5px">复制输出</button>
+        <button id="feishuCliUseBtn" class="primary" type="button" style="min-height:28px;padding:3px 10px;font-size:11.5px">带入对话</button>
+      </div>
+      <pre id="feishuCliOutput" class="feishu-cli-out hidden"></pre>
+    </section>
+  </div>
+</dialog>
 <script src="/assets/markdown-it.min.js?v=1"></script>
 <script>
   const $=id=>document.getElementById(id);
@@ -1518,15 +1838,39 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(/^[a-z][a-z0-9+.-]*:/i.test(path)&&! /^[a-z]:[\\/]/i.test(path))return null;
     return path.replace(/#L\d+(?:C\d+)?$/,'');
   }
+  function openPdfPreview(name,inlineUrl,downloadUrl){
+    const dialog=$('filePreviewDialog'),body=$('filePreviewBody'),title=$('filePreviewTitle');
+    if(!dialog||!body||!title)return;
+    title.textContent=name||'PDF 预览';
+    body.replaceChildren();
+    const bar=document.createElement('div');bar.className='pdf-preview-bar';
+    const openTab=document.createElement('a');openTab.className='primary';openTab.href=inlineUrl;openTab.target='_blank';openTab.rel='noopener noreferrer';openTab.textContent='新标签全屏打开';
+    const dl=document.createElement('a');dl.className='secondary';dl.href=downloadUrl||inlineUrl;dl.download=name||'document.pdf';dl.textContent='下载 PDF';
+    bar.append(openTab,dl);
+    const frame=document.createElement('iframe');frame.className='pdf-preview-frame';frame.title=name||'PDF 预览';frame.src=inlineUrl;
+    body.append(bar,frame);
+    if(!dialog.open)dialog.showModal();
+  }
   let filePreviewVersion=0;
   document.addEventListener('click',async event=>{
-    if(event.target.closest('#filePreviewClose')){filePreviewVersion++;document.getElementById('filePreviewDialog').close();return}
+    if(event.target.closest('#filePreviewClose')){filePreviewVersion++;const d=document.getElementById('filePreviewDialog');const b=document.getElementById('filePreviewBody');if(b)b.replaceChildren();d.close();return}
     const link=event.target.closest('a[data-preview-path]');if(!link)return;
     event.preventDefault();const dialog=document.getElementById('filePreviewDialog'),body=document.getElementById('filePreviewBody'),title=document.getElementById('filePreviewTitle');
     const version=++filePreviewVersion,path=link.dataset.previewPath;
-    title.textContent=path.split(/[\\/]/).pop();body.textContent='正在读取文件…';if(!dialog.open)dialog.showModal();
+    const fname=path.split(/[\\/]/).pop()||'文件';title.textContent=fname;body.textContent='正在读取文件…';if(!dialog.open)dialog.showModal();
     if(!selectedThread){body.textContent='请先打开对应会话';return}
     const source={thread:selectedThread.id,machine:currentMachine};
+    if(/\.pdf$/i.test(path)){
+      const pdfInline=machineUrl('/api/codex/threads/'+encodeURIComponent(source.thread)+'/pdf?path='+encodeURIComponent(path),source.machine);
+      const pdfDown=pdfInline+(pdfInline.includes('?')?'&':'?')+'download=1';
+      try{
+        const probe=await fetch(pdfInline,{cache:'no-store'});
+        if(version!==filePreviewVersion||!dialog.open)return;
+        if(!probe.ok){let msg='当前设备暂不支持 PDF 预览';try{const j=await probe.json();if(j.error)msg=j.error}catch{}body.textContent=msg;return}
+        openPdfPreview(fname,pdfInline,pdfDown);
+      }catch(error){if(version===filePreviewVersion&&dialog.open)body.textContent=error.message||'暂时无法读取 PDF'}
+      return;
+    }
     try{const data=await api('/api/codex/threads/'+source.thread+'/file?path='+encodeURIComponent(path),{machine:source.machine});
       if(version!==filePreviewVersion||!dialog.open)return;
       if(selectedThread?.id!==source.thread||currentMachine!==source.machine){body.textContent='已切换会话或机器，请关闭后重新打开链接';return}
@@ -2246,8 +2590,17 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
         retry.onclick=()=>{state.textContent='图片加载中…';retry.hidden=true;img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now()};
         img.src=url;card.append(img,label,state,retry);
       }else{
+        const isPdf=/\.pdf$/i.test(asset.name||'')||asset.mime_type==='application/pdf';
+        const actions=document.createElement('div');actions.className='message-asset-actions';
+        if(isPdf){
+          const inlineUrl=url+(url.includes('?')?'&':'?')+'inline=1';
+          const previewBtn=document.createElement('button');previewBtn.type='button';previewBtn.className='primary message-asset-preview';previewBtn.textContent='预览 PDF';
+          previewBtn.onclick=()=>openPdfPreview(asset.name||'PDF 文档',inlineUrl,url);
+          actions.append(previewBtn);
+        }
         const link=document.createElement('a');link.href=url;link.download=asset.name;link.textContent='下载 '+asset.name;
-        const size=document.createElement('span');size.className='message-asset-state';size.textContent=(asset.size/1024).toFixed(1)+' KiB';card.append(link,size);
+        actions.append(link);
+        const size=document.createElement('span');size.className='message-asset-state';size.textContent=(asset.size/1024).toFixed(1)+' KiB';card.append(actions,size);
       }
       section.append(card);
     }
@@ -2605,15 +2958,24 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(known)return known;
     return id?id+(connectionState==='offline'?'（设备名称暂不可用）':'（设备名称读取中）'):connectionState==='offline'?'来源设备暂不可用':'正在读取来源设备';
   }
+  function shortThreadDevice(raw){
+    let s=String(raw||'').trim();
+    if(!s||s==='来源设备暂不可用')return '离线';
+    if(s==='正在读取来源设备')return '读取中';
+    s=s.replace(/（设备名称暂不可用）/g,'').replace(/（设备名称读取中）/g,'').replace(/\s*台式机$/,'').replace(/\s*笔记本$/,'').replace(/^Windows$/i,'Win').trim();
+    return s.length>10?s.slice(0,9)+'…':s;
+  }
   function threadSubtitle(project,thread,suffix=''){
-    const parts=[project?.name||agentName,threadMachineLabel(project,thread)];
-    if(suffix)parts.push(suffix);
+    const parts=[project?.name||agentName,shortThreadDevice(threadMachineLabel(project,thread))];
+    if(suffix&&suffix!=='自动同步中')parts.push(suffix);
     return parts.join(' · ');
   }
-  function renderThreadSubtitle(status='自动同步中'){
+  function renderThreadSubtitle(status=''){
     if(!selectedThread)return;
     const next=threadSubtitle(selectedProject,selectedThread,status);
-    if($('threadProject').textContent!==next)$('threadProject').textContent=next;
+    const el=$('threadProject');
+    if(el.textContent!==next)el.textContent=next;
+    el.title=(selectedProject?.name||agentName)+' · '+threadMachineLabel(selectedProject,selectedThread);
   }
   function machineKey(base,id=currentMachine){return !id||id===machines[0]?.id?base:base+':'+id}
   // The archive is one list per login: the first machine keeps a group's id, another machine puts its own id in front.
@@ -2767,7 +3129,30 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(icon.dataset.icon!==provider){icon.dataset.icon=provider;icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+(providerIcons[provider]||'')+'</svg>'}
     if(modelMenuOpen())renderModelOptions();
   }
+  const effortChoices=readActivity('workanywhere-thinking');
+  function effortKey(){return machineKey('thinking:'+selectedThread?.id+':'+$('modelSelect').value)}
+  function renderEfforts(){
+    const model=(modelList||[]).find(m=>m.id===$('modelSelect').value),efforts=model?.reasoning_efforts||[],select=$('effortSelect');
+    $('effortControls').hidden=!efforts.length;select.replaceChildren();
+    const names={none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'Ultra'};
+    for(const effort of efforts)select.add(new Option(names[effort]||effort,effort));
+    select.value=efforts.includes(effortChoices[effortKey()])?effortChoices[effortKey()]:(efforts.includes(model?.default_effort)?model.default_effort:efforts[0]||'');
+    const buttons=$('effortButtons');buttons.replaceChildren();
+    for(const effort of efforts){
+      const button=document.createElement('button');button.type='button';button.textContent=effort?({xhigh:'XHigh',ultra:'Ultra'}[effort]||effort[0].toUpperCase()+effort.slice(1)):'';
+      button.setAttribute('aria-pressed',String(effort===select.value));
+      button.onclick=()=>{select.value=effort;select.dispatchEvent(new Event('change'));renderEfforts()};buttons.append(button);
+    }
+  }
+  $('effortSelect').onchange=()=>{effortChoices[effortKey()]=$('effortSelect').value;try{localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices))}catch{}};
+  function thinkingPayload(request){
+    const model=(modelList||[]).find(m=>m.id===(request.model||findThread(request.threadId)?.thread.model));
+    const saved=effortChoices[machineKey('thinking:'+request.threadId+':'+model?.id)];
+    const value=model?.reasoning_efforts?.includes(saved)?saved:(model?.default_effort||model?.reasoning_efforts?.[0]);
+    return model?.reasoning_efforts?.includes(value)?{thinking:value}:{};
+  }
   function renderModelOptions(){
+    renderEfforts();
     const select=$('modelSelect'),list=$('modelOptions'),focused=list.contains(document.activeElement)?document.activeElement.dataset.value:null;
     list.replaceChildren();
     for(const option of select.options){
@@ -2785,7 +3170,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renderModelOptions();renderPermission();
     $('modelMenu').classList.remove('hidden');$('modelBackdrop').classList.remove('hidden');$('modelButton').setAttribute('aria-expanded','true');$('quota').setAttribute('aria-expanded','true');
     focusCheckedModel();
-    void loadModels().then(()=>{if(modelMenuOpen()&&!$('modelMenu').contains(document.activeElement))focusCheckedModel()});
+    void loadModels().then(()=>{if(modelMenuOpen()){renderEfforts();if(!$('modelMenu').contains(document.activeElement))focusCheckedModel()}});
     // In the CLI workspace a failed read, or a quota with no number yet, is read again at once.
     void loadUsage(cliBridge()&&(usageFailure!==null||!$('quota').querySelector('.quota-item')));
   }
@@ -3013,8 +3398,8 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const n=Number(value);
     return Number.isFinite(n)?(n<=0?0:n<1e12?n*1000:n):(Date.parse(value)||0);
   }
-  function activityTime(thread){return timeMillis(thread.updated_at)||timeMillis(thread.created_at)}
-  function lastMessageTime(thread){return timeMillis(thread.last_message_at)||activityTime(thread)}
+  function activityTime(thread){return Math.max(timeMillis(thread.updated_at),timeMillis(thread.last_message_at),timeMillis(thread.created_at))}
+  function lastMessageTime(thread){return activityTime(thread)}
   function relativeTime(time){
     if(!time)return '';const now=Date.now(),seconds=Math.max(0,now-time)/1000,today=new Date(now);today.setHours(0,0,0,0);const start=today.getTime(),dayMs=864e5;
     if(seconds<60)return '刚刚';if(seconds<3600)return Math.floor(seconds/60)+' 分钟前';
@@ -3142,7 +3527,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const entries=visibleThreadEntries();
     const running=entries.filter(({thread})=>isRunning(thread)),done=entries.filter(({thread})=>hasThreadNotice(thread.id,thread._machine)&&!isRunning(thread)),notices=entries.filter(({thread})=>hasThreadNotice(thread.id,thread._machine));
     // 最近 (top right of a conversation, every workspace): recent sessions to jump between, with how many run and the news.
-    $('runningLabel').textContent='最近'+(running.length?' · 运行 '+running.length:'');
+    $('runningLabel').textContent=running.length?'运行 '+running.length:'';
     $('runningSummary').setAttribute('aria-label','最近会话'+(running.length?'，'+running.length+' 个任务正在运行':'')+(notices.length?'，'+notices.length+' 个会话有新消息':''));
     $('notificationCount').textContent=notices.length>99?'99+':String(notices.length);$('notificationCount').classList.toggle('hidden',!notices.length);$('runningSummary').classList.toggle('has-unread',notices.length>0);
     if(query)renderSearchResults(fragment,query);
@@ -3589,7 +3974,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     const row=$('machineRow'),bar=$('machineSwitch');
     const list=multiMachine()?machines:(machines.length?machines:[{id:'',label:projectDeviceLabel||'这台电脑'}]);
     row.classList.toggle('hidden',!list.length);
-    $('connection').hidden=list.length>0;
+    $('connection').hidden=list.length>0&&connectionState!=='offline';
     bar.replaceChildren(...list.map(machine=>{
       // single: the CLI workspace with several machines, the one on screen pressed. Its dot shows its last list read; another
       // machine's dot, what is running or finished there, or that it is offline come from the background poll. The CLI's
@@ -3617,10 +4002,11 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       const button=document.createElement('button'),dot=document.createElement('span'),parts=[[dispLabel,'']];
       if(state==='offline')parts.push(['离线','offline']);
       else{if(running)parts.push(['运行 '+running,'running']);if(unread)parts.push([unread+' 新','unread'])}
+      const isSharedMachine=Boolean(machine.shared||machinePayloads.get(machine.id)?.data?.shared||String(machine.id||'').startsWith('team:'));
+      button.className='machine-pill';button.dataset.origin=isSharedMachine?'shared':'own';button.dataset.state=state;
       dot.className='machine-dot';dot.dataset.state=state;dot.setAttribute('aria-hidden','true');button.append(dot);
-      const textWrap=document.createElement('span');textWrap.className='machine-text';
-      for(const [index,[text,kind]] of parts.entries()){const span=document.createElement('span');span.textContent=(index?' · ':'')+text;if(kind)span.className=kind;textWrap.append(span)}
-      button.append(textWrap);
+      const textWrap=document.createElement('span');textWrap.className='machine-text';textWrap.textContent=dispLabel;button.append(textWrap);
+      if(unread||running){const badge=document.createElement('span');badge.className='machine-pill-badge';badge.setAttribute('aria-hidden','true');badge.textContent=unread?(unread>9?'9+':String(unread)):'•';button.append(badge)}
       button.type='button';button.dataset.machine=machine.id;button.setAttribute('aria-pressed',String(selected));
       button.title=parts.map(([text])=>text).join(' · ')+(parts.length>1?'':{online:' · 已连接',pending:' · 正在连接'}[state]||'')+(single?selected&&state==='offline'?'，点按重试':'':state==='offline'?'，点按重试':multi?'（可多选）':'');
       button.setAttribute('aria-label',button.title);
@@ -3991,18 +4377,6 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
   }
   function showActivityPopup(){renderActivityPopup();$('activityDialog').showModal();$('activityDialog').focus({preventScroll:true})}
 
-  function rememberRenamedThread(source,title){
-    const update=items=>{for(const project of items||[])for(const thread of project.threads||[])if(thread.id===source.id)thread.title=title};
-    const entry=machinePayloads.get(source.machine);
-    update(entry?.projects);update(entry?.data?.projects);
-    const found=findThread(source.id,source.machine);if(found)found.thread.title=title;
-    // A reload can hydrate before the next projects request completes. Retain the
-    // confirmed name in that machine's cache, including when another source is open.
-    try{
-      const key=machineKey('workanywhere-swr-projects',source.machine),saved=JSON.parse(localStorage.getItem(key)||'null');
-      if(saved){update(saved.projects);const payload=JSON.stringify(saved);if(payload.length<=131072)localStorage.setItem(key,payload);else localStorage.removeItem(key)}
-    }catch{}
-  }
   let renameSource=null,renameBusy=false;
   $('renameThread').onclick=()=>{if(!selectedThread||renameBusy)return;renameSource={id:selectedThread.id,machine:currentMachine};$('renameInput').value=selectedThread.title||'';$('renameError').textContent='';$('renameDialog').showModal();$('renameDialog').focus({preventScroll:true})};
   $('renameCancel').onclick=()=>{$('renameDialog').close();renameSource=null};
@@ -4011,8 +4385,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     renameBusy=true;$('renameSave').disabled=true;$('renameCancel').disabled=true;
     try{
       await api('/api/codex/threads/'+source.id+'/rename',{machine:source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})});
-      rememberRenamedThread(source,title);
-      if(currentMachine===source.machine){if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}renderSidebar();queueSync({projects:true})}
+      if(currentMachine===source.machine){const found=findThread(source.id);if(found)found.thread.title=title;if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}renderSidebar();queueSync({projects:true})}
       $('renameDialog').close();
     }catch(error){$('renameError').textContent=error.message}
     finally{renameBusy=false;$('renameSave').disabled=false;$('renameCancel').disabled=false}
@@ -5081,7 +5454,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     if(request.files?.some(file=>!file.data))throw new Error('文件仍在读取，请稍候再发送');if(request.files?.length&&!fileAttachmentsSupported)throw new Error('当前电脑的桥接尚不支持文件附件，请先更新桥接后重试');if(request.images?.some(image=>!image.data))throw new Error('图片仍在读取，请稍候再发送');if(request.images?.length&&!imagePasteSupported)throw new Error('当前电脑的桥接尚不支持图片，请先更新桥接后重试');
     const target=request.kind==='new'?{provider:projects.find(p=>p.id===request.projectId)?.provider}:findThread(request.threadId)?.thread||(selectedThread?.id===request.threadId?selectedThread:{id:request.threadId});
     const permission=cliBridge()?currentPermission(target):'full',assumed=target?.permission||'full';
-    return JSON.stringify({text:request.text,confirmed:true,mode,
+    return JSON.stringify({text:request.text,confirmed:true,mode,...thinkingPayload(request),
       ...(request.images?.length?{images:request.images.map(({id,name,type,data})=>({id,name,type,data}))}:{}),
       ...(request.files?.length?{files:request.files.map(({id,name,type,data})=>({id,name,type,data}))}:{}),
       ...(permission!==assumed?{permission}:{}),
@@ -5655,7 +6028,26 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     syncQuickModelUI();
   }
   function quickModelMenuOpen(){return !$('quickModelMenu').classList.contains('hidden')}
+  function quickThinkingKey(model){return 'workanywhere-quick-thinking:'+machineForProvider('codex')+':'+model}
+  function quickThinking(model){
+    if(quickProvider()!=='codex')return {};
+    const chosenModel=quickScopedModels().find(m=>m.id===model),supported=chosenModel?.reasoning_efforts||[];
+    let value='';try{value=localStorage.getItem(quickThinkingKey(model))||''}catch{}
+    const effective=supported.includes(value)?value:(supported.includes(chosenModel?.default_effort)?chosenModel.default_effort:supported[0]);
+    return effective?{thinking:effective}:{};
+  }
+  function renderQuickEfforts(){
+    const model=quickSelectedModel(),efforts=quickScopedModels().find(m=>m.id===model)?.reasoning_efforts||[],box=$('quickEffortControls'),buttons=$('quickEffortButtons');
+    box.hidden=quickProvider()!=='codex'||!efforts.length;buttons.replaceChildren();
+    const chosen=quickThinking(model).thinking||'';
+    for(const effort of efforts){
+      const button=document.createElement('button');button.type='button';button.textContent=effort?({xhigh:'XHigh',ultra:'Ultra'}[effort]||effort[0].toUpperCase()+effort.slice(1)):'';
+      button.setAttribute('aria-pressed',String(chosen===effort));
+      button.onclick=()=>{try{localStorage.setItem(quickThinkingKey(model),effort)}catch{}renderQuickEfforts()};buttons.append(button);
+    }
+  }
   function renderQuickModelOptions(){
+    renderQuickEfforts();
     const list=$('quickModelOptions'),scoped=quickScopedModels(),selected=quickSelectedModel();
     list.replaceChildren();
     for(const model of scoped){
@@ -5720,7 +6112,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     quickChatError('');quickChatBusy=true;
     $('quickSend').disabled=true;$('quickSend').textContent='发送中…';$('quickClear').disabled=true;$('quickReply').disabled=true;
     try{
-      const body={text,confirmed:true,mode:'immediate',provider,...(model?{model}:{}),...speedPayload(provider,model)};
+      const body={text,confirmed:true,mode:'immediate',provider,...(model?{model}:{}),...speedPayload(provider,model),...quickThinking(model)};
       const data=await api('/api/codex/quick-chat',{machine:request.source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       recordAcceptedSubmission(data,request);
       if(submissionCurrent(request))resizeQuickReply();
@@ -7024,6 +7416,7 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
     return [
       {cmd:'/goal',title:'原生目标管理',desc:!codexOk?'仅支持 Codex 会话':gFeat&&!gFeat.supported?gFeat.reason:'创建、查看、暂停、恢复或清除跨轮推进目标',disabled:!codexOk||Boolean(gFeat&&!gFeat.supported),run:arg=>void openGoalDialog(arg)},
       {cmd:'/plugins',title:'搜索并引用插件',desc:!codexOk?'仅支持 Codex 会话':pFeat&&!pFeat.supported?pFeat.reason:'搜索远程/本地插件、查看状态并带入对话',disabled:!codexOk||Boolean(pFeat&&!pFeat.supported),run:arg=>void openPluginsDialog(arg)},
+      {cmd:'/feishu',title:'飞书 CLI 扩展',desc:'打开飞书日程、云文档、消息、任务与命令台，并可一键带入对话',disabled:false,run:arg=>void openFeishuDialog(arg)},
     ];
   }
   function updateSlashMenu(){
@@ -7073,13 +7466,485 @@ html[data-theme="classic"]:where(:not(.cli-mode),.desktop-multi) .forward-messag
       if(item.disabled){composeError(item.reason);return true}
       hideSlashMenu();return false;
     }
-    const match=/^\/(goal|plugins?)(?:\s+([\s\S]*))?$/i.exec(val);
+    const match=/^\/(goal|plugins?|feishu)(?:\s+([\s\S]*))?$/i.exec(val);
     if(!match)return false;
     const cmd=match[1].toLowerCase(),arg=(match[2]||'').trim();
     $('reply').value='';resizeReply();hideSlashMenu();
-    if(cmd==='goal')void openGoalDialog(arg);else void openPluginsDialog(arg);
+    if(cmd==='goal')void openGoalDialog(arg);else if(cmd==='feishu')void openFeishuDialog(arg);else void openPluginsDialog(arg);
     return true;
   }
+  // === Feishu CLI cloud extension ===
+  let feishuState=null,feishuPollTimer=null,feishuActiveTab='calendar',feishuCurrentDoc=null,feishuCurrentChat=null,feishuLastCalText='',feishuLastChatText='',feishuLastCliText='';
+  function feishuApi(path,init){return api(path,{...init,machine:''})}
+  async function authorizeFeishuScopes(scopes){
+    if(!Array.isArray(scopes)||!scopes.length)return;
+    feishuErr('');feishuNotice('正在发起补充权限授权…');
+    try{
+      await feishuApi('/api/feishu/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recommend:false,scopes})});
+      $('feishuSetupCard').open=true;
+      feishuNotice('请在下方点击链接或扫码，补充授权：'+scopes.join(', '));
+      await refreshFeishuStatus(false);
+    }catch(err){feishuNotice('');feishuErr(err.message||'发起补充授权失败')}
+  }
+  function feishuErr(msg,errObj){
+    const el=$('feishuError');if(!el)return;
+    el.innerHTML='';
+    if(!msg){el.classList.add('hidden');return}
+    el.classList.remove('hidden');
+    const span=document.createElement('span');span.textContent=msg;el.append(span);
+    const missing=Array.isArray(errObj?.data?.missing_scopes)?errObj.data.missing_scopes:[];
+    if(missing.length){
+      const btn=document.createElement('button');btn.type='button';btn.className='primary';
+      btn.style.cssText='margin-left:8px;margin-top:6px;min-height:28px;padding:4px 12px;font-size:12px';
+      btn.textContent='一键补充授权 ('+missing.join(', ')+')';
+      btn.onclick=()=>void authorizeFeishuScopes(missing);
+      el.append(document.createElement('br'),btn);
+    }
+  }
+  function feishuNotice(msg){
+    const el=$('feishuNotice');if(!el)return;
+    if(msg){el.textContent=msg;el.classList.remove('hidden')}else{el.textContent='';el.classList.add('hidden')}
+  }
+  function feishuItems(data,keys){
+    if(Array.isArray(data))return data;
+    if(!data||typeof data!=='object')return [];
+    const inner=(data.data&&typeof data.data==='object')?data.data:data;
+    for(const k of keys){if(Array.isArray(inner[k]))return inner[k];if(Array.isArray(data[k]))return data[k]}
+    return [];
+  }
+  function insertFeishuContextIntoComposer(title,body){
+    const text=(body||'').trim();if(!text)return;
+    const block=`[飞书 · ${title}]\n${text}`;
+    const inThread=$('composerWrap')&&!$('composerWrap').classList.contains('hidden')&&$('reply');
+    const target=inThread?$('reply'):($('quickReply')||$('reply'));
+    if(!target)return;
+    const prev=(target.value||'').trim();
+    target.value=prev?(prev+'\n\n'+block):block;
+    if(target===$('reply'))resizeReply();
+    else if(target===$('quickReply')){$('quickChatWrap')?.classList.add('is-expanded');$('quickChatToggle')?.setAttribute('aria-expanded','true')}
+    $('feishuDialog')?.close();
+    target.focus();
+  }
+  function updateFeishuDot(st){
+    const btn=$('feishuButton'),dot=$('feishuDot');
+    if(!btn||!dot)return;
+    if(st?.user_logged_in){btn.classList.add('is-connected');dot.classList.remove('hidden','warn')}
+    else if(st?.configured){btn.classList.remove('is-connected');dot.classList.remove('hidden');dot.classList.add('warn')}
+    else{btn.classList.remove('is-connected');dot.classList.add('hidden');dot.classList.remove('warn')}
+  }
+  function renderFeishuJobBox(el,job,label){
+    if(!el)return;
+    el.innerHTML='';
+    if(!job||!job.status){el.classList.add('hidden');return}
+    el.classList.remove('hidden');
+    const p=document.createElement('p');p.className='feishu-note';p.textContent=job.message||label;el.append(p);
+    if(job.status==='running'||job.status==='starting'){
+      if(job.url){
+        const a=document.createElement('a');a.className='feishu-auth-link';a.href=job.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;el.append(a);
+      }
+      if(job.user_code){
+        const row=document.createElement('div');row.className='feishu-row';
+        const lbl=document.createElement('span');lbl.className='feishu-note';lbl.textContent='确认码：';
+        const code=document.createElement('span');code.className='feishu-auth-code';code.textContent=job.user_code;
+        row.append(lbl,code);el.append(row);
+      }
+      if(job.qr_data_uri){
+        const img=document.createElement('img');img.className='feishu-qr';img.src=job.qr_data_uri;img.alt='飞书扫码授权二维码';el.append(img);
+      }
+    }
+  }
+  function renderFeishuState(st){
+    feishuState=st;
+    updateFeishuDot(st);
+    const pill=$('feishuStatusPill'),ver=$('feishuVersionTag'),setup=$('feishuSetupCard'),authStep=$('feishuAuthStep'),ws=$('feishuWorkspace'),rmBtn=$('feishuRemoveCfgBtn'),outBtn=$('feishuLogoutBtn'),meta=$('feishuAccountMeta'),sum=$('feishuSetupSummary');
+    if(ver)ver.textContent=st.version||'';
+    if(!st.installed){
+      pill.textContent='未安装 CLI';pill.className='feishu-pill warn';
+      ws.classList.add('hidden');authStep.classList.add('hidden');setup.open=true;
+      return;
+    }
+    if(st.user_logged_in){
+      pill.textContent=st.user_name?('已连接 · '+st.user_name):'已连接 · 个人账号';pill.className='feishu-pill ok';
+      sum.textContent=`已连接 ${st.user_name||st.app_id}（点击展开管理或补充权限）`;
+    }else if(st.configured){
+      pill.textContent='已配应用 · 待登录';pill.className='feishu-pill warn';
+      sum.textContent=`已配置应用 ${st.app_id}（建议完成飞书账号授权）`;
+    }else{
+      pill.textContent='未配置';pill.className='feishu-pill';
+      sum.textContent='飞书应用与账号授权（云端按账号隔离）';
+    }
+    rmBtn.classList.toggle('hidden',!st.configured);
+    authStep.classList.toggle('hidden',!st.configured);
+    outBtn.classList.toggle('hidden',!st.user_logged_in);
+    ws.classList.toggle('hidden',!st.configured);
+    if(st.configured&&meta){
+      const parts=[`App ID: ${st.app_id}`,`品牌: ${st.brand==='lark'?'Lark':'飞书'}`];
+      if(st.user_status?.message)parts.push(st.user_status.message);
+      else if(st.note)parts.push(st.note);
+      meta.textContent=parts.join(' · ');
+    }
+    renderFeishuJobBox($('feishuInitBox'),st.pending_init,'打开飞书完成应用配置');
+    renderFeishuJobBox($('feishuLoginBox'),st.pending_login,'打开飞书同意账号授权');
+    const polling=(st.pending_init?.status==='running'||st.pending_init?.status==='starting'||st.pending_login?.status==='running');
+    if(feishuPollTimer){clearTimeout(feishuPollTimer);feishuPollTimer=null}
+    if(polling&&$('feishuDialog')?.open){
+      feishuPollTimer=setTimeout(()=>{feishuPollTimer=null;void refreshFeishuStatus(false)},2500);
+    }
+    if(st.user_logged_in&&!polling){setup.open=false}
+    else if(!st.configured||polling){setup.open=true}
+  }
+  async function refreshFeishuStatus(verify=false){
+    try{
+      const st=await feishuApi('/api/feishu/status'+(verify?'?verify=1':''));
+      feishuErr('');renderFeishuState(st);
+      return st;
+    }catch(err){feishuErr(err.message||'读取飞书状态失败');return null}
+  }
+  function switchFeishuTab(name){
+    feishuActiveTab=name;
+    document.querySelectorAll('.feishu-tab').forEach(btn=>btn.setAttribute('aria-selected',String(btn.dataset.feishuTab===name)));
+    $('feishuPaneCalendar').classList.toggle('hidden',name!=='calendar');
+    $('feishuPaneDocs').classList.toggle('hidden',name!=='docs');
+    $('feishuPaneIm').classList.toggle('hidden',name!=='im');
+    $('feishuPaneTask').classList.toggle('hidden',name!=='task');
+    $('feishuPaneCli').classList.toggle('hidden',name!=='cli');
+  }
+  async function openFeishuDialog(prefillCmd=''){
+    feishuErr('');feishuNotice('');
+    $('feishuDialog').showModal();$('feishuDialog').focus({preventScroll:true});
+    const st=await refreshFeishuStatus(false);
+    if(prefillCmd){
+      switchFeishuTab('cli');
+      $('feishuCliInput').value=prefillCmd;
+    }else if(st?.configured&&feishuActiveTab==='calendar'&&!$('feishuCalList').children.length){
+      void loadFeishuCalendar();
+    }
+  }
+  async function loadFeishuCalendar(){
+    const list=$('feishuCalList'),rng=$('feishuCalRange').value;
+    list.innerHTML='<p class="feishu-note">正在加载日程…</p>';feishuErr('');
+    try{
+      const res=await feishuApi('/api/feishu/calendar/agenda?range='+encodeURIComponent(rng));
+      const items=feishuItems(res.data,['events','items','agenda']);
+      list.innerHTML='';feishuLastCalText='';
+      if(!items.length){
+        list.innerHTML='<p class="feishu-note">当前时间段暂无日程。</p>';
+        $('feishuCalInsertAllBtn').classList.add('hidden');
+        return;
+      }
+      const lines=[];
+      items.forEach(ev=>{
+        const title=ev.summary||ev.title||ev.name||'(无标题日程)';
+        const start=ev.start_time?.timestamp||ev.start_time?.date||ev.start||ev.start_at||'';
+        const end=ev.end_time?.timestamp||ev.end_time?.date||ev.end||ev.end_at||'';
+        const timeStr=[start,end].filter(Boolean).join(' ~ ');
+        const loc=ev.location?.name||ev.location||'';
+        const desc=ev.description||'';
+        const summaryLine=`- ${title}${timeStr?' ('+timeStr+')':''}${loc?' @ '+loc:''}${desc?'\n  '+desc:''}`;
+        lines.push(summaryLine);
+        const card=document.createElement('div');card.className='feishu-item';
+        const head=document.createElement('div');head.className='feishu-item-head';
+        const t=document.createElement('div');t.className='feishu-item-title';t.textContent=title;
+        const btn=document.createElement('button');btn.type='button';btn.className='secondary';btn.textContent='带入对话';
+        btn.onclick=()=>insertFeishuContextIntoComposer('日程 · '+title,summaryLine);
+        head.append(t,btn);card.append(head);
+        if(timeStr||loc){const m=document.createElement('div');m.className='feishu-item-meta';m.textContent=[timeStr,loc].filter(Boolean).join(' · ');card.append(m)}
+        if(desc){const b=document.createElement('div');b.className='feishu-item-body';b.textContent=desc;card.append(b)}
+        list.append(card);
+      });
+      feishuLastCalText=lines.join('\n');
+      $('feishuCalInsertAllBtn').classList.remove('hidden');
+    }catch(err){list.innerHTML='';feishuErr(err.message||'读取日程失败',err)}
+  }
+  async function searchFeishuDocs(){
+    const q=($('feishuDocQuery').value||'').trim(),list=$('feishuDocList');
+    if(!q){feishuErr('请输入文档搜索关键词');return}
+    list.innerHTML='<p class="feishu-note">搜索中…</p>';feishuErr('');
+    try{
+      const res=await feishuApi('/api/feishu/docs/search?q='+encodeURIComponent(q));
+      const items=feishuItems(res.data,['docs_entities','items','results','docs','entities']);
+      list.innerHTML='';
+      if(!items.length){list.innerHTML='<p class="feishu-note">未找到匹配的飞书文档。</p>';return}
+      items.forEach(doc=>{
+        const title=doc.title||doc.name||doc.docs_token||doc.token||'(未命名文档)';
+        const token=doc.docs_token||doc.token||doc.obj_token||doc.url||'';
+        const url=doc.url||doc.docs_url||'';
+        const dtype=doc.docs_type||doc.type||doc.obj_type||'';
+        const card=document.createElement('div');card.className='feishu-item';
+        const head=document.createElement('div');head.className='feishu-item-head';
+        const t=document.createElement('div');t.className='feishu-item-title';t.textContent=title;
+        const acts=document.createElement('div');acts.className='feishu-item-actions';
+        if(token){
+          const readBtn=document.createElement('button');readBtn.type='button';readBtn.className='primary';readBtn.textContent='读取正文';
+          readBtn.onclick=()=>void fetchFeishuDoc(url||token,title);
+          acts.append(readBtn);
+        }
+        if(url){
+          const openA=document.createElement('a');openA.className='secondary';openA.href=url;openA.target='_blank';openA.rel='noopener noreferrer';openA.textContent='飞书打开';
+          acts.append(openA);
+        }
+        head.append(t,acts);card.append(head);
+        const metaParts=[dtype,doc.owner_name||doc.owner_id||'',token].filter(Boolean);
+        if(metaParts.length){const m=document.createElement('div');m.className='feishu-item-meta';m.textContent=metaParts.join(' · ');card.append(m)}
+        list.append(card);
+      });
+    }catch(err){list.innerHTML='';feishuErr(err.message||'搜索文档失败',err)}
+  }
+  async function fetchFeishuDoc(ref,titleHint=''){
+    const target=(ref||'').trim();if(!target){feishuErr('请输入文档链接或 token');return}
+    const scope=$('feishuDocScope').value||'full';
+    feishuErr('');feishuNotice('正在读取文档内容…');
+    try{
+      const res=await feishuApi('/api/feishu/docs/fetch?doc='+encodeURIComponent(target)+'&scope='+encodeURIComponent(scope));
+      feishuNotice(res.truncated?'文档较长，已截断显示前 48,000 字。':'');
+      feishuCurrentDoc={title:titleHint||target,content:res.content||''};
+      $('feishuDocViewTitle').textContent=feishuCurrentDoc.title;
+      const bodyEl=$('feishuDocViewBody');
+      if(markdown){bodyEl.innerHTML=markdown.render(feishuCurrentDoc.content||'(空文档)')}
+      else{bodyEl.textContent=feishuCurrentDoc.content||'(空文档)'}
+      $('feishuDocView').classList.remove('hidden');
+    }catch(err){feishuNotice('');feishuErr(err.message||'读取文档失败',err)}
+  }
+  async function loadFeishuChats(){
+    const q=($('feishuImQuery').value||'').trim(),list=$('feishuChatList');
+    $('feishuChatDetail').classList.add('hidden');list.classList.remove('hidden');
+    list.innerHTML='<p class="feishu-note">加载会话中…</p>';feishuErr('');
+    try{
+      const res=await feishuApi('/api/feishu/im/chats'+(q?'?q='+encodeURIComponent(q):''));
+      const items=feishuItems(res.data,['items','chats','groups']);
+      list.innerHTML='';
+      if(!items.length){list.innerHTML='<p class="feishu-note">未找到飞书会话。</p>';return}
+      items.forEach(chat=>{
+        const cid=chat.chat_id||chat.id||'';
+        const name=chat.name||chat.chat_name||cid||'(未命名会话)';
+        const card=document.createElement('div');card.className='feishu-item';
+        const head=document.createElement('div');head.className='feishu-item-head';
+        const t=document.createElement('div');t.className='feishu-item-title';t.textContent=name;
+        const btn=document.createElement('button');btn.type='button';btn.className='primary';btn.textContent='查看消息';
+        btn.onclick=()=>void openFeishuChat(cid,name);
+        head.append(t,btn);card.append(head);
+        const m=document.createElement('div');m.className='feishu-item-meta';
+        m.textContent=[chat.chat_type||chat.chat_mode||'',cid,chat.description||''].filter(Boolean).join(' · ');
+        card.append(m);list.append(card);
+      });
+    }catch(err){list.innerHTML='';feishuErr(err.message||'读取会话列表失败',err)}
+  }
+  function feishuMsgText(msg){
+    if(typeof msg.content==='string'){
+      try{const j=JSON.parse(msg.content);if(j.text)return j.text;if(j.title)return j.title}catch{}
+      return msg.content;
+    }
+    if(msg.body&&typeof msg.body.content==='string'){
+      try{const j=JSON.parse(msg.body.content);if(j.text)return j.text}catch{}
+      return msg.body.content;
+    }
+    return msg.text||msg.summary||JSON.stringify(msg);
+  }
+  async function openFeishuChat(chatId,name){
+    feishuCurrentChat={id:chatId,name};
+    $('feishuChatList').classList.add('hidden');
+    $('feishuChatDetail').classList.remove('hidden');
+    $('feishuChatTitle').textContent=name||chatId;
+    $('feishuChatSub').textContent=chatId;
+    const msgList=$('feishuMsgList');msgList.innerHTML='<p class="feishu-note">加载消息中…</p>';feishuErr('');
+    try{
+      const res=await feishuApi('/api/feishu/im/messages?chat_id='+encodeURIComponent(chatId)+'&limit=25');
+      const items=feishuItems(res.data,['items','messages']);
+      msgList.innerHTML='';feishuLastChatText='';
+      if(!items.length){msgList.innerHTML='<p class="feishu-note">暂无最近消息。</p>';return}
+      const lines=[];
+      items.slice().reverse().forEach(m=>{
+        const sender=m.sender_name||m.sender?.name||m.sender?.id||m.sender_id||'成员';
+        const ts=m.create_time||m.created_at||'';
+        const content=feishuMsgText(m);
+        lines.push(`[${sender}${ts?' '+ts:''}]: ${content}`);
+        const card=document.createElement('div');card.className='feishu-item';
+        const meta=document.createElement('div');meta.className='feishu-item-meta';meta.textContent=`${sender}${ts?' · '+ts:''}`;
+        const body=document.createElement('div');body.className='feishu-item-body';body.textContent=content;
+        card.append(meta,body);msgList.append(card);
+      });
+      feishuLastChatText=lines.join('\n');
+    }catch(err){msgList.innerHTML='';feishuErr(err.message||'读取消息失败',err)}
+  }
+  async function loadFeishuTasks(){
+    const state=$('feishuTaskState').value||'open',q=($('feishuTaskQuery').value||'').trim(),list=$('feishuTaskList');
+    list.innerHTML='<p class="feishu-note">加载任务中…</p>';feishuErr('');
+    try{
+      const res=await feishuApi('/api/feishu/tasks?state='+encodeURIComponent(state)+(q?'&q='+encodeURIComponent(q):''));
+      const items=feishuItems(res.data,['items','tasks']);
+      list.innerHTML='';
+      if(!items.length){list.innerHTML='<p class="feishu-note">暂无匹配的飞书任务。</p>';return}
+      items.forEach(tk=>{
+        const title=tk.summary||tk.title||'(未命名任务)';
+        const due=tk.due?.timestamp||tk.due?.date||tk.due||'';
+        const desc=tk.description||'';
+        const line=`- ${title}${due?' (截止: '+due+')':''}${desc?'\n  '+desc:''}`;
+        const card=document.createElement('div');card.className='feishu-item';
+        const head=document.createElement('div');head.className='feishu-item-head';
+        const t=document.createElement('div');t.className='feishu-item-title';t.textContent=title;
+        const btn=document.createElement('button');btn.type='button';btn.className='secondary';btn.textContent='带入对话';
+        btn.onclick=()=>insertFeishuContextIntoComposer('飞书任务 · '+title,line);
+        head.append(t,btn);card.append(head);
+        if(due||tk.completed_at){const m=document.createElement('div');m.className='feishu-item-meta';m.textContent=[due?'截止: '+due:'',tk.completed_at?'已完成':''].filter(Boolean).join(' · ');card.append(m)}
+        if(desc){const b=document.createElement('div');b.className='feishu-item-body';b.textContent=desc;card.append(b)}
+        list.append(card);
+      });
+    }catch(err){list.innerHTML='';feishuErr(err.message||'读取飞书任务失败',err)}
+  }
+  async function runFeishuCliCommand(){
+    const cmd=($('feishuCliInput').value||'').trim(),dry=$('feishuCliDryRun').checked;
+    if(!cmd){feishuErr('请输入要执行的 lark-cli 子命令');return}
+    const btn=$('feishuCliRunBtn'),out=$('feishuCliOutput'),meta=$('feishuCliMeta'),sum=$('feishuCliSummary');
+    btn.disabled=true;feishuErr('');out.classList.remove('hidden');out.textContent='执行中…';
+    try{
+      const res=await feishuApi('/api/feishu/cli',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd,dry_run:dry})});
+      const text=res.parsed!==null&&res.parsed!==undefined?JSON.stringify(res.parsed,null,2):(res.stdout||res.stderr||'(无输出)');
+      feishuLastCliText=text;
+      out.textContent=text;
+      sum.textContent=`lark-cli ${(res.args||[]).join(' ')} · 退出码 ${res.exit_code} · ${res.duration_ms}ms`;
+      meta.classList.remove('hidden');
+    }catch(err){
+      const data=err.data||{};
+      const text=data.stdout||data.stderr||err.message||'执行失败';
+      feishuLastCliText=text;out.textContent=text;
+      sum.textContent=`执行失败${data.exit_code!==undefined?' · 退出码 '+data.exit_code:''}`;
+      meta.classList.remove('hidden');
+      feishuErr(err.message||'命令执行失败',err);
+    }finally{btn.disabled=false}
+  }
+  $('feishuButton')?.addEventListener?.('click',()=>{void openFeishuDialog()});
+  $('feishuClose')?.addEventListener?.('click',()=>{if(feishuPollTimer){clearTimeout(feishuPollTimer);feishuPollTimer=null}$('feishuDialog').close()});
+  $('feishuDialog')?.addEventListener?.('close',()=>{if(feishuPollTimer){clearTimeout(feishuPollTimer);feishuPollTimer=null}});
+  $('feishuRefreshStatus')?.addEventListener?.('click',()=>{void refreshFeishuStatus(true)});
+  document.querySelectorAll('.feishu-tab').forEach(btn=>btn.addEventListener('click',()=>{
+    const tab=btn.dataset.feishuTab;switchFeishuTab(tab);
+    if(tab==='calendar'&&!$('feishuCalList').children.length)void loadFeishuCalendar();
+    else if(tab==='im'&&!$('feishuChatList').children.length)void loadFeishuChats();
+    else if(tab==='task'&&!$('feishuTaskList').children.length)void loadFeishuTasks();
+  }));
+  $('feishuInitNewBtn')?.addEventListener?.('click',async()=>{
+    const btn=$('feishuInitNewBtn');btn.disabled=true;feishuErr('');feishuNotice('');
+    try{
+      const res=await feishuApi('/api/feishu/config/init-new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brand:$('feishuBrand').value})});
+      if(res.status)renderFeishuState(res.status);
+      else void refreshFeishuStatus(false);
+    }catch(err){feishuErr(err.message||'启动应用配置失败')}
+    finally{btn.disabled=false}
+  });
+  $('feishuInitManualBtn')?.addEventListener?.('click',async()=>{
+    const btn=$('feishuInitManualBtn'),appId=($('feishuAppId').value||'').trim(),appSecret=($('feishuAppSecret').value||'').trim();
+    if(!appId||!appSecret){feishuErr('请填写 App ID 和 App Secret');return}
+    btn.disabled=true;feishuErr('');feishuNotice('');
+    try{
+      const res=await feishuApi('/api/feishu/config/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({app_id:appId,app_secret:appSecret,brand:$('feishuBrand').value})});
+      $('feishuAppSecret').value='';
+      if(res.status)renderFeishuState(res.status);
+      feishuNotice('应用配置已保存，请继续完成飞书账号授权登录。');
+    }catch(err){feishuErr(err.message||'保存应用配置失败')}
+    finally{btn.disabled=false}
+  });
+  $('feishuRemoveCfgBtn')?.addEventListener?.('click',async()=>{
+    if(!confirm('确定要清除当前账号在云端保存的飞书应用配置与登录态吗？'))return;
+    try{
+      const res=await feishuApi('/api/feishu/config/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+      if(res.status)renderFeishuState(res.status);
+      feishuNotice('已清除飞书应用配置。');
+    }catch(err){feishuErr(err.message||'清除配置失败')}
+  });
+  $('feishuLoginBtn')?.addEventListener?.('click',async()=>{
+    const btn=$('feishuLoginBtn'),preset=$('feishuScopePreset').value;
+    const domainMap={core:['im','docs','calendar','task','drive','wiki'],calendar:['calendar'],docs:['docs','wiki','drive'],im:['im'],task:['task']};
+    const payload=domainMap[preset]?{recommend:false,domains:domainMap[preset]}:{recommend:true};
+    btn.disabled=true;feishuErr('');feishuNotice('');
+    try{
+      await feishuApi('/api/feishu/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      await refreshFeishuStatus(false);
+    }catch(err){feishuErr(err.message||'发起飞书登录失败')}
+    finally{btn.disabled=false}
+  });
+  $('feishuLogoutBtn')?.addEventListener?.('click',async()=>{
+    try{
+      const res=await feishuApi('/api/feishu/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+      if(res.status)renderFeishuState(res.status);
+      feishuNotice('已退出飞书账号。');
+    }catch(err){feishuErr(err.message||'退出登录失败')}
+  });
+  $('feishuScopesBtn')?.addEventListener?.('click',async()=>{
+    switchFeishuTab('cli');$('feishuCliInput').value='auth scopes --json';void runFeishuCliCommand();
+  });
+  $('feishuCalLoadBtn')?.addEventListener?.('click',()=>{void loadFeishuCalendar()});
+  $('feishuCalRange')?.addEventListener?.('change',()=>{void loadFeishuCalendar()});
+  $('feishuCalInsertAllBtn')?.addEventListener?.('click',()=>{insertFeishuContextIntoComposer('飞书日程',feishuLastCalText)});
+  $('feishuDocSearchForm')?.addEventListener?.('submit',e=>{e.preventDefault();void searchFeishuDocs()});
+  $('feishuDocFetchBtn')?.addEventListener?.('click',()=>{void fetchFeishuDoc($('feishuDocDirectRef').value)});
+  $('feishuDocCopyBtn')?.addEventListener?.('click',()=>{if(feishuCurrentDoc)void copyReply(feishuCurrentDoc.content)});
+  $('feishuDocUseBtn')?.addEventListener?.('click',()=>{if(feishuCurrentDoc)insertFeishuContextIntoComposer('飞书文档 · '+feishuCurrentDoc.title,feishuCurrentDoc.content)});
+  $('feishuDocCloseViewBtn')?.addEventListener?.('click',()=>{$('feishuDocView').classList.add('hidden')});
+  $('feishuImSearchForm')?.addEventListener?.('submit',e=>{e.preventDefault();void loadFeishuChats()});
+  $('feishuChatBackBtn')?.addEventListener?.('click',()=>{$('feishuChatDetail').classList.add('hidden');$('feishuChatList').classList.remove('hidden')});
+  $('feishuChatRefreshBtn')?.addEventListener?.('click',()=>{if(feishuCurrentChat)void openFeishuChat(feishuCurrentChat.id,feishuCurrentChat.name)});
+  $('feishuChatUseBtn')?.addEventListener?.('click',()=>{if(feishuCurrentChat&&feishuLastChatText)insertFeishuContextIntoComposer('飞书会话 · '+feishuCurrentChat.name,feishuLastChatText)});
+  $('feishuSendBtn')?.addEventListener?.('click',async()=>{
+    if(!feishuCurrentChat)return;
+    const text=($('feishuSendText').value||'').trim(),useMd=$('feishuSendMd').checked,dry=$('feishuSendDryRun').checked;
+    if(!text){feishuErr('请输入消息内容');return}
+    if(!dry&&!confirm(`确认发送这条消息到飞书会话「${feishuCurrentChat.name}」？`))return;
+    const btn=$('feishuSendBtn');btn.disabled=true;feishuErr('');feishuNotice('');
+    try{
+      const payload={chat_id:feishuCurrentChat.id,dry_run:dry};
+      if(useMd)payload.markdown=text;else payload.text=text;
+      await feishuApi('/api/feishu/im/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(dry){feishuNotice('预览检查通过（dry-run 未实际发送）。')}
+      else{$('feishuSendText').value='';feishuNotice('消息已发送到飞书。');void openFeishuChat(feishuCurrentChat.id,feishuCurrentChat.name)}
+    }catch(err){feishuErr(err.message||'发送失败',err)}
+    finally{btn.disabled=false}
+  });
+  $('feishuTaskLoadBtn')?.addEventListener?.('click',()=>{void loadFeishuTasks()});
+  $('feishuTaskState')?.addEventListener?.('change',()=>{void loadFeishuTasks()});
+  $('feishuTaskCreateBtn')?.addEventListener?.('click',async()=>{
+    const summary=($('feishuTaskSummary').value||'').trim(),due=($('feishuTaskDue').value||'').trim();
+    if(!summary){feishuErr('请输入任务标题');return}
+    const btn=$('feishuTaskCreateBtn');btn.disabled=true;feishuErr('');feishuNotice('');
+    try{
+      await feishuApi('/api/feishu/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({summary,due})});
+      $('feishuTaskSummary').value='';$('feishuTaskDue').value='';
+      feishuNotice('已创建飞书任务。');void loadFeishuTasks();
+    }catch(err){feishuErr(err.message||'创建任务失败',err)}
+    finally{btn.disabled=false}
+  });
+  $('feishuCliForm')?.addEventListener?.('submit',e=>{e.preventDefault();void runFeishuCliCommand()});
+  $('feishuCliPresets')?.addEventListener?.('click',e=>{
+    const chip=e.target.closest('.feishu-chip');if(!chip)return;
+    $('feishuCliInput').value=chip.dataset.cmd||'';$('feishuCliInput').focus();
+  });
+  $('feishuCliCopyBtn')?.addEventListener?.('click',()=>{if(feishuLastCliText)void copyReply(feishuLastCliText)});
+  $('feishuCliUseBtn')?.addEventListener?.('click',()=>{if(feishuLastCliText)insertFeishuContextIntoComposer('飞书 CLI 输出',feishuLastCliText)});
+  // Collapsible compact search toggle in the provider toolbar row
+  (function initCompactSearch(){
+    const box=$('sessionSearchBox'),btn=$('sessionSearchToggle'),inp=$('sessionSearch'),row=box?.closest('.compact-tool-row');
+    if(!box||!btn||!inp)return;
+    const setSearch=open=>{box.classList.toggle('is-open',open);row?.classList.toggle('is-searching',open)};
+    const sync=()=>{if((inp.value||'').trim())setSearch(true);else if(document.activeElement!==inp)setSearch(false)};
+    btn.addEventListener('click',()=>{setSearch(true);inp.focus();inp.select?.()});
+    inp.addEventListener('blur',()=>{setTimeout(sync,120)});
+    inp.addEventListener('input',sync);
+    inp.addEventListener('keydown',e=>{if(e.key==='Escape'){inp.value='';inp.dispatchEvent(new Event('input',{bubbles:true}));inp.blur();setSearch(false)}});
+    sync();
+  })();
+  // Collapsible quick-chat composer (single-line bar by default)
+  (function initCollapsibleQuickChat(){
+    const wrap=$('quickChatWrap'),bar=$('quickChatToggle'),inp=$('quickReply');
+    if(!wrap||!bar)return;
+    const setOpen=open=>{
+      wrap.classList.toggle('is-expanded',open);
+      bar.setAttribute('aria-expanded',String(open));
+      if(open&&inp)setTimeout(()=>inp.focus(),30);
+    };
+    bar.addEventListener('click',()=>setOpen(!wrap.classList.contains('is-expanded')));
+    if(inp&&(inp.value||'').trim())setOpen(true);
+  })();
+  feishuApi('/api/feishu/status').then(updateFeishuDot).catch(()=>{});
+
   $('reply').addEventListener('input',()=>updateSlashMenu());
   $('reply').addEventListener('keydown',event=>{
     const menu=$('slashMenu');
