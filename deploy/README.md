@@ -1,3 +1,22 @@
+# Main release workflow
+
+Product changes must be reviewed, committed and integrated into remote `main` before publication. Keep other live features: compare current online source/assets/dependencies against current main, review semantic differences and run relevant regressions. Do not replace a live tree with an old snapshot or resolve conflicts mechanically with ours/theirs.
+
+1. Fetch main and inspect a clean checkout. `scripts/publish_cloud.py --deploy` now requires `--from-head`; the checked-out commit must equal the result of a fresh `git ls-remote origin refs/heads/main`. A checkout on another branch is usable only when it identifies that exact main commit; unpublished branch changes and dirty working files are rejected.
+2. Before any live write, save a private, traceable product backup and SHA256 inventory through an existing read-only channel. Cover mobile source/static resources, API/runner modules and present dependency manifests. Check that files did not change while copying. Keep the existing publisher's server-side rollback backup as well. Never put backups, secrets, configuration, user data or account screenshots in Git.
+3. A local verified manifest contains `path` (the private ZIP's absolute path) and `sha256` (ZIP digest). The ZIP contains product files under their repository-relative names and `BACKUP-MANIFEST.json` with `files: {relative_path: {sha256, bytes}}`. The client checks ZIP and member digests and requires every selected deployment path to match its reviewed online baseline. Missing or unreadable necessary files must be reported; a product backup is not a whole-server/configuration/data backup.
+4. Review the online inventory before `python scripts/publish_cloud.py --prepare`. Prepare is an explicit baseline acceptance, not a merge. Then run `python scripts/publish_cloud.py --deploy --from-head --backup-manifest <private-manifest.json>`. `--only` may restrict an explicitly reviewed release; other live files are retained.
+5. The existing server gate performs per-file expected-hash checks, automatic code/Nginx backup, service health checks and rollback. If online state changes, stop and retrieve/review the new baseline; never blindly re-prepare or retry over it. The client publishes blobs from the verified main commit, validates returned hashes and independently reads them back. Save source commit, file hashes and server backup reference. Also verify unmanaged-but-required resources against main without overwriting them unnecessarily.
+6. Verify health and authentication remain correct. Test the actual signed-in site twice, including refresh/history/recovery and desktop/mobile layout. Keep distinct screenshots and failures; an unchanged hash or HTTP 200 is not UI acceptance. Do not send real messages, install plugins or spend model budget without the applicable authorization.
+
+Configuration and runtime data have separate ownership and backup rules; they are not required to match source bytes. Generated artifacts should match their documented build provenance, not necessarily an input source file. Preserve queues and unique attachment originals.
+
+Current mechanism limits: the restricted server gate accepts only the mobile entry/vendor JS/CSS and API/runner Python paths, with at most 30 files. It cannot deploy arbitrary static assets/templates or enforce main provenance for other clients; unchanged already-live resources can be inventoried and retained. New/changed unsupported paths require the existing authorized administrator process, not privilege escalation or editing the server publisher. The main/backup checks above are enforced by this repository client. No server publisher or permissions are changed by this workflow.
+
+## Historical deployment notes
+
+The following records describe earlier topology; inspect current authentication/routing before using them.
+
 # 996 私人测试版部署
 
 - 源码：`/opt/voice-ide`，运行账号 `voiceide`。

@@ -2,6 +2,8 @@
 import argparse
 import base64
 import json
+import hashlib
+import zipfile
 from pathlib import Path
 import subprocess
 import urllib.error
@@ -41,6 +43,38 @@ def call(payload):
     return response
 
 
+
+def verified_main_commit():
+    git = ['git', '-c', 'core.fsmonitor=false', '-C', str(ROOT)]
+    try:
+        if subprocess.check_output(git + ['status', '--porcelain'], text=True, timeout=30).strip():
+            raise SystemExit('Publish requires a clean worktree; commit and merge into main first')
+        head = subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True, timeout=30).strip()
+        remote = subprocess.check_output(git + ['ls-remote', 'origin', 'refs/heads/main'], text=True, timeout=30).strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SystemExit('Cannot verify remote main; no publication performed') from error
+    if remote != head + '\trefs/heads/main':
+        raise SystemExit('HEAD must equal current remote main; merge and push before publishing')
+    return head
+
+
+def validate_backup(manifest_path, baseline, paths):
+    try:
+        manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+        archive = Path(manifest['path'])
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != manifest['sha256']:
+            raise ValueError('backup archive digest mismatch')
+        with zipfile.ZipFile(archive) as bundle:
+            recorded = json.loads(bundle.read('BACKUP-MANIFEST.json'))['files']
+            for name, item in recorded.items():
+                if hashlib.sha256(bundle.read(name)).hexdigest() != item['sha256']:
+                    raise ValueError('backup member digest mismatch')
+            if any(name not in recorded or recorded[name]['sha256'] != baseline.get(name) for name in paths):
+                raise ValueError('backup does not cover the reviewed online baseline')
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        raise SystemExit('Verified product backup required before publishing: ' + str(error)) from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
@@ -48,6 +82,7 @@ def main():
     actions.add_argument('--prepare', action='store_true', help='Accept current online hashes after reviewing/merging other changes')
     parser.add_argument('--from-head', action='store_true', help='Publish committed HEAD rather than working files')
     parser.add_argument('--only', nargs='+', metavar='PATH', help='With --deploy: publish just these files and leave the others online as they are')
+    parser.add_argument('--backup-manifest', help='Verified local ZIP backup manifest covering the reviewed online files')
     args = parser.parse_args()
     paths = ['apps/mobile/index.html', 'apps/mobile/vendor/markdown-it.min.js']
     for folder in ['services/api', 'services/runner']:
@@ -67,13 +102,27 @@ def main():
         if unknown:
             raise SystemExit('Not a published file: ' + ', '.join(unknown))
         paths = args.only
+    if not args.from_head or not args.backup_manifest:
+        raise SystemExit('Deploy requires --from-head and --backup-manifest; working files cannot be published')
+    source_commit = verified_main_commit()
+    baseline = json.loads(STATE.read_text())
+    validate_backup(args.backup_manifest, baseline, paths)
     files = {}
+    expected_hashes = {}
     for name in paths:
-        raw = subprocess.check_output(['git', '-C', str(ROOT), 'show', 'HEAD:' + name]) if args.from_head else (ROOT / name).read_bytes()
+        raw = subprocess.check_output(['git', '-C', str(ROOT), 'show', source_commit + ':' + name])
+        expected_hashes[name] = hashlib.sha256(raw).hexdigest()
         files[name] = base64.b64encode(raw).decode()
     before = login_mode()
     baseline = json.loads(STATE.read_text())
     result = call({'action': 'deploy', 'expected': baseline, 'files': files})
+    if result.get('hashes') != expected_hashes:
+        raise SystemExit('Published hashes differ from main; inspect the server backup before further changes')
+    readback = call({'action': 'status', 'paths': paths})
+    if readback.get('hashes') != expected_hashes:
+        raise SystemExit('Online files changed after deployment; re-review before publishing again')
+    result['source_commit'] = source_commit
+    result['verified_readback'] = True
     STATE.write_text(json.dumps({**baseline, **result['hashes']}))
     STATE.chmod(0o600)
     print(json.dumps(result, indent=2))
