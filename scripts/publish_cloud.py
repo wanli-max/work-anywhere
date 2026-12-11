@@ -43,6 +43,20 @@ def call(payload):
     return response
 
 
+def status(paths):
+    """Read inventories in gate-sized batches; never split a write/restart."""
+    hashes = {}
+    scope = None
+    for offset in range(0, len(paths), 30):
+        batch = paths[offset:offset + 30]
+        result = call({'action': 'status', 'paths': batch})
+        if set(result.get('hashes', {})) != set(batch):
+            raise SystemExit('Incomplete online inventory; no baseline accepted')
+        hashes.update(result['hashes'])
+        scope = result.get('scope', scope)
+    return {'hashes': hashes, 'scope': scope}
+
+
 
 def verified_main_commit():
     git = ['git', '-c', 'core.fsmonitor=false', '-C', str(ROOT)]
@@ -88,7 +102,7 @@ def main():
     for folder in ['services/api', 'services/runner']:
         paths += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / folder).glob('*.py')) if not p.name.startswith('test_')]
     if not args.deploy:
-        result = call({'action': 'status', 'paths': paths})
+        result = status(paths)
         if args.prepare:
             STATE.parent.mkdir(parents=True, exist_ok=True)
             STATE.write_text(json.dumps(result['hashes']))
@@ -102,6 +116,8 @@ def main():
         if unknown:
             raise SystemExit('Not a published file: ' + ', '.join(unknown))
         paths = args.only
+    if len(paths) > 30:
+        raise SystemExit('Select at most 30 reviewed files with --only; writes are not split automatically')
     if not args.from_head or not args.backup_manifest:
         raise SystemExit('Deploy requires --from-head and --backup-manifest; working files cannot be published')
     source_commit = verified_main_commit()
@@ -115,10 +131,10 @@ def main():
         files[name] = base64.b64encode(raw).decode()
     before = login_mode()
     baseline = json.loads(STATE.read_text())
-    result = call({'action': 'deploy', 'expected': baseline, 'files': files})
+    result = call({'action': 'deploy', 'expected': {name: baseline[name] for name in paths}, 'files': files})
     if result.get('hashes') != expected_hashes:
         raise SystemExit('Published hashes differ from main; inspect the server backup before further changes')
-    readback = call({'action': 'status', 'paths': paths})
+    readback = status(paths)
     if readback.get('hashes') != expected_hashes:
         raise SystemExit('Online files changed after deployment; re-review before publishing again')
     result['source_commit'] = source_commit

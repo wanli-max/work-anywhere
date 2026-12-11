@@ -14,6 +14,18 @@ import publish_cloud
 
 
 class DeployTest(unittest.TestCase):
+    def test_large_inventory_is_batched_but_not_accepted_partially(self):
+        paths = ['services/api/module_%d.py' % i for i in range(31)]
+        def read(payload):
+            self.assertLessEqual(len(payload['paths']), 30)
+            return {'hashes': {name: 'digest' for name in payload['paths']}}
+        with mock.patch.object(publish_cloud, 'call', side_effect=read) as call:
+            self.assertEqual(set(publish_cloud.status(paths)['hashes']), set(paths))
+            self.assertEqual(call.call_count, 2)
+        with mock.patch.object(publish_cloud, 'call', return_value={'hashes': {}}):
+            with self.assertRaisesRegex(SystemExit, 'Incomplete online inventory'):
+                publish_cloud.status(paths)
+
     def deploy(self, argv, baseline, logins=('200', '200')):
         sent = []
         published = {}
@@ -46,6 +58,7 @@ class DeployTest(unittest.TestCase):
         sent, saved, error = self.deploy(['--only', 'apps/mobile/index.html'], baseline)
         self.assertIsNone(error)
         self.assertEqual(list(sent[0]['files']), ['apps/mobile/index.html'])
+        self.assertEqual(sent[0]['expected'], {'apps/mobile/index.html': 'old-page'})
         self.assertTrue(base64.b64decode(sent[0]['files']['apps/mobile/index.html']).lower().startswith(b'<!doctype html>'))
         self.assertEqual(saved, {'apps/mobile/index.html': hashlib.sha256(base64.b64decode(sent[0]['files']['apps/mobile/index.html'])).hexdigest(), 'services/api/app.py': 'admin-api'})
 
