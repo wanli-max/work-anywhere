@@ -25,6 +25,7 @@ from web_sessions import SessionStore
 from meetings import MeetingMixin
 from rewrite import RewriteMixin
 from inbox import InboxMixin, start_forward_cleanup
+from onboarding_form import handle as onboarding_handle
 from super_agent import SuperAgentMixin, SuperAgentStore, prewarm_all_user_summaries, start_watch_loop
 from plan_mode import PlanMixin, PlanStore, start_plan_watch_loop
 from feishu import FeishuMixin, FeishuService
@@ -685,6 +686,8 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
             return
         if not self.allow_request(path):
             return
+        if onboarding_handle(self,path):
+            return
         if self.preferences_request(path):
             return
         if self.push_get(path):
@@ -1152,6 +1155,8 @@ class Handler(FeishuMixin, PreferenceMixin, PlanMixin, SuperAgentMixin, TeamShar
         if not self.allow_request(urlsplit(self.path).path):
             return
         path = urlsplit(self.path).path
+        if onboarding_handle(self,path,post=True):
+            return
         if self.preferences_request(path, post=True):
             return
         if self.push_post(path):

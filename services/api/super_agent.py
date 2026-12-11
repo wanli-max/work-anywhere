@@ -1,6 +1,6 @@
-"""Super Agent (MVP): automatic inbox message hosting & context-aware routing.
+"""小助理 (MVP): automatic inbox message hosting & context-aware routing.
 
-When a user enables Super Agent hosting, any incoming team collaboration message
+When a user enables 小助理 hosting, any incoming team collaboration message
 arriving in their inbox (`POST /api/inbox/send`) is inspected by the background
 LLM router (reusing the configured API endpoint & token) against the user's
 active conversations across all online machines, then automatically dispatched
@@ -40,17 +40,18 @@ REPO_DOC_CANDIDATES = ("README.md", "AGENTS.md", "CLAUDE.md", "pyproject.toml", 
 MAX_ROLE_LEN = 240
 
 DEFAULT_TEAM_ROLES: dict[str, dict[str, str]] = {
+    "陈峰": {"display_name": "陈峰", "role": 'Work Anywhere 联合开发者（与黄、宇豪同属联合开发团队；不具有管理员权限。权限申请、平台配置及 Work Anywhere 需求由小助理联系管理员 lipengwan267 的小助理处理）'},
     "lipengwan267": {
         "display_name": "万里",
         "role": "管理员用户 · Work Anywhere 项目管理者（拥有平台最高管理与配置权限；承接所有成员的权限申请、账号配置与 Work Anywhere 需求，需要对方补充信息时主动多轮追问让对方提供）",
     },
     "yuhao": {
         "display_name": "宇豪",
-        "role": "Work Anywhere 联合开发者（与黄联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 Super Agent 联系管理员 lipengwan267 的 Super Agent）",
+        "role": "Work Anywhere 联合开发者（与黄联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 小助理 联系管理员 lipengwan267 的 小助理）",
     },
     "jontyhuang": {
         "display_name": "黄",
-        "role": "Work Anywhere 联合开发者（与宇豪联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 Super Agent 联系管理员 lipengwan267 的 Super Agent）",
+        "role": "Work Anywhere 联合开发者（与宇豪联合开发 Work Anywhere；有任何权限申请、平台配置或 Work Anywhere 需求时，由其 小助理 联系管理员 lipengwan267 的 小助理）",
     },
 }
 
@@ -73,7 +74,7 @@ TRIVIAL_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管理该用户自己的项目仓库，负责根据【当前用户自身角色】和【团队角色分工】托管协作消息、承接或转交团队需求、驱动 Agent 之间持续多轮迭代解决问题，并在得出结论或遇到无法自主解决的情况时自动停止并通知人类。
+ROUTER_PROMPT = """你是用户的专属 小助理（私人秘书），只管理该用户自己的项目仓库，负责根据【当前用户自身角色】和【团队角色分工】托管协作消息、承接或转交团队需求、驱动 Agent 之间持续多轮迭代解决问题，并在得出结论或遇到无法自主解决的情况时自动停止并通知人类。
 
 决策规则（按优先级严格判断）：
 1. 判断是否【已得出最终结论 / 无需继续迭代】（`concluded`）：
@@ -83,10 +84,10 @@ ROUTER_PROMPT = """你是用户的专属 Super Agent（私人秘书），只管�
    - 如“收到”、“好的”、“OK”、“没问题”、“已确认”、“辛苦了”、“这个方案可以，先这样”、“已部署同步一声”等，没有要求新的操作或回答：
    - 必须选择 `action: "no_action"`，`target_index: 0`，切勿派发。
    - 注意：如果“好的/收到”后还附带了具体任务（如“好的，顺便帮我改下登录页”），则属于可执行指令。
-3. 判断是否需要【跨人转交给对应负责人的 Super Agent】（`delegate_peer`）：
+3. 判断是否需要【跨人转交给对应负责人的 小助理】（`delegate_peer`）：
    - 结合【当前用户自身角色】与【团队角色分工】判断：
-     - 当非管理员成员遇到**任何权限申请、账号/服务器/API 配置权限问题**，或提出应当由管理员/项目管理者统筹处理的 Work Anywhere 需求（如联合开发者宇豪、黄或其他成员提出需求/申请权限）→ 应选择 `action: "delegate_peer"`，转交给管理员用户 `lipengwan267` 的 Super Agent 处理（`delegate_to: "lipengwan267"`）。
-     - 当管理员用户 `lipengwan267` 明确要求某位成员协助排查或开发时 → 转交给对应成员的 Super Agent。
+     - 当非管理员成员遇到**任何权限申请、账号/服务器/API 配置权限问题**，或提出应当由管理员/项目管理者统筹处理的 Work Anywhere 需求（如联合开发者宇豪、黄或其他成员提出需求/申请权限）→ 应选择 `action: "delegate_peer"`，转交给管理员用户 `lipengwan267` 的 小助理 处理（`delegate_to: "lipengwan267"`）。
+     - 当管理员用户 `lipengwan267` 明确要求某位成员协助排查或开发时 → 转交给对应成员的 小助理。
      - 注意：在 `delegate_to` 中必须填入【可转发队友列表】中完全匹配的用户名（严禁填自己），`target_index: 0`；如果是对方已经发来请你本地仓库直接处理或补充信息的协作消息，不要无故再踢回给原发件人。
 4. 判断是否【遇到无法自主解决的问题，需要人类介入】（`need_human`）：
    - 仅当确实无法由代码仓库 Agent 自行推进、也无法通过转交团队负责人解决时才选 `need_human`：例如对方明确要求人类审批/拍板、需要缺失的账号密码/API Key/外部权限、涉及不可逆高风险操作、双方反复报错陷入无法解决的僵局、或需要线下人工操作。
@@ -1072,7 +1073,7 @@ def _build_router_prompt(
     lines.extend([
         "【收到待处理消息】",
         f"- 发送人：{msg.get('from', '')}",
-        f"- is_self_request：{'true（本用户直接向自己的 Super Agent 提需求）' if is_self else 'false'}",
+        f"- is_self_request：{'true（本用户直接向自己的 小助理 提需求）' if is_self else 'false'}",
         f"- is_auto_reply：{'true（对方 Agent 执行完成后的协作回复）' if is_auto else 'false'}",
         f"- 当前协作轮次：第 {c_round} 轮",
     ])
@@ -1142,7 +1143,7 @@ def _format_forwarded_text(msg: dict) -> str:
     if msg.get("auto_reply") or c_round > 1:
         tag = f"【来自 {from_user} 的协作回复 · 第 {c_round} 轮】"
         header = f"{tag}{note}\n\n" if note else f"{tag}\n"
-        footer = "\n\n（注：此消息由 Super Agent 自动跨仓协作流转。如果你能自主解决请直接完成并给出清晰结果；若已彻底解决请明确写出最终结论；若遇到必须由人类拍板或补充权限/凭据的阻塞项，请明确说明需要人类处理什么。）"
+        footer = "\n\n（注：此消息由 小助理 自动跨仓协作流转。如果你能自主解决请直接完成并给出清晰结果；若已彻底解决请明确写出最终结论；若遇到必须由人类拍板或补充权限/凭据的阻塞项，请明确说明需要人类处理什么。）"
         return header + text + footer
     header = f"【来自 {from_user} 的转发】{note}\n\n" if note else f"【来自 {from_user} 的转发】\n"
     return header + text
@@ -1230,9 +1231,9 @@ def _extract_completed_reply(
 def _deliver_auto_reply(watch: dict, reply_text: str, *, thread_id: str = "") -> dict:
     proj = watch.get("project_name") or ""
     title = watch.get("thread_title") or ""
-    src = " · ".join(p for p in (proj, title) if p) or "Super Agent"
+    src = " · ".join(p for p in (proj, title) if p) or "小助理"
     next_round = max(1, int(watch.get("collab_round") or 1)) + 1
-    note = f"Super Agent 完成后自动转发 · 第 {next_round} 轮（{src}）"
+    note = f"小助理 完成后自动转发 · 第 {next_round} 轮（{src}）"
     return deliver_inbox_message(
         watch["user"],
         watch["reply_to"],
@@ -1256,9 +1257,9 @@ def _notify_peer_human_needed(from_user: str, to_user: str, reason: str, *, coll
     deliver_inbox_message(
         from_user,
         to_user,
-        f"⚠️ {from_user} 的 Super Agent 已暂停自动协作（第 {collab_round} 轮），遇到无法自主解决的情况，需要人类处理：\n\n{reason}",
+        f"⚠️ {from_user} 的 小助理 已暂停自动协作（第 {collab_round} 轮），遇到无法自主解决的情况，需要人类处理：\n\n{reason}",
         note="需要人类介入处理 · 已停止自动迭代",
-        source_title="Super Agent 人工介入提醒",
+        source_title="小助理 人工介入提醒",
         auto_reply=True,
         human_notice=True,
         collab_id=collab_id,
@@ -1313,7 +1314,7 @@ def poll_watch_once(
             merge=True,
         )
 
-        # Trigger peer's Super Agent so both Agents can autonomously iterate until concluded or need_human!
+        # Trigger peer's 小助理 so both Agents can autonomously iterate until concluded or need_human!
         peer_cfg = store.get_config(reply_to)
         if (
             not delivered.get("deleted")
@@ -1529,7 +1530,7 @@ def start_watch_loop(
     package_dispatch_fn=None,
     spawn_route_fn=None,
 ) -> None:
-    """Start the singleton background watcher daemon for pending Super Agent auto-forwards."""
+    """Start the singleton background watcher daemon for pending 小助理 auto-forwards."""
     global _WATCHER_STARTED
     with _WATCHER_LOCK:
         if _WATCHER_STARTED:
@@ -1591,7 +1592,7 @@ def route_inbox_message(
     router_fn=None,
     package_dispatch_fn=None,
 ) -> dict:
-    """Run Super Agent routing & dispatch for one inbox message. Safe to run in background."""
+    """Run 小助理 routing & dispatch for one inbox message. Safe to run in background."""
     package = msg.get('forward_package', {}).get('version') == 1
     if (package or msg.get('forward_package', {}).get('assets')) and package_dispatch_fn is None:
         info = {'status': 'need_human', 'reason': '此消息包含附件；完整附件交付接口尚未就绪，未进行纯文字分派',
@@ -1799,7 +1800,7 @@ def route_inbox_message(
         try:
             decision = router(prompt)
         except Exception:
-            return finish("failed", "Super Agent 模型暂不可用，已保留在收件箱", mark_unread=True)
+            return finish("failed", "小助理 模型暂不可用，已保留在收件箱", mark_unread=True)
 
         action = str(decision.get("action") or "hold").strip().lower()
         reason = str(decision.get("reason") or "").strip()[:120] or "智能匹配目标会话"
@@ -1815,19 +1816,19 @@ def route_inbox_message(
             if peer and peer in known_users and peer != user and (peer != from_user or msg.get("self_request")):
                 dn = display_name_for(user)
                 role_tag = f"（{dn}）" if dn else ""
-                note_txt = f"由 {user}{role_tag} 的 Super Agent 转交需求：{reason}"
+                note_txt = f"由 {user}{role_tag} 的 小助理 转交需求：{reason}"
                 delivered = deliver_inbox_message(
                     user,
                     peer,
                     (msg.get("text") or "").strip(),
                     note=note_txt,
-                    source_title=msg.get("source_title") or f"{user} 的 Super Agent 需求转交",
+                    source_title=msg.get("source_title") or f"{user} 的 小助理 需求转交",
                     collab_id=collab_id,
                     collab_round=collab_round + 1,
                     source_thread_id=src_tid,
                     source_machine_id=src_mid,
                 )
-                # Wake up peer's Super Agent automatically!
+                # Wake up peer's 小助理 automatically!
                 if store.get_config(peer).get("enabled", True) and not store.is_collab_stopped(collab_id):
                     def _run_peer():
                         try:
@@ -1845,7 +1846,7 @@ def route_inbox_message(
                         except Exception:
                             pass
                     threading.Thread(target=_run_peer, daemon=True).start()
-                info = finish("delegated", f"已转交 → {peer} 的 Super Agent（{reason}）", mark_read=True)
+                info = finish("delegated", f"已转交 → {peer} 的 小助理（{reason}）", mark_read=True)
                 info["delegate_to"] = peer
                 info["delegate_msg_id"] = delivered["id"]
                 if msg_id:
