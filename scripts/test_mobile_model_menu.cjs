@@ -14,7 +14,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'C:/Program Files/Window
  if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js','utf8')});
  if(path==='/api/codex/models')return route.fulfill({json:{models:[{id:'model-a',name:'Model A'},{id:'model-b',name:'Model B'},{id:'model-c',name:'Model C'}]}});
  if(path==='/api/codex/usage')return route.fulfill({json:{rateLimitsByLimitId:{a:{primary:{usedPercent:85,windowDurationMins:10080},secondary:{windowDurationMins:300,resetsAt:now+3600}}}}});
- if(path==='/api/codex/projects')return route.fulfill({json:{projects:[{id:'p',name:'Project',threads:[{id:'11111111-1111-1111-1111-111111111111',title:'First',model:'model-a',status:{type:'idle'}}]}]}});
+ if(path==='/api/codex/projects')return route.fulfill({json:{provider:'codex',projects:[{id:'p',name:'Project',threads:[{id:'11111111-1111-1111-1111-111111111111',title:'First',model:'model-a',status:{type:'idle'}}]}]}});
  if(path.includes('/threads/'))return route.fulfill({json:{messages:[],next_cursor:null}});
  return route.fulfill({json:{}});
  });

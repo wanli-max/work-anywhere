@@ -494,7 +494,9 @@ def snapshot():
         if item.get('external_active'):
             thread['external_active'] = True
         elif item.get('local_open'):
-            thread['local_open'] = True  # open on the computer but idle: that window won't see what the web sends
+            thread['local_open'] = True
+            if provider == 'codex' and item.get('resumable') and item.get('native_path') and not active:
+                thread['can_fork_codex'] = True
         thread.update(provider=provider, status={'type': 'active' if active else 'idle'},
                       runtime_phase='running' if running else 'waiting' if waiting else 'idle',
                       queued_count=sum(j['status'] == 'waiting' for j in jobs), cwd=cwd)
@@ -567,7 +569,11 @@ def refresh_native():
                     if item.get(field) != value:
                         item[field] = value
                         changed_threads.add(item['id'])
+                # A later native turn can change a web-created thread's model too.
                 if not active and not item.get('imported') and source['updated_at'] > item.get('updated_at', 0):
+                    if source['provider'] == 'codex' and source.get('model') and not any(
+                            j['thread_id'] == item['id'] and j['status'] == 'waiting' for j in STATE['jobs'].values()):
+                        item['model'] = source['model']
                     item['updated_at'] = source['updated_at']
                     changed_threads.add(item['id'])
         # Discovery can come back short (a locked store, a read error), so a thread is
@@ -757,6 +763,9 @@ def submit(thread_id, payload, project=None, *, delivery=None):
     available = {m['id']: m for m in model_catalog() if m['provider'] == provider}
     if model not in available or mode not in ('immediate', 'queue', 'steer'):
         raise ValueError('无效模型或执行模式')
+    thinking = payload.get('thinking') if provider == 'codex' else None
+    if thinking is not None and (not isinstance(thinking, str) or thinking not in available[model].get('reasoning_efforts', [])):
+        raise ValueError('当前 Codex 模型不支持此推理强度，请刷新模型列表后重试')
     speed = payload.get('speed')
     if speed is not None:
         if provider != 'codex' or speed not in ('standard', 'fast'):
@@ -837,6 +846,7 @@ def submit(thread_id, payload, project=None, *, delivery=None):
     STATE['jobs'][job_id] = {'id': job_id, 'thread_id': thread_id, 'status': 'waiting',
                              'input_text': text, 'image_paths': image_paths, 'attachments': attachments, 'attachment_schema': 1, 'model': model, 'created_at': sent_at, 'permission': permission,
                              **({'speed': speed} if speed else {}),
+                             **({'thinking': thinking} if thinking else {}),
                              **({'mentions': mentions} if mentions else {}),
                              **({'goal_mode': True} if payload.get('goal_mode') else {}),
                              **({'draft_text': draft} if draft is not None else {}),
@@ -1400,6 +1410,8 @@ def execute(job):
                     codex_thread_id = event.get('result', {}).get('thread', {}).get('id') or codex_thread_id
                     with LOCK:
                         item['native_id'] = codex_thread_id
+                        if job['model'] == 'default' and event['result'].get('model'):
+                            item['model'] = event['result']['model']
                         save({})
                     turn_params = {
                         'threadId': codex_thread_id,
@@ -1413,6 +1425,8 @@ def execute(job):
                         turn_params['clientUserMessageId'] = attachment_client_id(job['id'])
                     if job['model'] != 'default':
                         turn_params['model'] = job['model']
+                    if job.get('thinking'):
+                        turn_params['effort'] = job['thinking']
                     if job.get('speed') == 'standard':
                         turn_params['serviceTierForTurn'] = 'default'
                     elif job.get('speed') == 'fast':
@@ -2187,6 +2201,68 @@ def interrupt_job(handle, *, strict=False, force_after=True):
     timer.start()
 
 
+_CODEX_FORKS = set()
+
+
+def fork_codex_thread(thread_id, title):
+    """Explicit native continuation for an idle thread owned by a different Codex process."""
+    if not isinstance(title, str) or not title.strip() or len(title) > 200 or re.search(r'[\x00-\x1f\x7f]', title):
+        raise ValueError('请输入 1 至 200 字的单行会话名称')
+    title = title.strip()
+    with LOCK:
+        source = STATE['threads'].get(thread_id)
+        if not source or source.get('provider') != 'codex' or not source.get('resumable'):
+            raise KeyError(thread_id)
+        native_id = source.get('native_id') or thread_id
+        cwd = source.get('cwd')
+        if not cwd or not Path(cwd).is_dir():
+            raise ValueError('原会话项目目录不可用')
+        if thread_id in _CODEX_FORKS:
+            raise RuntimeError('正在创建接续会话，请勿重复提交')
+        if source.get('external_active') or any(j['thread_id'] == thread_id and j['status'] in ('running', 'waiting')
+                                                for j in STATE['jobs'].values()):
+            raise RuntimeError('原会话仍有任务，请等本轮结束后再接续')
+        if not native_sessions.codex_thread_open(native_id):
+            raise RuntimeError('原窗口已释放会话，请刷新后直接在原会话发送')
+        source = dict(source)
+        _CODEX_FORKS.add(thread_id)
+    try:
+        binary = native_sessions.codex_binary()
+        latest = codex_native.rpc_call(binary, 'thread/turns/list', {'threadId': native_id, 'limit': 1}, timeout=5)
+        last = next(iter(latest.get('data') or []), {})
+        if not last.get('id') or last.get('status') not in ('completed', 'interrupted', 'failed'):
+            raise RuntimeError('未确认原会话已空闲，请等本轮结束再接续')
+        # Pin the last completed turn. A source with an active goal must not start work on fork.
+        result = codex_native.rpc_call(binary, 'thread/fork', {
+            'threadId': native_id, 'lastTurnId': last['id'], 'cwd': cwd,
+            'excludeTurns': True, 'deferGoalContinuation': True,
+        }, timeout=10)
+        branch = result.get('thread') or {}
+        tid = branch.get('id')
+        if (not isinstance(tid, str) or not re.fullmatch(r'[0-9a-f-]{36}', tid) or tid in (native_id, thread_id)
+                or branch.get('forkedFromId') != native_id or branch.get('cwd') != cwd):
+            raise RuntimeError('未能核实 Codex 分支，请刷新会话列表确认')
+        try:
+            parents = native_sessions.codex_fork_history(source, branch)
+        except (KeyError, OSError, ValueError, TypeError) as error:
+            raise RuntimeError('分支已创建，但历史暂不可读取，请刷新列表核对') from error
+        with LOCK:
+            # Native discovery may already have found the new branch while the RPC was returning.
+            item = STATE['threads'].setdefault(tid, {'id': tid, 'messages': [], 'provider': 'codex', 'native_id': tid})
+            if item.get('provider') != 'codex' or item.get('native_id') != tid:
+                raise RuntimeError('新会话身份冲突，请刷新会话列表')
+            item.update(title=title, title_override=title, continued_from=thread_id, imported=True, codex_parents=parents,
+                        cwd=cwd, updated_at=time.time(), model=source.get('model') or result.get('model') or 'default',
+                        native_path=branch.get('path') or '', resumable=True, permission=source.get('permission', 'full'))
+            save({'projects': True, 'history': True}, thread_ids={tid})
+        return {'thread_id': tid, 'title': title, 'continued_from': thread_id}
+    except codex_native.CodexRpcError as error:
+        raise RuntimeError('Codex 暂时无法确认接续结果，请刷新会话列表后重试。原会话已保留。') from error
+    finally:
+        with LOCK:
+            _CODEX_FORKS.discard(thread_id)
+
+
 def rename_thread(thread_id, title):
     """Persist a Work Anywhere display name without editing the native conversation."""
     if not isinstance(title, str) or not title.strip() or len(title) > 200 or re.search(r'[\x00-\x1f\x7f]', title):
@@ -2820,6 +2896,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {'error': str(exc)})
             except codex_native.CodexRpcError as exc:
                 return self.send_json(502, {'error': str(exc)})
+        if MULTI and url.path == '/models':
+            native_sessions.refresh_codex_models()
         data = None
         with LOCK:
             if url.path == '/projects':
@@ -2862,10 +2940,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if queue_edit.handle(self, urlsplit(self.path).path, edit_waiting_job, post=True):
             return
+        fork = re.fullmatch(r'/threads/([0-9a-f-]{36})/fork', self.path)
         rename = re.fullmatch(r'/threads/([0-9a-f-]{36})/rename', self.path)
         cancel = re.fullmatch(r'/jobs/([0-9a-f]{32})/cancel', self.path)
         project_request = MULTI and self.path == '/projects'
-        if rename or cancel or project_request:
+        if fork or rename or cancel or project_request:
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.send_json(415, {'error': 'JSON required'})
             try:
@@ -2886,6 +2965,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(403, {'error': '当前账号没有这个目录的访问权限'})
                     except OSError:
                         return self.send_json(500, {'error': '无法保存项目，请检查目录权限和磁盘空间'})
+                if fork:
+                    return self.send_json(200, fork_codex_thread(fork[1], payload.get('title')))
                 result = rename_thread(rename[1], payload.get('title')) if rename else cancel_waiting_job(cancel[1])
             except KeyError:
                 return self.send_json(404, {'error': '会话或排队指令不存在'})

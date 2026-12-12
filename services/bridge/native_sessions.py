@@ -693,6 +693,8 @@ def history(item):
     # read afresh. File histories can reuse parsed messages while unchanged.
     path = Path(item.get('native_path', ''))
     key = (item['provider'], item.get('native_id'), str(path))
+    if item.get('codex_parents'):
+        key += (tuple((p['id'], p['path'], p['lines']) for p in item['codex_parents']),)
     if item['provider'] not in ('claude', 'codex') or not path.is_file():
         if item['provider'] == 'claude':
             forget(path)
@@ -998,7 +1000,13 @@ def _read_history(item):
         return _claude_messages(nodes, last, outputs)
     rollout = Path(item.get('native_path', ''))
     if rollout.is_file():
-        return codex_rollout(rollout, item['native_id'])
+        rows = []
+        for parent in item.get('codex_parents', []):
+            try:
+                rows.extend(codex_rollout(Path(parent['path']), parent['id'], parent['lines']))
+            except OSError:
+                rows.append({'id': parent['id'] + ':missing', 'role': 'system', 'text': '部分原会话历史暂不可读取'})
+        return rows + codex_rollout(rollout, item['native_id'])
     dbpath = HOME / '.codex/thread_history_1.sqlite'
     with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         items = {}
@@ -1023,13 +1031,35 @@ def _read_history(item):
         return question_replies.annotate(result)
 
 
-def codex_rollout(path, session_id):
+def codex_fork_history(source, branch):
+    """Pin only the inherited prefix. Modern Codex stores a reference, not copied rows."""
+    with Path(branch['path']).open(encoding='utf-8') as stream:
+        meta = json.loads(stream.readline()).get('payload', {})
+    boundary = meta.get('forked_from_ordinal_exclusive')
+    if boundary is None:
+        return []  # Older CLI builds materialize the fork in its own rollout.
+    native_id = source.get('native_id') or source['id']
+    if (meta.get('id') != branch['id'] or meta.get('forked_from_id') != native_id
+            or type(boundary) is not int or boundary < 1):
+        raise ValueError('无法核实 Codex 分支的历史范围')
+    # The ordinal is cumulative for nested forks. Never follow a path supplied by the client.
+    parents = list(source.get('codex_parents', []))
+    remaining = boundary - sum(parent['lines'] for parent in parents)
+    if remaining < 0 or not source.get('native_path'):
+        raise ValueError('无法核实 Codex 来源会话')
+    parents.append({'id': native_id, 'path': source['native_path'], 'lines': remaining})
+    return parents
+
+
+def codex_rollout(path, session_id, limit=None):
     records = []
     user_events = False
     phases = {}
     questions = question_replies.QuestionReplies()
     with path.open(encoding='utf-8') as handle:
         for index, line in enumerate(handle):
+            if limit is not None and index >= limit:
+                break
             try:
                 row = json.loads(line)
             except ValueError:
@@ -1125,30 +1155,106 @@ def codex_turn_speed_available():
         return False
 
 
+_MODEL_REFRESH = threading.Lock()
+_MODEL_SNAPSHOT = None
+
+
+def _codex_model_entry(model, speed, configured_effort=None):
+    slug = model.get('model') or model.get('slug') or model.get('id')
+    if (not isinstance(slug, str) or not slug or slug == 'default'
+            or model.get('hidden') or model.get('visibility', 'list') != 'list'):
+        return None
+    entry = {'id': slug, 'name': model.get('displayName') or model.get('display_name') or slug, 'provider': 'codex'}
+    tiers = model.get('serviceTiers', model.get('service_tiers'))
+    if isinstance(tiers, list):
+        fast = next((t['id'] for t in tiers if isinstance(t, dict) and t.get('id') in ('priority', 'fast')), None)
+    else:
+        fast = 'fast' if 'fast' in (model.get('additionalSpeedTiers') or model.get('additional_speed_tiers') or []) else None
+    if fast and speed:
+        entry['fast_tier'] = fast
+    choices = []
+    for option in model.get('supportedReasoningEfforts') or model.get('supported_reasoning_levels') or []:
+        if isinstance(option, dict):
+            effort = option.get('reasoningEffort') or option.get('effort')
+            if isinstance(effort, str) and effort and effort not in choices:
+                choices.append(effort)
+    if choices:
+        default = model.get('defaultReasoningEffort') or model.get('default_reasoning_level')
+        entry['reasoning_efforts'] = choices
+        entry['default_effort'] = configured_effort if configured_effort in choices else default if default in choices else choices[0]
+    return entry
+
+
+def _codex_catalog(rows, config):
+    speed = codex_turn_speed_available()
+    entries = {}
+    for row in rows:
+        if isinstance(row, dict):
+            entry = _codex_model_entry(row, speed, config.get('model_reasoning_effort'))
+            if entry:
+                entries[entry['id']] = entry
+    default = {'id': 'default', 'name': 'Codex 默认', 'provider': 'codex'}
+    configured = config.get('model') or next((r.get('model') or r.get('id') for r in rows
+                                             if isinstance(r, dict) and r.get('isDefault')), None)
+    if configured in entries:
+        default.update(name='跟随 CLI · ' + entries[configured]['name'], cli_model=configured)
+    return [default, *entries.values()]
+
+
+def refresh_codex_models():
+    """Refresh outside the bridge lock. Never block turns on starting a CLI for discovery."""
+    import codex_native
+    global _MODEL_SNAPSHOT
+    try:
+        binary = codex_binary()
+        config_path = HOME / '.codex/config.toml'
+        key = (HOME, binary, Path(binary).stat().st_mtime_ns,
+               config_path.stat().st_mtime_ns if config_path.exists() else None)
+    except (RuntimeError, OSError):
+        _MODEL_SNAPSHOT = None
+        return
+    with _MODEL_REFRESH:
+        if _MODEL_SNAPSHOT and _MODEL_SNAPSHOT[0] == key and _MODEL_SNAPSHOT[1] > time.monotonic():
+            return
+        try:
+            params = {'includeHidden': False, 'limit': 100}
+            (page, error), (settings, _) = codex_native.rpc_batch(
+                binary, [('model/list', params), ('config/read', {'includeLayers': False})], timeout=4)
+            if error or not isinstance(page, dict):
+                raise ValueError('model/list unavailable')
+            rows = list(page.get('data') or [])
+            for _ in range(3):
+                if not page.get('nextCursor'):
+                    break
+                page = codex_native.rpc_call(binary, 'model/list', {**params, 'cursor': page['nextCursor']}, timeout=2)
+                rows.extend(page.get('data') or [])
+            result = _codex_catalog(rows, (settings or {}).get('config') or {})
+            if page.get('nextCursor') or len(result) == 1:
+                raise ValueError('incomplete model/list')
+        except (OSError, TypeError, ValueError, RuntimeError, AttributeError, codex_native.CodexRpcError):
+            _MODEL_SNAPSHOT = (key, time.monotonic() + 10, None)
+            return
+        _MODEL_SNAPSHOT = (key, time.monotonic() + 30, result)
+
+
 def models():
-    result = [{'id': 'default', 'name': 'Codex 默认', 'provider': 'codex'}]
+    snapshot = _MODEL_SNAPSHOT
+    if snapshot and snapshot[0][0] == HOME and snapshot[2]:
+        return snapshot[2]
     try:
         data = json.loads((HOME / '.codex/models_cache.json').read_text())
-        supports_speed = codex_turn_speed_available()
-        for model in data.get('models', []):
-            if model.get('slug') and model.get('visibility', 'list') == 'list':
-                entry = {'id': model['slug'], 'name': model.get('display_name') or model['slug'], 'provider': 'codex'}
-                tiers = model.get('service_tiers')
-                if isinstance(tiers, list):
-                    fast = next((t['id'] for t in tiers if isinstance(t, dict) and t.get('id') in ('priority', 'fast')), None)
-                else:
-                    fast = 'fast' if 'fast' in (model.get('additional_speed_tiers') or []) else None
-                if fast and supports_speed:
-                    entry['fast_tier'] = fast
-                result.append(entry)
-    except (OSError, ValueError):
-        pass
-    return result
+        return _codex_catalog(data.get('models') or [], {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return [{'id': 'default', 'name': 'Codex 默认', 'provider': 'codex'}]
 
 
 def codex_binary():
     binaries = list(HOME.glob('.vscode-server/extensions/openai.chatgpt-*/bin/linux-x86_64/codex'))
     if not binaries:
+        from shutil import which
+        binary = which('codex')
+        if binary:
+            return binary
         raise RuntimeError('未找到 Codex CLI')
     return str(max(binaries, key=lambda p: p.stat().st_mtime))
 

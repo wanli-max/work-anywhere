@@ -29,6 +29,35 @@ class NativeTests(unittest.TestCase):
             items = native.history({'provider': 'claude', 'native_path': str(path)})
         self.assertEqual([(r['role'], r['text']) for r in items], [('user', '/context'), ('assistant', '## Context Usage\n73k tokens'), ('user', 'continue'), ('assistant', 'next answer')])
 
+    def test_codex_cli_model_catalog_precedes_cache_and_recovers_offline(self):
+        import codex_native
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, 'HOME', Path(tmp)), \
+                patch.object(native, '_MODEL_SNAPSHOT', None), \
+                patch.object(native, 'codex_binary', return_value=sys.executable), \
+                patch.object(native, 'codex_turn_speed_available', return_value=True), \
+                patch.object(codex_native, 'rpc_batch') as rpc:
+            root = Path(tmp) / '.codex'
+            root.mkdir()
+            (root / 'models_cache.json').write_text(json.dumps({'models': [{'slug': 'cached'}]}))
+            rpc.return_value = [({'data': [
+                {'id': 'visible', 'model': 'live', 'displayName': 'Live',
+                 'supportedReasoningEfforts': [{'reasoningEffort': 'low'}, {'reasoningEffort': 'high'}],
+                 'defaultReasoningEffort': 'low', 'serviceTiers': [{'id': 'priority'}]},
+                {'id': 'hidden', 'hidden': True}]}, None),
+                ({'config': {'model': 'live', 'model_reasoning_effort': 'high'}}, None)]
+            native.refresh_codex_models()
+            native.refresh_codex_models()
+            self.assertEqual(rpc.call_count, 1)
+            self.assertEqual([m['id'] for m in native.models()], ['default', 'live'])
+            default, model = native.models()
+            self.assertEqual(default['cli_model'], 'live')
+            self.assertEqual(model['default_effort'], 'high')
+            self.assertEqual(model['fast_tier'], 'priority')
+            (root / 'config.toml').touch()
+            rpc.side_effect = OSError('offline')
+            native.refresh_codex_models()
+            self.assertEqual([m['id'] for m in native.models()], ['default', 'cached'])
+
     def test_speed_capability_requires_schema_and_model_support(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

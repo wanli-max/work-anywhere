@@ -104,6 +104,7 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(posts.at(-1).path,`/api/codex/threads/${made}/turns`);
     assert.equal(posts.at(-1).body.speed,'standard');
     await page.click('#back');
+    await page.click('#quickChatToggle');
     await page.click('#quickModelButton');
     await page.locator('#quickModelOptions [data-value="model-a"]').click();
     await page.click('#quickModelButton');

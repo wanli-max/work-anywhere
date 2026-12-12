@@ -2369,10 +2369,8 @@ for line in sys.stdin:
         b = self.bridge
         new = self._codex_thread(native_id='codex-busy')
         b.STATE['jobs'][new['job_id']]['status'] = 'completed'
-        home = Path(self.tmp.name) / 'home'
-        (home / '.codex/thread-writer-locks').mkdir(parents=True)
-        (home / '.codex/thread-writer-locks/codex-busy.lock').write_text('')
-        with patch.object(b.native_sessions, 'HOME', home):
+        # A leftover lock file is harmless. Simulate the other window holding the writer.
+        with patch.object(b.native_sessions, 'codex_thread_open', return_value=True):
             with self.assertRaises(RuntimeError) as caught:
                 self.submit(new['thread_id'])
             self.assertIn('VS Code', str(caught.exception))
@@ -2380,6 +2378,43 @@ for line in sys.stdin:
             b.STATE['jobs'][new['job_id']]['status'] = 'running'
             self.submit(new['thread_id'], mode='queue')
         self.assertEqual(b.codex_error('thread codex-busy already has an active writer'), b.CODEX_OPEN_ELSEWHERE)
+
+    def test_codex_continue_only_forks_idle_native_thread_without_sending(self):
+        b = self.bridge
+        path = b.ROOT / 'source.jsonl'
+        path.write_text(json.dumps({'type':'event_msg','payload':{'type':'user_message','message':'before'}}) + '\n' +
+                        json.dumps({'type':'event_msg','payload':{'type':'user_message','message':'after'}}) + '\n')
+        new = self._codex_thread(native_id='native', native_path=str(path), resumable=True, local_open=True, permission='ask')
+        b.STATE['jobs'][new['job_id']]['status'] = 'completed'
+        tid = new['thread_id']
+        branch = '12345678-1234-1234-1234-123456789012'
+        source = dict(b.STATE['threads'][tid])
+        with patch.object(b.native_sessions, 'codex_binary', return_value='codex'), \
+                patch.object(b.native_sessions, 'codex_thread_open', return_value=True), \
+                patch.object(b.codex_native, 'rpc_call') as rpc:
+            latest = {'data': [{'id': 'last', 'status': 'completed'}]}
+            output = b.ROOT / 'branch.jsonl'
+            output.write_text(json.dumps({'type':'session_meta','payload':{
+                'id':branch,'forked_from_id':'native','forked_from_ordinal_exclusive':1}}))
+            forked = {'thread': {'id': branch, 'forkedFromId': 'native', 'cwd': str(b.ROOT), 'path': str(output)}}
+            rpc.side_effect = [latest, forked]
+            result = b.fork_codex_thread(tid, '新分支')
+            self.assertEqual(result['thread_id'], branch)
+            self.assertEqual(b.STATE['threads'][tid], source)
+            self.assertEqual(b.STATE['threads'][branch]['permission'], 'ask')
+            self.assertEqual([r['text'] for r in b.native_sessions.history(b.STATE['threads'][branch])], ['before'])
+            self.assertEqual(b.STATE['threads'][branch]['continued_from'], tid)
+            self.assertEqual([c.args[1] for c in rpc.call_args_list], ['thread/turns/list', 'thread/fork'])
+            self.assertEqual(rpc.call_args.args[2]['lastTurnId'], 'last')
+            self.assertTrue(rpc.call_args.args[2]['deferGoalContinuation'])
+            self.assertEqual(len(b.STATE['jobs']), 1)
+            rpc.side_effect = [{'data': [{'id': 'next', 'status': 'inProgress'}]}]
+            with self.assertRaises(RuntimeError):
+                b.fork_codex_thread(tid, 'busy')
+            b.STATE['threads'][tid]['external_active'] = True
+            with self.assertRaises(RuntimeError):
+                b.fork_codex_thread(tid, 'busy')
+            self.assertEqual(rpc.call_count, 3)
 
     def _codex_scripted(self, answers, sent):
         """An app-server stand-in that answers each method from `answers` (a dict of method -> list of replies)."""
@@ -3428,7 +3463,7 @@ for line in sys.stdin:
         cache.parent.mkdir(exist_ok=True)
         cache.write_text(json.dumps({'models': [
             {'slug': 'model-a', 'service_tiers': [{'id': 'priority', 'name': 'Fast'}]},
-            {'slug': 'model-b', 'additional_speed_tiers': ['fast']},
+            {'slug': 'model-b', 'additional_speed_tiers': ['fast'], 'supported_reasoning_levels': [{'effort': 'high'}]},
             {'slug': 'plain', 'service_tiers': []},
         ]}))
         project = {'provider': 'codex', 'root': str(root)}
@@ -3442,6 +3477,10 @@ for line in sys.stdin:
                     payload = {'confirmed': True, 'text': 'next', 'model': model}
                     if speed:
                         payload['speed'] = speed
+                    if model == 'model-b':
+                        with self.assertRaises(ValueError):
+                            b.submit(None, {**payload, 'thinking': 'invalid'}, project)
+                        payload['thinking'] = 'high'
                     posted = b.submit(None, payload, project)
                     job = b.STATE['jobs'][posted['job_id']]
                     self.assertEqual(job.get('speed'), speed)
@@ -3460,6 +3499,7 @@ for line in sys.stdin:
                 else:
                     self.assertEqual(len(turns), 1)
                     self.assertEqual(turns[0].get('serviceTierForTurn'), expected)
+                    self.assertEqual(turns[0].get('effort'), payload.get('thinking'))
                     self.assertNotIn('serviceTier', turns[0])
             for provider, model, speed in [('codex', 'plain', 'fast'), ('claude', 'default', 'fast'), ('codex', 'default', 'invalid')]:
                 with self.assertRaises(ValueError), b.LOCK:

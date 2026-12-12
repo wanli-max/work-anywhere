@@ -2989,7 +2989,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     return strict?null:fallback;
   }
   // The newest web session that carries on a desktop-app conversation.
-  function latestContinuation(id){let found=null;for(const project of projects)for(const thread of project.threads||[])if(thread.continued_from===id&&(!found||activityTime(thread)>activityTime(found.thread)))found={project,thread};return found}
+  function latestContinuation(id){let found=null;for(const project of projects)for(const thread of project.threads||[])if(thread.continued_from===id&&sourceMachineId(project,thread)===sourceMachineId(selectedProject,selectedThread)&&(!found||activityTime(thread)>activityTime(found.thread)))found={project,thread};return found}
   // Machines of this login, as the cloud last listed them. Each machine keeps its own caches and unread marks;
   // the first machine keeps the old key names, so nothing is lost when a second machine is added.
   let machines=[],currentMachine='',machineEpoch=0;const machineRequests=new Set(),machineNotes=new Map(),machinePayloads=new Map(),machineActivities=new Map();
@@ -3080,16 +3080,16 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   }
   function saveActivity(id=currentMachine){storeActivity(activityStateFor(id),id)}
   const modelPreferences=readActivity('workanywhere-model-drafts');
-  let modelList=null,modelRequest=null;
+  let modelList=null,modelRequest=null,modelsReadAt=0;
   const machineModels=new Map(),machineModelReqs=new Map();
   function modelPreference(key){
-    const draft=modelPreferences[key],current=findThread(key)?.thread.model;
+    const draft=modelPreferences[machineKey(key)],current=findThread(key)?.thread.model;
     if(!draft||typeof draft.model!=='string')return '';
     // Desktop changes win over an older mobile selection; confirmed choices need no override.
     if(current&&(current===draft.model||current!==draft.baseModel)){rememberModel(key,'');return ''}
     return draft.model;
   }
-  function rememberModel(key,value){if(!key)return;if(value)modelPreferences[key]={model:value,baseModel:findThread(key)?.thread.model||null};else delete modelPreferences[key];try{localStorage.setItem('workanywhere-model-drafts',JSON.stringify(modelPreferences))}catch{}}
+  function rememberModel(key,value){if(!key)return;if(value)modelPreferences[machineKey(key)]={model:value,baseModel:findThread(key)?.thread.model||null};else delete modelPreferences[machineKey(key)];try{localStorage.setItem('workanywhere-model-drafts',JSON.stringify(modelPreferences))}catch{}}
   function modelDisplayName(id,name=id){
     const match=/^gpt-([0-9.]+)-(sol|astra|terra|luna)$/i.exec(id||'');
     return match?'GPT-'+match[1]+'-'+match[2][0].toUpperCase()+match[2].slice(1).toLowerCase():name;
@@ -3181,10 +3181,10 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   function loadModels(){
     // The CLI workspace reads the models of the machine on screen, again after each machine switch, as before.
     if(cliBridge()){
-      if(modelList)return Promise.resolve();if(modelRequest)return modelRequest;
+      if(modelList&&Date.now()-modelsReadAt<30000)return Promise.resolve();if(modelRequest)return modelRequest;
       modelRequest=api('/api/codex/models').then(data=>{
         if(!Array.isArray(data.models)||!data.models.length)throw new Error('模型列表为空');
-        modelList=data.models;refreshModelPicker();modelStatus('');
+        modelList=data.models;modelsReadAt=Date.now();refreshModelPicker();modelStatus('');
       }).catch(error=>{if(!error.stale)modelStatus('可选模型暂时无法读取，点击模型名称重试。')}).finally(()=>modelRequest=null);
       return modelRequest;
     }
@@ -3212,7 +3212,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   const effortChoices=readActivity('workanywhere-thinking');
   function effortKey(){return machineKey('thinking:'+selectedThread?.id+':'+$('modelSelect').value)}
   function renderEfforts(){
-    const model=(modelList||[]).find(m=>m.id===$('modelSelect').value),efforts=model?.reasoning_efforts||[],select=$('effortSelect');
+    const model=(modelList||[]).find(m=>m.id===$('modelSelect').value&&(!m.provider||m.provider===selectedThread?.provider)),efforts=model?.reasoning_efforts||[],select=$('effortSelect');
     $('effortControls').hidden=!efforts.length;select.replaceChildren();
     const names={none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'Ultra'};
     for(const effort of efforts)select.add(new Option(names[effort]||effort,effort));
@@ -3221,12 +3221,18 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     for(const effort of efforts){
       const button=document.createElement('button');button.type='button';button.textContent=effort?({xhigh:'XHigh',ultra:'Ultra'}[effort]||effort[0].toUpperCase()+effort.slice(1)):'';
       button.setAttribute('aria-pressed',String(effort===select.value));
-      button.onclick=()=>{select.value=effort;select.dispatchEvent(new Event('change'));renderEfforts()};buttons.append(button);
+      button.onclick=()=>{
+        select.value=effort;select.dispatchEvent(new Event('change'));
+        for(const choice of buttons.children)choice.setAttribute('aria-pressed',String(choice===button));
+        button.focus({preventScroll:true});
+      };
+      buttons.append(button);
     }
   }
   $('effortSelect').onchange=()=>{effortChoices[effortKey()]=$('effortSelect').value;try{localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices))}catch{}};
   function thinkingPayload(request){
-    const model=(modelList||[]).find(m=>m.id===(request.model||findThread(request.threadId)?.thread.model));
+    const provider=request.kind==='new'?projects.find(p=>p.id===request.projectId)?.provider:findThread(request.threadId)?.thread.provider;
+    const model=(modelList||[]).find(m=>m.id===(request.model||findThread(request.threadId)?.thread.model)&&(!m.provider||m.provider===provider));
     const saved=effortChoices[machineKey('thinking:'+request.threadId+':'+model?.id)];
     const value=model?.reasoning_efforts?.includes(saved)?saved:(model?.default_effort||model?.reasoning_efforts?.[0]);
     return model?.reasoning_efforts?.includes(value)?{thinking:value}:{};
@@ -3378,11 +3384,16 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     const thread=selectedThread;
     return Boolean(thread&&cliMode()&&!thread.desktop_only&&!thread.external_active&&(isRunning(thread)||thread.queued_count));
   }
+  function canContinueCodex(){
+    return cliBridge()&&selectedThread?.provider==='codex'&&selectedThread.can_fork_codex===true&&
+      selectedThread.local_open&&!selectedThread.external_active&&!isRunning(selectedThread)&&!selectedThread.queued_count;
+  }
   function refreshComposerMode(){
+    const codexHandoff=canContinueCodex();
     const handoff=Boolean(selectedThread?.desktop_only),terminal=!handoff&&cliMode()&&Boolean(selectedThread?.external_active);
     // While the desktop app works on it, a web session would be a second agent in the same folder.
-    const desktopBusy=handoff&&cliBridge()&&Boolean(selectedThread.external_active),continuation=handoff&&cliBridge()?latestContinuation(selectedThread.id):null;
-    $('handoffNote').classList.toggle('hidden',!handoff);
+    const desktopBusy=handoff&&cliBridge()&&Boolean(selectedThread.external_active),continuation=(handoff||codexHandoff)&&cliBridge()?latestContinuation(selectedThread.id):null;
+    $('handoffNote').classList.toggle('hidden',!handoff&&!codexHandoff);
     const nativeImport=handoff&&cliBridge()&&selectedThread.native_import_available;
     const legacyImport=nativeImport&&continuation&&!continuation.thread.native_import;
     const origin=nativeImport?'这条会话来自 Antigravity 桌面版。':'这条会话在 Antigravity（VS Code）中创建，网页不能直接续接。';
@@ -3390,12 +3401,13 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     if(nativeImport&&!desktopBusy)$('handoffText').textContent=continuation
       ?(legacyImport?'直接发送会继续已有接续。若要从桌面原始完整历史重新开始，请输入下一步，再点「完整导入原会话并发送」；已有接续会保留。':'完整历史已导入，直接发送会继续已有网页 / CLI 会话。')
       :'输入下一步，点「在网页继续」会完整导入原来的历史和工具记录，再继续执行。原桌面记录会保留。';
+    if(codexHandoff)$('handoffText').textContent='原窗口仍开着。可以带着历史在新分支继续，后续消息各自独立。关闭原窗口后也能在原会话继续。';
     $('importFullContinuation').classList.toggle('hidden',!legacyImport||desktopBusy);
     $('importFullContinuation').disabled=directBusy;
     $('openContinuation').classList.toggle('hidden',!continuation);
     $('terminalNote').classList.toggle('hidden',!terminal);
     // An idle window on the computer keeps the conversation as it last saw it, so it needs reopening to see the web's turns.
-    $('localNote').classList.toggle('hidden',handoff||terminal||!cliMode()||!selectedThread?.local_open);
+    $('localNote').classList.toggle('hidden',codexHandoff||handoff||terminal||!cliMode()||!selectedThread?.local_open);
     // Codex will not open a thread another window holds, so the web cannot carry on until it is closed there.
     $('localNote').textContent=selectedThread?.provider==='codex'?'这条 Codex 会话在电脑上的 VS Code 里开着，Codex 不允许两边同时打开同一个会话。请先在电脑上关掉它，再从网页继续。':'这条会话在电脑上的终端或 VS Code 里也开着。在网页上继续聊没问题；回到电脑后请重新打开它，才能看到网页上的对话。';
     // Like the official apps: while a web task runs, an empty box's button stops it; with text it sends into the turn (or
@@ -3404,12 +3416,12 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     // 停止.
     const desktopUi=document.documentElement.classList.contains('desktop-multi');
     const busy=composerBusy(),running=Boolean(selectedThread&&isRunning(selectedThread)&&selectedThread.runtime_phase!=='waiting'),canStop=running&&selectedThread?.can_stop_current===true&&Boolean(selectedThread.interrupt_control),stop=canStop&&!$('reply').value.trim()&&!composerAttachments().length;
-    $('send').disabled=terminal||desktopBusy||directBusy||(!stop&&draftDiskLoads.get(imageDraftKey())==='loading')||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
+    $('send').disabled=terminal||desktopBusy||directBusy||(codexHandoff&&forkBusy)||(!stop&&draftDiskLoads.get(imageDraftKey())==='loading')||composerAttachments().some(image=>!image.data)||(stop&&stopBusy);$('send').dataset.mode=stop?'stop':'';
     $('send').title=desktopBusy?desktopBusyReason:'';
     $('stop').classList.toggle('hidden',!running||stop);$('stop').disabled=stopBusy;
     $('stop').title=canStop?'只停止当前轮次，保留排队消息和草稿':selectedThread?.stop_reason||'当前桥接无法确认中断目标，请同步状态或在原窗口停止';
     $('stop').setAttribute('aria-label',canStop?'停止当前轮次':$('stop').title);
-    $('send').textContent=handoff?(continuation?'继续会话':'在网页继续'):terminal?'终端运行中':stop?'■ 停止':busy&&!desktopUi&&!steersInto(selectedThread)?'排队发送':'发送';
+    $('send').textContent=codexHandoff?(forkBusy?'接续中…':'在网页接续'):handoff?(continuation?'继续会话':'在网页继续'):terminal?'终端运行中':stop?'■ 停止':busy&&!desktopUi&&!steersInto(selectedThread)?'排队发送':'发送';
     $('reply').placeholder=handoff?'输入要接着做的事…':'输入下一步…';
   }
   // In the CLI workspace, short of room in the composer's row, things give way in turn until the model name is whole: text first (the rings'
@@ -3961,7 +3973,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     machineEpoch++;for(const controller of machineRequests)controller.abort();machineRequests.clear();
     currentMachine=id;saveMachineChoice();syncCurrentActivityRef();
     eventStream?.close();eventStream=null;eventThread=null;
-    modelList=machineModels.get(id)||null;modelRequest=null;
+    modelList=machineModels.get(id)||null;modelRequest=null;modelsReadAt=0;
     usageCheckedAt=0;stopUsageRetry();usageRetries=0;usageSaid='';
     const kept=cliBridge()&&usageByMachine.get(usageSlot(id));
     usageData=kept?kept.data:null;usageFailure=kept?kept.failure:null;
@@ -4512,31 +4524,57 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     finally{renameBusy=false;$('renameSave').disabled=false;$('renameCancel').disabled=false}
   };
   let forkBusy=false,forkSource=null;
-  $('forkThread').onclick=()=>{
+  $('forkThread').onclick=()=>openForkDialog(false);
+  function openForkDialog(continuing){
     if(forkBusy||!selectedThread)return;
-    forkSource={id:selectedThread.id,machine:currentMachine};
+    forkSource={id:selectedThread.id,machine:currentMachine,continuing};
+    $('forkConfirmTitle').textContent=continuing?'在网页接续 Codex？':'分叉会话？';
+    $('forkConfirm').textContent=continuing?'创建并打开':'确认分叉';
     $('forkConfirmDescription').textContent='保留「'+(selectedThread.title||'当前会话')+'」的历史，创建一条独立的新会话。原会话会保留，不会自动发送指令。';
-    $('forkTitleInput').value=(selectedThread.title||'新会话').slice(0,200);
+    if(continuing)$('forkConfirmDescription').textContent='新分支会保留已完成的对话历史。之后的消息不会写回原窗口。文字草稿会复制过来，不会自动发送，附件留在原会话。';
+    $('forkTitleInput').value=((continuing?'接续 · ':'')+(selectedThread.title||'新会话')).slice(0,200);
     $('forkConfirmDialog').showModal();$('forkConfirmDialog').focus({preventScroll:true});
   };
   $('forkCancel').onclick=()=>{$('forkConfirmDialog').close();forkSource=null};
   $('forkConfirm').onclick=async()=>{
     if(!forkSource||forkSource.id!==selectedThread?.id||forkSource.machine!==currentMachine){$('forkConfirmDialog').close();return}
     const forkTitle=$('forkTitleInput').value.trim();if(!forkTitle){$('forkTitleInput').reportValidity();return}
+    const continuing=forkSource.continuing;
     $('forkConfirmDialog').close();forkSource=null;
     if(forkBusy||!selectedThread)return;
+    if(continuing&&!canContinueCodex()){composeError('原会话状态已变化，请确认后重试');return}
     const source=selectedThread.id,machine=currentMachine,epoch=machineEpoch,button=$('forkThread');
-    forkBusy=true;button.disabled=true;button.setAttribute('aria-busy','true');composeError('');
+    forkBusy=true;button.disabled=true;button.setAttribute('aria-busy','true');composeError('');refreshComposerMode();
     try{
       const result=await api('/api/codex/threads/'+source+'/fork',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:forkTitle})});
       if(!result.thread_id)throw new Error('未收到新会话编号，请刷新会话列表确认');
       if(epoch!==machineEpoch)return;
       await loadProjects(true);
-      const found=findThread(result.thread_id);
-      if(found&&selectedThread?.id===source){if(result.title)found.thread.title=result.title;await openThread(found.project,found.thread);if(result.warning)composeError(result.warning)}
+      if(epoch!==machineEpoch)return;
+      const found=findThread(result.thread_id,machine);
+      if(found&&selectedThread?.id===source){
+        if(result.title)found.thread.title=result.title;
+        if(continuing){
+          const key=accountPreferencesUser+'|'+machine+'|'+result.thread_id;
+          if(!closedThreadDrafts.has(key))closedThreadDrafts.set(key,$('reply').value);
+          const chosen=modelPreference(source);
+          if(chosen)rememberModel(result.thread_id,chosen);
+          const model=chosen||selectedThread.model;
+          const effort=effortChoices[machineKey('thinking:'+source+':'+model)];
+          if(effort)effortChoices[machineKey('thinking:'+result.thread_id+':'+model)]=effort;
+          permissionChoices[result.thread_id]=currentPermission();
+          try{
+            localStorage.setItem('workanywhere-permissions',JSON.stringify(permissionChoices));
+            if(effort)localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices));
+          }catch{}
+        }
+        await openThread(found.project,found.thread);
+        if(result.warning)composeError(result.warning);
+      }
       else if(!found)composeError('分叉已创建，请刷新会话列表查看。');
-    }catch(error){composeError('分叉会话：'+error.message)}
-    finally{forkBusy=false;button.disabled=false;button.removeAttribute('aria-busy')}
+    }catch(error){
+      if(epoch===machineEpoch&&selectedThread?.id===source){composeError('分叉会话：'+error.message);if(continuing)queueSync({projects:true})}
+    }finally{forkBusy=false;button.disabled=false;button.removeAttribute('aria-busy');refreshComposerMode()}
   };
   let deleteBusy=false,deleteSource=null;
   $('deleteThread').onclick=()=>{
@@ -5551,7 +5589,7 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     void submitDirect($('importFullContinuation'),composeError,'immediate');
   };
   $('openContinuation').onclick=()=>{const found=selectedThread&&latestContinuation(selectedThread.id);if(found)void openThread(found.project,found.thread)};
-  $('send').onclick=()=>{cancelRewrite();if($('send').dataset.mode==='stop'){void stopTask();return}if(draftDiskLoads.get(imageDraftKey())==='loading'){composeError('附件草稿仍在恢复，请稍候再发送');return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
+  $('send').onclick=()=>{cancelRewrite();if(canContinueCodex()){openForkDialog(true);return}if($('send').dataset.mode==='stop'){void stopTask();return}if(draftDiskLoads.get(imageDraftKey())==='loading'){composeError('附件草稿仍在恢复，请稍候再发送');return}if(!composerAttachments().length&&handleSlashSubmit())return;if(!selectedThread||(!$('reply').value.trim()&&!composerAttachments().length)){if(cliMode()){$('reply').focus();return}alert('请先输入任务');return}pending=selectedThread.desktop_only?{kind:'new',projectId:selectedProject.id,projectName:selectedProject.name,title:selectedThread.title,continueFrom:selectedThread.id,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]}:{kind:'reply',threadId:selectedThread.id,projectName:selectedProject.name,title:selectedThread.title,text:$('reply').value,images:composerImages().map(snapshotComposerAttachment),files:composerFiles().map(snapshotComposerAttachment),imageKey:imageDraftKey(),model:$('modelSelect').value,mentions:[...attachedMentions]};if(fastMode()){const mode=cliBridge()?(pending.kind==='new'?'immediate':cliReplyMode()):(pending.kind==='new'?'immediate':!composerBusy()?'immediate':(fastDelivery()==='immediate'&&selectedThread.provider!=='gemini')?'immediate':'queue');void submitDirect($('send'),composeError,mode)}else showConfirmation()};
   function showConfirmation(){
     cancelRewrite();rewriteError('');
     $('confirmTarget').textContent=pending.kind==='new'?(pending.continueFrom?'新会话 · 接续「'+pending.title+'」':'新会话 · '+pending.projectName):'当前会话 · '+pending.title;
