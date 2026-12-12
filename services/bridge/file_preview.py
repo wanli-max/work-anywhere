@@ -16,7 +16,7 @@ PRIVATE_PARTS = {'.git', '.ssh', '.codex', '.aws', '.config', '.azure', '.gnupg'
 def normalize_markdown_links(text):
     """Repair local Markdown links with spaces/backslashes; preserve code and web URLs."""
     suffixes = '|'.join(re.escape(suffix[1:]) for suffix in sorted(TEXT_SUFFIXES, key=len, reverse=True))
-    pattern = re.compile(r'(\[[^\]\r\n]+\])\(([^<\r\n]*?\.(?:' + suffixes + r')(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?)\)', re.I)
+    pattern = re.compile(r'(\[[^\]\r\n]*\])\(((?:(?!\]\()[^<\r\n])*?\.(?:png|jpe?g|gif|webp|' + suffixes + r')(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?)\)', re.I)
 
     def replace(match):
         path = match[2].strip()
@@ -24,9 +24,8 @@ def normalize_markdown_links(text):
             return match[0]
         return match[1] + '(' + quote(path.replace('\\', '/'), safe='/:#%._~-') + ')'
 
-    image_pattern = re.compile(r'(!\[[^\]\r\n]*\])\(([^<\r\n]*?\.(?:png|jpe?g|gif|webp))\)', re.I)
     parts = re.split(r'(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)', text)
-    return ''.join(part if index % 2 else image_pattern.sub(replace, pattern.sub(replace, part)) for index, part in enumerate(parts))
+    return ''.join(part if index % 2 else pattern.sub(replace, part) for index, part in enumerate(parts))
 
 
 def normalize_message_links(value):

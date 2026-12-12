@@ -1025,7 +1025,8 @@ html[data-theme="orange"] #recentTasks .thread.active{background:#f0d8c8;color:#
 @media(max-width:700px){
   .cli-mode:not(.desktop-multi) .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}.cli-mode:not(.desktop-multi) .chat-title-line .fork-thread svg{width:20px;height:20px}
   .cli-mode:not(.desktop-multi) .chat-head{height:auto;min-height:72px;padding-top:6px;padding-bottom:6px}
-  .cli-mode:not(.desktop-multi) .chat-title-line{flex-wrap:wrap;gap:4px}.cli-mode:not(.desktop-multi) .chat-title-line .chat-title{flex:1 0 100%;width:100%}
+  .cli-mode:not(.desktop-multi) .chat-title-line{gap:4px}
+  .cli-mode:not(.desktop-multi) .chat-title-line .chat-title{display:block;white-space:nowrap}
   .cli-mode:not(.desktop-multi) #runningSummary{width:44px;min-width:44px;max-width:44px;min-height:44px;padding:8px;justify-content:center}.cli-mode:not(.desktop-multi) #runningLabel{display:none}
   #draftActionsDialog{position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;border-radius:24px 24px 0 0;padding:20px 20px max(20px,env(safe-area-inset-bottom))}
 }
@@ -1334,6 +1335,8 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
 .quick-chat-wrap:not(.is-expanded) .quick-composer{display:none}
 .quick-chat-wrap.is-expanded .quick-chat-bar{min-height:28px;padding:0 4px 4px 10px;border-color:transparent;background:transparent;border-radius:0;font-size:12px;color:var(--muted)}
 .quick-chat-wrap.is-expanded .quick-chat-bar-icon{transform:rotate(180deg)}
+#filePreviewBody img{display:block;margin:auto;max-height:62dvh;object-fit:contain}
+#filePreviewBody img[hidden]{display:none}
 /* Inline PDF preview inside filePreviewDialog and message attachments */
 .pdf-preview-bar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
 .pdf-preview-bar a{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 12px;border-radius:999px;font-size:12.5px;text-decoration:none}
@@ -1834,11 +1837,20 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     };
     const originalValidate=markdown.validateLink.bind(markdown);
     markdown.validateLink=url=>localTextPath(url)!==null||originalValidate(url);
-    markdown.renderer.rules.link_open=(tokens,index,options,env,self)=>{const token=tokens[index],path=localTextPath(token.attrGet('href')||'');if(path!==null){token.attrSet('data-preview-path',path);token.attrSet('href','#file-preview')}else{token.attrSet('target','_blank');token.attrSet('rel','noopener noreferrer')}return linkOpen(tokens,index,options,env,self)};
+    markdown.renderer.rules.link_open=(tokens,index,options,env,self)=>{
+      const token=tokens[index],href=token.attrGet('href')||'',path=localTextPath(href);
+      if(path!==null){
+        token.attrSet('data-preview-path',path);token.attrSet('href','#file-preview');
+        if(isImagePath(path))token.attrSet('data-local-image-href',href);
+      }else{token.attrSet('target','_blank');token.attrSet('rel','noopener noreferrer')}
+      return linkOpen(tokens,index,options,env,self);
+    };
   }
+  function isImagePath(path){return /\.(?:png|jpe?g|gif|webp)$/i.test(path)}
   function localTextPath(url){
     if(!url||url.startsWith('#')||/^(https?:|mailto:|javascript:|data:|codex:)/i.test(url))return null;
     let path;
+    const bare=url.split(/[?#]/,1)[0];if(isImagePath(bare))url=bare;
     try{if(/^file:/i.test(url)){const u=new URL(url);if(u.hostname&&u.hostname!=='localhost')return null;path=decodeURIComponent(u.pathname).replace(/^\/([a-z]:)/i,'$1')}else path=decodeURIComponent(url)}catch{return null}
     if(/^[a-z][a-z0-9+.-]*:/i.test(path)&&! /^[a-z]:[\\/]/i.test(path))return null;
     return path.replace(/#L\d+(?:C\d+)?$/,'');
@@ -1865,6 +1877,19 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     const fname=path.split(/[\\/]/).pop()||'文件';title.textContent=fname;body.textContent='正在读取文件…';if(!dialog.open)dialog.showModal();
     if(!selectedThread){body.textContent='请先打开对应会话';return}
     const source={thread:selectedThread.id,machine:currentMachine};
+    if(isImagePath(path)){
+      const node=link.closest('.bubble');
+      source.machine=threadMachineOf(source.thread)||machines[0]?.id||'';
+      if((node?._assetThread&&node._assetThread!==source.thread)||(node?._assetMachine&&node._assetMachine!==source.machine)){
+        body.textContent='已切换会话或机器，请关闭后重新打开链接';return;
+      }
+      const img=document.createElement('img');
+      img.alt=fname;img.dataset.localImagePath=path;
+      try{img.dataset.localImageHref=decodeURIComponent(link.dataset.localImageHref||'')}catch{}
+      body.replaceChildren(img);
+      loadLocalImage(img,{...source,messageId:node?.dataset.messageId,streaming:node?.classList.contains('streaming'),preview:true});
+      return;
+    }
     if(/\.pdf$/i.test(path)){
       const pdfInline=machineUrl('/api/codex/threads/'+encodeURIComponent(source.thread)+'/pdf?path='+encodeURIComponent(path),source.machine);
       const pdfDown=pdfInline+(pdfInline.includes('?')?'&':'?')+'download=1';
@@ -2577,43 +2602,48 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   }
   function hydrateLocalImages(node){
     if(node.dataset.role!=='assistant'||!node._assetThread)return;
-    const thread=node._assetThread,machine=node._assetMachine;
-    for(const img of node.querySelectorAll('img[data-local-image-path]')){
-      const shared=String(machine||'').startsWith('team-'),messageId=node.dataset.messageId;
-      const identity=JSON.stringify([thread,machine,messageId,node.classList.contains('streaming'),img.dataset.localImagePath,img.dataset.localImageHref]);
-      if(img._localIdentity===identity)continue;
-      img._localIdentity=identity;img._imageState?.remove();
-      const status=document.createElement('span'),retry=document.createElement('button'),state=document.createElement('span');
-      state.className='message-asset-state';state.append(status,retry);img.after(state);img._imageState=state;
-      img.style.maxWidth='100%';img.style.height='auto';img.loading='lazy';img.decoding='async';
-      retry.type='button';retry.textContent='重试图片';
-      const path=img.dataset.localImagePath;
-      if(!path||/^\/\/(?![a-z]:)/i.test(path)||/^\/(?:api|assets)(?:\/|$)/i.test(path)){
-        img.hidden=true;status.textContent='此图片链接不可直接读取';retry.hidden=true;continue;
-      }
-      if(shared&&(!messageId||node.classList.contains('streaming')||!img.dataset.localImageHref)){
-        img.hidden=true;status.textContent='等待原消息图片关联';retry.hidden=true;continue;
-      }
-      const query=shared?'message_id='+encodeURIComponent(messageId)+'&image_href='+encodeURIComponent(img.dataset.localImageHref):'path='+encodeURIComponent(path);
-      const url=machineUrl('/api/codex/threads/'+encodeURIComponent(thread)+'/image?'+query,machine);
-      let attempt=0;
-      const current=version=>img.isConnected&&img._localIdentity===identity&&attempt===version;
-      function load(){
-        const version=++attempt;status.textContent='图片加载中…';retry.hidden=true;img.hidden=false;
-        img.onload=()=>{if(!current(version))return;status.textContent='';if(stickToBottom)scrollToBottom(false)};
-        img.onerror=async()=>{
-          if(!current(version))return;img.hidden=true;status.textContent='图片暂不可用';retry.hidden=false;
-          try{const response=await fetch(url,{credentials:'same-origin',cache:'no-store'});
-            let reason='图片无法解码，请检查文件';
-            if(!response.ok){const type=response.headers.get('content-type')||'';const data=type.includes('application/json')?await response.json():null;reason=data?.error||({401:'请登录后重试',403:'没有权限读取此图片',404:'图片不存在或已移动',503:'设备离线或图片暂不可读取'})[response.status]||'图片暂不可用'}
-            else await response.body?.cancel();
-            if(current(version))status.textContent=reason;
-          }catch{if(current(version))status.textContent='网络不可用，请重试'}
-        };
-        img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now();
-      }
-      retry.onclick=load;load();
+    const source={thread:node._assetThread,machine:node._assetMachine,messageId:node.dataset.messageId,streaming:node.classList.contains('streaming')};
+    for(const img of node.querySelectorAll('img[data-local-image-path]'))loadLocalImage(img,source);
+  }
+  function loadLocalImage(img,{thread,machine,messageId,streaming,preview=false}){
+    const shared=String(machine||'').startsWith('team-');
+    const identity=JSON.stringify([thread,machine,messageId,streaming,img.dataset.localImagePath,img.dataset.localImageHref]);
+    if(img._localIdentity===identity)return;
+    img._localIdentity=identity;img._imageState?.remove();
+    const status=document.createElement('span'),retry=document.createElement('button'),state=document.createElement('span');
+    state.className='message-asset-state';state.append(status,retry);img.after(state);img._imageState=state;
+    img.style.maxWidth='100%';img.style.height='auto';img.loading=preview?'eager':'lazy';img.decoding='async';
+    retry.type='button';retry.textContent='重试图片';
+    const path=img.dataset.localImagePath;
+    if(!path||/^\/\/(?![a-z]:)/i.test(path)||/^\/(?:api|assets)(?:\/|$)/i.test(path)){
+      img.hidden=true;status.textContent='此图片链接不可直接读取';retry.hidden=true;return;
     }
+    if(shared&&(!messageId||streaming||!img.dataset.localImageHref)){
+      img.hidden=true;status.textContent='等待原消息图片关联';retry.hidden=true;return;
+    }
+    const query=shared?'message_id='+encodeURIComponent(messageId)+'&image_href='+encodeURIComponent(img.dataset.localImageHref):'path='+encodeURIComponent(path);
+    const url=machineUrl('/api/codex/threads/'+encodeURIComponent(thread)+'/image?'+query,machine);
+    let attempt=0;
+    const current=version=>img.isConnected&&img._localIdentity===identity&&attempt===version;
+    function load(){
+      const version=++attempt;status.textContent='图片加载中…';retry.hidden=true;img.hidden=false;
+      img.onload=()=>{if(!current(version))return;status.textContent='';if(!preview&&stickToBottom)scrollToBottom(false)};
+      img.onerror=async()=>{
+        if(!current(version))return;img.hidden=true;status.textContent='图片暂不可用';retry.hidden=false;
+        try{const response=await fetch(url,{credentials:'same-origin',cache:'no-store'});
+          let reason='图片无法解码，请检查文件';
+          if(!response.ok){
+            const type=response.headers.get('content-type')||'';
+            const data=type.includes('application/json')?await response.json():null;
+            const fallback={401:'请登录后重试',403:'没有权限读取此图片',404:'图片不存在或已移动',503:'设备离线或图片暂不可读取'};
+            reason=data?.error==='Not found'?'当前设备未提供图片预览，请更新桥接程序':data?.error||fallback[response.status]||'图片暂不可用';
+          }else await response.body?.cancel();
+          if(current(version))status.textContent=reason;
+        }catch{if(current(version))status.textContent='网络不可用，请重试'}
+      };
+      img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now();
+    }
+    retry.onclick=load;load();
   }
   function setBubbleAttachments(node,assets,threadId=selectedThread?.id||jobThreadId,machine=currentMachine){
     machine=machine||machines[0]?.id||'';
@@ -4444,6 +4474,24 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
   }
   function showActivityPopup(){renderActivityPopup();$('activityDialog').showModal();$('activityDialog').focus({preventScroll:true})}
 
+  function persistRenamedThread({id,machine},title){
+    // A reload can restore either snapshot before the updated projects response arrives.
+    try{
+      const key=machineKey('workanywhere-swr-projects',machine);
+      const snapshot=JSON.parse(localStorage.getItem(key)||'null');
+      for(const project of snapshot?.projects||[]){
+        const thread=project.threads?.find(t=>t.id===id);
+        if(thread){thread.title=title;localStorage.setItem(key,JSON.stringify(snapshot));break}
+      }
+    }catch{}
+    try{
+      const key=machineKey('workanywhere-swr-thread',machine);
+      const snapshot=JSON.parse(localStorage.getItem(key)||'null');
+      if(snapshot?.thread?.id===id&&snapshot.cacheMachine===machine&&snapshot.cacheUser===accountPreferencesUser){
+        snapshot.thread.title=title;localStorage.setItem(key,JSON.stringify(snapshot));
+      }
+    }catch{}
+  }
   let renameSource=null,renameBusy=false;
   $('renameThread').onclick=()=>{if(!selectedThread||renameBusy)return;renameSource={id:selectedThread.id,machine:currentMachine};$('renameInput').value=selectedThread.title||'';$('renameError').textContent='';$('renameDialog').showModal();$('renameDialog').focus({preventScroll:true})};
   $('renameCancel').onclick=()=>{$('renameDialog').close();renameSource=null};
@@ -4452,7 +4500,13 @@ html[data-theme="gemini-dark"] .provider-switch.machine-switch button.machine-pi
     renameBusy=true;$('renameSave').disabled=true;$('renameCancel').disabled=true;
     try{
       await api('/api/codex/threads/'+source.id+'/rename',{machine:source.machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})});
-      if(currentMachine===source.machine){const found=findThread(source.id);if(found)found.thread.title=title;if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}renderSidebar();queueSync({projects:true})}
+      if(currentMachine===source.machine){
+        persistRenamedThread(source,title);
+        const found=findThread(source.id,source.machine);
+        if(found)found.thread.title=title;
+        if(selectedThread?.id===source.id){selectedThread.title=title;$('threadTitle').textContent=title}
+        renderSidebar();queueSync({projects:true});
+      }
       $('renameDialog').close();
     }catch(error){$('renameError').textContent=error.message}
     finally{renameBusy=false;$('renameSave').disabled=false;$('renameCancel').disabled=false}

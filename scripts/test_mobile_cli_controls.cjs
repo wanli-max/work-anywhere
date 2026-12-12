@@ -72,6 +72,15 @@ const model={codex:['gpt-5.5','GPT-5.5'],claude:['claude-opus-4-6','Claude Opus 
    await page.waitForFunction(()=>document.querySelector('#reply').nextElementSibling.hasAttribute('data-compact'));
    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
    const r=await layout(page);assert.equal(r.compact,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.cut,false,provider+' model at '+width);assert(r.titleWidth>=60,JSON.stringify({provider,desktop,width,r}));assert.deepEqual(r.overlaps,[],JSON.stringify({provider,desktop,width,r}));assert.equal(r.inside,true,JSON.stringify({provider,desktop,width,r}));assert.equal(r.overflow,false);
+   if(!desktop){
+    const header=await page.evaluate(()=>{
+     const title=document.getElementById('threadTitle'),rename=document.getElementById('renameThread');
+     const a=title.getBoundingClientRect(),b=rename.getBoundingClientRect();
+     return {offset:Math.abs(a.y+a.height/2-b.y-b.height/2),gap:b.left-a.right,whiteSpace:getComputedStyle(title).whiteSpace,overflow:getComputedStyle(title).textOverflow};
+    });
+    assert(header.offset<1&&header.gap>=0,JSON.stringify({provider,width,header}));
+    assert.equal(header.whiteSpace,'nowrap');assert.equal(header.overflow,'ellipsis');
+   }
    assert(r.hits.every(h=>h.w>=43.5&&h.h>=43.5),JSON.stringify(r.hits));
    assert.equal(await page.locator('#clear').isVisible(),false);
    assert.equal(await page.locator('#rewriteDraft').isVisible(),false);

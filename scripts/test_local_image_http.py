@@ -100,6 +100,10 @@ class LocalImageHTTPTests(unittest.TestCase):
 
     def test_only_explicit_markdown_images_repaired_outside_code(self):
         text = '![图](测试 image.png) `![图](测试 image.png)` ordinary 测试 image.png'
+        self.assertEqual(normalize_markdown_links('[下载](测试 image.PNG) `[代码](测试 image.PNG)`'),
+                         '[下载](%E6%B5%8B%E8%AF%95%20image.PNG) `[代码](测试 image.PNG)`')
+        self.assertEqual(normalize_markdown_links('[网页](https://example.com) [图](x [1].png)'),
+                         '[网页](https://example.com) [图](x%20%5B1%5D.png)')
         result = normalize_markdown_links(text)
         self.assertIn('![图](%E6%B5%8B%E8%AF%95%20image.png)', result)
         self.assertIn('`![图](测试 image.png)` ordinary 测试 image.png', result)
@@ -146,11 +150,12 @@ def browser_fixture(long_history=False):
         case.setUp()
         root = Path(case.b.STATE['threads'][case.thread]['cwd'])
         picture = root / '测试 image.png';picture.write_bytes(fixture.checkerboard_png())
+        (root / '原图 01.PNG').write_bytes(fixture.checkerboard_png())
         native = root / 'local-image-native.jsonl'
         rows = [
             {'uuid': 'image-user', 'type':'user', 'message':{'content':'ordinary 测试 image.png'}},
             {'uuid': 'image-assistant', 'parentUuid':'image-user', 'type':'assistant', 'message':{'content':[
-                {'type':'text','text':'![合成图](测试 image.png)\n![缺失](missing.png)\n`![代码](code.png)`'}]}}]
+                {'type':'text','text':'![合成图](测试 image.png)\n![缺失](missing.png)\n[查看原图](原图 01.PNG) [已移走的图](gone.webp)\n`![代码](code.png)`'}]}}]
         if long_history:
             rows = []
             for index in range(80):
