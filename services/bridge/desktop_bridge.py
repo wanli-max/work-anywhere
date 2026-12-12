@@ -871,6 +871,9 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                 if ev.get("method") and "id" in ev:
                     # Server requests must never collide with our RPC IDs or be
                     # silently approved. Retain a bounded owner-local inbox.
+                    request_thread = (ev.get("params") or {}).get("threadId")
+                    if request_thread != thread_id:
+                        continue
                     requests = runner.setdefault("requests", [])
                     if len(requests) >= 32:
                         runner["error"] = "Native approval inbox full; local handling required"
@@ -921,7 +924,14 @@ def start_goal_runner(thread_id: str, cwd: str, prompt_text: str, model: str | N
                 event_thread = params.get("threadId") or (params.get("turn") or {}).get("threadId")
                 if event_thread is not None and event_thread != thread_id:
                     continue
-                if method == "thread/goal/updated":
+                if method == "serverRequest/resolved":
+                    request_id = params.get("requestId")
+                    if event_thread == thread_id and type(request_id) in (int, str):
+                        runner["requests"] = [request for request in runner.get("requests", [])
+                                              if not (type(request.get("id")) is type(request_id)
+                                                      and request.get("id") == request_id)]
+                        PROJECTS_SNAPSHOT_AT = 0.0
+                elif method == "thread/goal/updated":
                     g = codex_native.normalize_goal(params.get("goal"))
                     PROJECTS_SNAPSHOT_AT = 0.0
                     if g and g.get("status") != "active":

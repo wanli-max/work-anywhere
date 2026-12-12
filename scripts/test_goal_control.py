@@ -264,6 +264,8 @@ for line in sys.stdin:
  elif m=='thread/goal/clear':goal=None;result={'cleared':True}
  elif m=='turn/start':starts+=1;result={'turn':{'id':'turn-'+str(starts)}}
  elif m=='test/complete':emit({'method':'turn/completed','params':{'threadId':p['threadId'],'turn':{'id':'turn-'+str(starts),'status':'completed'}}})
+ elif m=='test/request':emit({'id':p['id'],'method':'item/commandExecution/requestApproval','params':{'threadId':p['threadId']}})
+ elif m=='test/resolved':emit({'method':'serverRequest/resolved','params':{'threadId':p['threadId'],'requestId':p['id']}})
  elif m=='test/stats':result={'starts':starts}
  if 'id' in r:emit({'id':r['id'],'result':result})
 '''
@@ -295,6 +297,26 @@ for line in sys.stdin:
             wait_for(lambda: runner.get('turn_id') is None)
             self.assertIsNone(proc.poll())
             self.assertEqual(self.post({'objective': 'explicit restore', 'status': 'paused'})[0], 200)
+            self.assertEqual(session.call('test/stats', {})['starts'], 1)
+            # Resolved approvals must stop blocking controls and free the inbox.
+            for request_id in range(35):
+                session.call('test/request', {'threadId': desktop_fixture.THREAD, 'id': request_id})
+                wait_for(lambda: bool(runner.get('requests')))
+                session.call('test/resolved', {'threadId': desktop_fixture.THREAD, 'id': request_id})
+                wait_for(lambda: not runner.get('requests'))
+            session.call('test/request', {'threadId': desktop_fixture.THREAD, 'id': 99})
+            wait_for(lambda: len(runner.get('requests', [])) == 1)
+            session.call('test/resolved', {'threadId': desktop_fixture.OTHER, 'id': 99})
+            session.call('test/resolved', {'threadId': desktop_fixture.THREAD, 'id': '99'})
+            # A subsequent own-thread marker proves earlier events were processed.
+            session.call('test/request', {'threadId': desktop_fixture.THREAD, 'id': 'marker'})
+            wait_for(lambda: len(runner.get('requests', [])) == 2)
+            self.assertEqual([r['id'] for r in runner['requests']], [99, 'marker'])
+            session.call('test/resolved', {'threadId': desktop_fixture.THREAD, 'id': 99})
+            session.call('test/resolved', {'threadId': desktop_fixture.THREAD, 'id': 'marker'})
+            wait_for(lambda: not runner.get('requests'))
+            self.assertTrue(session.connected)
+            self.assertTrue(runner['ready'])
             self.assertEqual(session.call('test/stats', {})['starts'], 1)
             launch.assert_called_once()
 
