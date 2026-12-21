@@ -5541,7 +5541,7 @@ const uiText = initLanguage({
       const machine=options.machine===undefined?currentMachine:options.machine;
       const data=path==='/api/preferences'?paneBootstrap.preferences:
         path==='/api/codex/projects'&&normalizeSourceMachine(machine)===paneBootstrap.target.machine?paneBootstrap.catalog:null;
-      if(data){paneBootReads.add(path);return structuredClone(data)}
+      if(data){paneBootReads.add(path);return data}
     }
     // Bound read requests so a lost connection cannot leave a sync lane busy.
     // Submissions are never retried automatically: they may already be accepted.
@@ -5647,7 +5647,7 @@ const uiText = initLanguage({
     for(const id of workspaceTools){const button=document.createElement('button');button.type='button';button.dataset.provider=id;button.setAttribute('aria-pressed',String(id===newTool));button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+providerIcons[id]+'</svg>';const label=document.createElement('span');label.textContent=providerNames[id];button.append(label);button.onclick=()=>{if(newTool===id)return;newTool=id;newError('');fillNewDialog()};bar.append(button)}
   }
   function machineForProvider(provider){
-    const ids=activeMachineIds();
+    const ids=paneHost?[currentMachine]:activeMachineIds();
     const supports=d=>Boolean(d&&(d.providers?.some(p=>p.id===provider&&p.ready)||(!d.providers&&(d.provider||'codex')===provider)));
     if(supports(machinePayloads.get(currentMachine)?.data))return currentMachine;
     for(const id of ids)if(supports(machinePayloads.get(id)?.data))return id;
@@ -7147,7 +7147,7 @@ const uiText = initLanguage({
       }).catch(error=>{if(!error.stale&&epoch===machineEpoch)modelStatus(uiText('可选模型暂时无法读取，点击模型名称重试。'))}).finally(()=>modelRequest=null);
       return modelRequest;
     }
-    const ids=activeMachineIds();
+    const ids=paneHost?[currentMachine]:activeMachineIds();
     const missing=ids.filter(id=>!machineModels.has(id)||Date.now()-(machineModelsReadAt.get(id)||0)>=30000);
     if(modelList&&!missing.length)return Promise.resolve();
     if(modelRequest)return modelRequest;
@@ -8201,6 +8201,7 @@ const uiText = initLanguage({
     }
   }
   function renderSidebar(){
+    if(paneHost)return;
     const nav=$('projects'),prevScroll=nav.scrollTop||0,query=$('sessionSearch').value.trim().toLowerCase();
     const fragment=document.createDocumentFragment();
     const entries=visibleThreadEntries();
@@ -8838,6 +8839,7 @@ const uiText = initLanguage({
     await loadProjects(false);void loadModels();void loadCapabilities(false);void pollOtherMachines();
   }
   function renderMachineSwitch(){
+    if(paneHost)return;
     const row=$('machineRow'),bar=$('machineSwitch');
     const list=multiMachine()?machines:(machines.length?machines:[{id:'',label:projectDeviceLabel||uiText('这台电脑')}]);
     row.classList.toggle('hidden',!list.length);
@@ -8990,8 +8992,7 @@ const uiText = initLanguage({
   setInterval(()=>void pollOtherMachines(),60000);
   async function loadProjects(background=false){
     if(authRedirecting||projectBusy||(background&&document.hidden))return;
-    void loadUsage(!background);
-    void syncSidebar();
+    if(!paneHost){void loadUsage(!background);void syncSidebar()}
     projectBusy=true;
     const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch;
     const pinRevision=pinTurn,projectPinRevision=projectPinTurn;
@@ -9001,7 +9002,7 @@ const uiText = initLanguage({
       // The CLI workspace reads the one machine on screen as its own request, so a machine switch drops the answer; the desktop
       // workspace reads every machine picked. Until the page knows which workspace this is (a first visit), it reads the
       // machine on screen the CLI way, and its answer tells.
-      const cli=cliBridge(),single=oneMachineAtATime(),ids=single?[currentMachine]:activeMachineIds();
+      const cli=cliBridge(),single=Boolean(paneHost)||oneMachineAtATime(),ids=single?[currentMachine]:activeMachineIds();
       let pendingMulti=ids.length;
       const results=await Promise.allSettled(ids.map(id=>readMachineProjects(id,single?'current':'selected').then(res=>{
         pendingMulti--;
@@ -9073,7 +9074,7 @@ const uiText = initLanguage({
             if([applyArchived(res.reason?.data?.archived_projects),mergePins(res.reason?.data?.pinned_threads)].some(Boolean)){persistArchived();if(projects.length)redrawArchive()}
           }
         }
-        const afterIds=activeMachineIds().filter(id=>!ids.includes(id));
+        const afterIds=paneHost?[]:activeMachineIds().filter(id=>!ids.includes(id));
         if(afterIds.length){
           const extra=await Promise.allSettled(afterIds.map(id=>readMachineProjects(id,'selected')));
           for(let i=0;i<afterIds.length;i++){
@@ -10344,8 +10345,8 @@ const uiText = initLanguage({
       if(previousAttachmentUser!==data.user)layoutSettings();
       if(previousAttachmentUser!==data.user)loadMessageAvatar();
       void syncMessageAvatar();
-      renderFeishuShortcut();restorePendingPreferences(data.user);
-      void syncSidebar();
+      if(!paneHost)renderFeishuShortcut();restorePendingPreferences(data.user);
+      if(!paneHost)void syncSidebar();
       if(previousAttachmentUser&&previousAttachmentUser!==data.user){
         // A confirmed identity change retires the visible history and its async work.
         if(selectedThread)closedThreadDrafts.set(previousAttachmentUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);
@@ -12364,7 +12365,7 @@ const uiText = initLanguage({
     const provider=quickProvider(),machine=machineForProvider(provider);
     if(webModel(provider,machine))setManualModel(provider,machine,null,id);
     else try{if(id){localStorage.setItem(quickModelStorageKey(provider,machine),id);localStorage.setItem(quickModelStorageKey(provider),id)}}catch{}
-    syncQuickModelUI();
+    if(!paneHost)syncQuickModelUI();
   }
   function quickModelMenuOpen(){return !$('quickModelMenu').classList.contains('hidden')}
   function quickThinkingKey(model){return 'workanywhere-quick-thinking:'+machineForProvider('codex')+':'+model}
@@ -13386,10 +13387,15 @@ const uiText = initLanguage({
   initialAccount.then(()=>{
     // Never select the saved account or device before the server has confirmed it.
     // A user navigating during startup keeps their current selection and draft.
-    threadDbLoaded=loadStoredThreads();
+    threadDbLoaded=paneHost?Promise.resolve():loadStoredThreads();
     if(authRedirecting||machineEpoch!==bootMachineEpoch)return;
     if(paneBootstrap?.history&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
-      threadCache.set(paneBootstrap.target.id,structuredClone(paneBootstrap.history));
+      threadCache.set(paneBootstrap.target.id,paneBootstrap.history);
+    }
+    if(paneBootstrap?.models?.length&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+      const m=paneBootstrap.target.machine;
+      machineModels.set(m,paneBootstrap.models);machineModelsReadAt.set(m,Date.now());
+      if(normalizeSourceMachine(currentMachine)===m){modelList=paneBootstrap.models;modelsReadAt=Date.now()}
     }
     if(!paneHost&&!selectedThread){
       hydrateFromCache();
@@ -13417,10 +13423,10 @@ const uiText = initLanguage({
   if(!paneHost&&location.hash==='#settings')queueMicrotask(()=>{
     if(location.hash==='#settings'&&!preferencesPage.open)$('settingsButton').click();
   });
-  if(paneHost)Promise.all([initialProjects,initialAccount]).then(()=>{connectChatPane();if(paneBootstrap)queueSync({projects:true})});
+  if(paneHost)Promise.all([initialProjects,initialAccount]).then(()=>{connectChatPane()});
   else initialProjects.then(()=>{void pollOtherMachines();void openFromNotification(notified.get('thread'),notified.get('machine'));if(cliBridge()&&!sealedWorkspace)pushSubscription().then(subscription=>subscription&&api('/api/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({subscription:subscription.toJSON()})})).catch(()=>{});const saved=paneSession.getItem('working996-job'),savedMachine=paneSession.getItem('working996-job-machine');if(saved&&/^[0-9a-f]{32}$/.test(saved)&&(savedMachine===null||savedMachine===currentMachine)&&(!trackedJobs[saved]||trackedJobs[saved].machine===currentMachine)){jobId=saved;jobIsNew=paneSession.getItem('working996-job-new')==='true';jobThreadId=paneSession.getItem('working996-job-thread')||null;jobProjectId=paneSession.getItem('working996-job-project')||null;if(jobIsNew){$('shell').classList.add('chat-open');setThreadHeading(uiText('新任务执行中'));$('threadProject').textContent=uiText('正在恢复进度');$('empty').classList.add('hidden');$('composerWrap').classList.add('hidden')}pollJob().then(()=>{if(jobId)queueSync({jobs:true})})}});
-  syncQuickModelUI();
-  void loadModels();
+  if(!paneHost)syncQuickModelUI();
+  if(!paneHost)void loadModels();
   // Plan Mode (daily / weekly plans auto-scheduled & tracked by 小助理).
   let planScope='daily',planState={plan:null,tasks:[],stats:{total:0,done:0,running:0,failed:0,pending:0,overall_progress:0,done_percent:0}},planPollTimer=null;
   const PLAN_ST_LABELS={pending:uiText('待安排'),planning:uiText('AI 匹配中…'),planned:uiText('已安排'),queued:uiText('排队中'),running:uiText('执行中'),done:uiText('已完成'),failed:uiText('执行失败'),need_human:uiText('需人工')};
@@ -14487,7 +14493,7 @@ const uiText = initLanguage({
   const sproutRequests=new Map(),sproutTransfers=new Set();
   const sproutDialog=$('sproutVerificationDialog'),sproutFrame=$('sproutVerificationFrame');
   let sproutOwner=false,sproutCliOnly=false;
-  const sproutIdentityReady=sealedWorkspace?Promise.resolve(false):fetch('/api/auth/session',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+  const sproutIdentityReady=(sealedWorkspace||paneHost)?Promise.resolve(false):fetch('/api/auth/session',{cache:'no-store'}).then(r=>r.json()).then(d=>{
     sproutOwner=d.username==='lipengwan267';$('sproutButton').hidden=!sproutOwner;renderFeishuShortcut();sproutCliOnly=d.username==='yuhao';return sproutOwner||sproutCliOnly;
   }).catch(()=>false);
   window.addEventListener('message',async event=>{
@@ -15208,7 +15214,8 @@ const uiText = initLanguage({
         if(!payload||payload.offline||payload.cached&&payload.data?.cacheUser!==user||!Array.isArray(payload.data?.projects))return null;
         const entry=threadCache.get(target.id);
         const history=entry?.cacheUser===user&&normalizeSourceMachine(entry.cacheMachine)===target.machine?entry:null;
-        return structuredClone({target,user,preferences:accountPreferencesSnapshot,catalog:payload.data,history});
+        const models=machineModels.get(target.machine)||null;
+        return structuredClone({target,user,preferences:accountPreferencesSnapshot,catalog:payload.data,history,models});
       },
       openAvatarSettings,
       appearance:()=>({theme:document.documentElement.dataset.theme,messageAvatar,business:document.documentElement.classList.contains('business-mode')}),
@@ -15453,7 +15460,7 @@ const uiText = initLanguage({
         if(machine&&machines.length&&!machines.some(m=>m.id===machine))throw Error(uiText('设备已更改，请重新选择'));
         if(targetMachine!==currentMachine){
           if(directBusy)throw Error(uiText('正在发送，请稍后再切换设备'));
-          if(oneMachineAtATime())await switchMachine(targetMachine);
+          if(paneHost||oneMachineAtATime())await switchMachine(targetMachine);
           else if(!selectedMachines.has(targetMachine))await toggleMachine(targetMachine);
         }
         if(!current())return;
