@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -41,16 +42,27 @@ class SessionStore:
     def __init__(self, path, clock=time.time):
         self.path = Path(path)
         self.clock = clock
+        self._lock = threading.Lock()
+        self._initialized = False
 
     def connect(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-        self.path.chmod(0o600)
-        db = sqlite3.connect(str(self.path), timeout=5)
-        db.execute("CREATE TABLE IF NOT EXISTS sessions "
-                   "(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires REAL NOT NULL)")
-        return db
+        if not self._initialized or not self.path.exists():
+            with self._lock:
+                if not self._initialized or not self.path.exists():
+                    self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
+                    os.close(fd)
+                    self.path.chmod(0o600)
+                    init_db = sqlite3.connect(str(self.path), timeout=5)
+                    try:
+                        init_db.execute("PRAGMA journal_mode=WAL")
+                        init_db.execute("CREATE TABLE IF NOT EXISTS sessions "
+                                        "(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires REAL NOT NULL)")
+                        init_db.commit()
+                    finally:
+                        init_db.close()
+                    self._initialized = True
+        return sqlite3.connect(str(self.path), timeout=5)
 
     @staticmethod
     def digest(token):

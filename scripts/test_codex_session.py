@@ -1,10 +1,12 @@
 """Real stdio subprocess transport, synthetic RPC; never starts Codex/models."""
 import concurrent.futures
 import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
 
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'services/bridge')]
 from codex_session import NativeSession, SessionError
 
 

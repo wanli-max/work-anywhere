@@ -1,9 +1,14 @@
 """Full-package desktop IPC receipts -> native turn proof -> durable reply export."""
 import base64
 import json
+from pathlib import Path
+import sys
 import unittest
 import uuid
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'services/api'), str(ROOT / 'services/bridge')]
 import test_desktop_forward_delivery as fixture
 from forward_reply import select_message
 from forward_store import ForwardError

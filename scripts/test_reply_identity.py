@@ -1,8 +1,11 @@
 """Private nonce receipts: durable native IDs without matching ordinary user text."""
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'services/bridge')]
 from reply_identity import ReplyIdentityStore, ReplyIdentityError
 
 THREAD = '11111111-1111-4111-a111-111111111111'

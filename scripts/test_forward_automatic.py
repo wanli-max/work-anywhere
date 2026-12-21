@@ -1,8 +1,12 @@
 """Synthetic routing decisions; real recipient storage and independent target HTTP admission."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'services/api'), str(ROOT / 'services/bridge')]
 import super_agent
 import forward_dispatch
 import test_forward_dispatch_http as fixture

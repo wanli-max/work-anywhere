@@ -6,10 +6,10 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
-import shared_images
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'services/api'),
                str(Path(__file__).resolve().parents[1] / 'services/bridge')]
+import shared_images
 from shared_images import snapshot
 from forward_store import ForwardError
 

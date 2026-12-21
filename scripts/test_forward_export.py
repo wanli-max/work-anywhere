@@ -4,11 +4,15 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'services/api'), str(ROOT / 'services/bridge')]
 import test_attachment_store as fixture
 from attachment_store import AttachmentStore
 import forward_export as export

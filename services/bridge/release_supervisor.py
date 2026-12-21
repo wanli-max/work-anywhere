@@ -54,6 +54,11 @@ class Supervisor:
     def spawn(self, held=False):
         self.instance = uuid.uuid4().hex
         self.gate('hold' if held else '')
+        pycache_root = self.directory/'pycache'
+        if pycache_root.is_dir():
+            for stale in pycache_root.iterdir():
+                if stale.name != self.instance:
+                    shutil.rmtree(stale, ignore_errors=True)
         environment = {**self.environ, 'WORKANYWHERE_UPDATE_DIR': str(self.directory),
                        'WORKANYWHERE_UPDATE_INSTANCE': self.instance,
                        'WORKANYWHERE_UPDATE_RESTORE_INSTANCE': self.restore_instance,
@@ -325,6 +330,8 @@ def main():
     bridge_config = Path(config['bridge_config']).resolve()
     environment = dict(os.environ, WORKANYWHERE_CONFIG=str(bridge_config))
     settings = read_json(bridge_config)
+    if not isinstance(settings, dict) or not settings.get('token_file'):
+        raise UpdateError('无效的桥接配置')
     def probe():
         request = urllib.request.Request('http://127.0.0.1:%s/projects'%settings.get('port',18998),
             headers={'X-Voiceide-Bridge-Token':Path(settings['token_file']).read_text().strip()})
