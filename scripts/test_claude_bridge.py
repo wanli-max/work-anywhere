@@ -4854,5 +4854,45 @@ for line in sys.stdin:
         finally:
             b._gemini_pool_close_all()
 
+    def test_gemini_warm_pool_recovers_from_hung_worker_via_watchdog(self):
+        b = self.bridge
+        b.GEMINI = True
+        b.CONFIG['gemini'] = 'agy'
+        home = Path(self.tmp.name)
+        factory, created = self._make_warm_gemini_factory()
+
+        def wrapped_factory(*args, **kwargs):
+            proc = factory(*args, **kwargs)
+            if len(created) == 1:
+                orig_on_write = proc.on_write
+                def hung_second_turn(msg):
+                    if proc.turns >= 1:
+                        proc.turns += 1
+                        return  # simulate a silently wedged warm worker
+                    return orig_on_write(msg)
+                proc.on_write = hung_second_turn
+            return proc
+
+        try:
+            with patch.object(b.native_sessions, 'HOME', home), \
+                 patch.object(b, 'GEMINI_POOL_MAX_IDLE', 2), \
+                 patch.object(b, 'GEMINI_POOL_IDLE_SECONDS', 60), \
+                 patch.object(b, 'GEMINI_WARM_FIRST_EVENT_TIMEOUT', 0.1), \
+                 patch.object(b.subprocess, 'Popen', side_effect=wrapped_factory) as run:
+                with b.LOCK:
+                    first = b.submit(None, {'text': 'first', 'confirmed': True}, {'provider': 'gemini', 'root': str(b.ROOT)})
+                tid = first['thread_id']
+                b.execute(b.STATE['jobs'][first['job_id']])
+                db = home / '.gemini' / b.native_sessions.GEMINI_CLI_STORE / 'conversations' / f'{created[0].conv_id}.db'
+                db.parent.mkdir(parents=True, exist_ok=True)
+                db.write_bytes(b'')
+                second = self.submit(tid, text='second-after-hang')
+                b.execute(b.STATE['jobs'][second['job_id']])
+                self.assertEqual(run.call_count, 2, 'watchdog must kill wedged warm worker and retry cold')
+                self.assertEqual(b.STATE['jobs'][second['job_id']]['status'], 'completed')
+                self.assertEqual(b.GEMINI_POOL[tid]['process'], created[1])
+        finally:
+            b._gemini_pool_close_all()
+
 if __name__ == '__main__':
     unittest.main()

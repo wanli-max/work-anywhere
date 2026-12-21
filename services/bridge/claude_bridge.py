@@ -115,6 +115,8 @@ RUNNING = {}
 UPDATES = release_control.Control(STATE_FILE.parent/'updates', LOCK, STATE, RUNNING)
 GEMINI_POOL_MAX_IDLE = max(0, int(CONFIG.get('gemini_max_idle', 2)))
 GEMINI_POOL_IDLE_SECONDS = max(0, int(CONFIG.get('gemini_idle_seconds', 900)))
+GEMINI_WARM_FIRST_EVENT_TIMEOUT = 12.0
+GEMINI_COLD_FIRST_EVENT_TIMEOUT = 45.0
 GEMINI_POOL = {}  # thread_id -> warm idle agy worker entry
 GEMINI_POOL_LOCK = threading.RLock()
 LIVE = bridge_updates.Runtime(globals())
@@ -1571,6 +1573,7 @@ def execute(job):
     kept_warm = False
     command_timer = None
     background_idle_timer = None
+    gemini_startup_timer = None
     native_command = claude_commands.parse(job['input_text']) if provider == 'claude' else None
     command_validated = not native_command
     compact_completed = False
@@ -2201,6 +2204,29 @@ def execute(job):
                         continue
                     raise
                 gemini_got_event = False
+                startup_timed_out = False
+                first_event_timeout = GEMINI_WARM_FIRST_EVENT_TIMEOUT if reused_gemini else GEMINI_COLD_FIRST_EVENT_TIMEOUT
+                if first_event_timeout > 0 and callable(getattr(process, 'poll', None)):
+                    def _on_gemini_startup_timeout(proc=process):
+                        nonlocal startup_timed_out
+                        if gemini_got_event:
+                            return
+                        startup_timed_out = True
+                        try:
+                            if getattr(proc, 'stdin', None):
+                                proc.stdin.close()
+                        except (OSError, ValueError):
+                            pass
+                        try:
+                            if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
+                                os.killpg(proc.pid, signal.SIGTERM)
+                            elif hasattr(proc, 'terminate'):
+                                proc.terminate()
+                        except (OSError, ProcessLookupError):
+                            pass
+                    gemini_startup_timer = threading.Timer(first_event_timeout, _on_gemini_startup_timeout)
+                    gemini_startup_timer.daemon = True
+                    gemini_startup_timer.start()
                 stdout_readline = getattr(process.stdout, 'readline', None)
                 stdout_iter = None if stdout_readline is not None else iter(process.stdout)
                 while True:
@@ -2211,7 +2237,11 @@ def execute(job):
                         event = json.loads(line)
                     except ValueError:
                         continue
-                    gemini_got_event = True
+                    if not gemini_got_event:
+                        gemini_got_event = True
+                        if gemini_startup_timer is not None:
+                            gemini_startup_timer.cancel()
+                            gemini_startup_timer = None
                     if event.get('event') == 'init':
                         if gemini_compact and event.get('conversation_id') != gemini_control['native_id']:
                             raise RuntimeError('Gemini 返回了另一条会话，未确认压缩')
@@ -2251,7 +2281,7 @@ def execute(job):
                                         append_message(item, {'id': msg_id, 'role': 'assistant',
                                                                  'phase': 'commentary', 'text': text[:30000]})
                                         item['last_message_at'] = item['updated_at'] = time.time()
-                                        save({'projects': True, 'history': True}, thread_ids={thread_id})
+                                        save({'history': True}, thread_ids={thread_id})
                                     last_assistant_id = msg_id
                                     emit_stream_done(thread_id, msg_id, final_text=text, phase='commentary')
                                 else:
@@ -2328,12 +2358,17 @@ def execute(job):
                             process.stdin.close()
                         except (OSError, ValueError):
                             pass
+                if gemini_startup_timer is not None:
+                    gemini_startup_timer.cancel()
+                    gemini_startup_timer = None
                 if reused_gemini and not gemini_got_event and result is None and not job.get('cancel_requested') and _attempt == 0:
                     _close_gemini_entry(gemini_entry)
                     gemini_entry = None
                     reused_gemini = False
                     process, handle, stderr_tail, stderr_thread = spawn_process()
                     continue
+                if startup_timed_out and not gemini_got_event and result is None and not job.get('cancel_requested'):
+                    result = {'is_error': True, 'error': 'Gemini 启动超时，请重试'}
                 break
             keep_gemini_warm = (
                 gemini_poolable and result is not None and not result.get('is_error')
@@ -2733,6 +2768,8 @@ def execute(job):
             background_idle_timer.cancel()
         if command_timer is not None:
             command_timer.cancel()
+        if gemini_startup_timer is not None:
+            gemini_startup_timer.cancel()
         with LOCK:
             RUNNING.pop(job['id'], None)
             for approval in job.get('approvals', ()):

@@ -9006,7 +9006,7 @@ const uiText = initLanguage({
       let pendingMulti=ids.length;
       const results=await Promise.allSettled(ids.map(id=>readMachineProjects(id,single?'current':'selected').then(res=>{
         pendingMulti--;
-        if(!single&&ids.length>1&&pendingMulti>0&&editRevision===projectEditRevision&&epoch===machineEpoch&&res?.data){
+        if(!background&&!projects.length&&!single&&ids.length>1&&pendingMulti>0&&editRevision===projectEditRevision&&epoch===machineEpoch&&res?.data){
           const d=res.data;
           if(namesVersion===machineNamesVersion&&Array.isArray(d.machines))adoptMachines(d.machines,d.machine);
           applyArchived(d.archived_projects);mergePins(d.pinned_threads);mergeProjectPinsRead(d.pinned_projects);
@@ -12307,8 +12307,15 @@ const uiText = initLanguage({
     if(document.hidden)return;
     idlePollTick++;
     const activeRun=Boolean((selectedThread&&isRunning(selectedThread))||Object.keys(trackedJobs).length||pendingNewJobId||streamNeedCatchup);
+    const sseHealthy=Boolean(eventStream&&eventStream.readyState===1&&!streamNeedCatchup&&Date.now()-lastEventAt<20000);
     if(activeRun){
-      queueSync({history:true,jobs:true,...(idlePollTick%6===0?{projects:true}:{})});
+      if(!sseHealthy||pendingNewJobId){
+        queueSync({history:true,jobs:true,...(idlePollTick%6===0?{projects:true}:{})});
+      }else if(idlePollTick%6===0){
+        queueSync({history:true,jobs:true,projects:true});
+      }else if(idlePollTick%2===0&&Object.keys(trackedJobs).length){
+        queueSync({jobs:true});
+      }
     }else{
       const open=selectedThread&&$('shell').classList.contains('chat-open');
       const codex=open&&(selectedThread.provider||selectedProject?.provider||workspaceProvider)==='codex';
