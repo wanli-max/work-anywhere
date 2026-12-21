@@ -163,13 +163,48 @@ def parse_gemini_models(text):
 
 
 class GeminiAccount:
-    def __init__(self, binary, cwd, home=None):
+    def __init__(self, binary, cwd, home=None, state_file=None):
         self.binary, self.cwd = binary, cwd
         self.home = Path(home) if home is not None else Path.home()
         self.auth_signature = self._auth_signature()
         self.usage = {'rateLimitsByLimitId': {}, 'error': 'Gemini 额度正在读取'}
         self.usage_at = 0
         self.models, self.default_model, self.models_at = [], None, 0
+        self.state_file = Path(state_file) if state_file else None
+        self._restore_usage()
+
+    def _restore_usage(self):
+        if self.state_file is None:
+            return
+        try:
+            saved = json.loads(self.state_file.read_text(encoding='utf-8'))
+            usage = saved['usage']
+            if not isinstance(usage, dict) or not isinstance(usage.get('rateLimitsByLimitId'), dict):
+                raise ValueError('invalid usage record')
+            saved_sig = saved.get('auth_signature')
+            cur_sig = [list(x) if isinstance(x, tuple) else x for x in self.auth_signature]
+            if saved_sig is not None and saved_sig != cur_sig:
+                return
+            self.usage = usage
+            self.usage_at = float(saved.get('usage_at') or 0)
+        except Exception:
+            return
+
+    def _save_usage(self):
+        if self.state_file is None:
+            return
+        record = {
+            'usage': self.usage,
+            'usage_at': self.usage_at,
+            'auth_signature': [list(x) if isinstance(x, tuple) else x for x in self.auth_signature],
+        }
+        try:
+            temporary = self.state_file.with_suffix('.tmp')
+            temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+            temporary.chmod(0o600)
+            temporary.replace(self.state_file)
+        except OSError:
+            pass
 
     def _auth_signature(self):
         # Watch metadata only, never credentials. Terminal sign-ins happen
@@ -243,6 +278,7 @@ class GeminiAccount:
             if payload.get('status') != 'SUCCESS':
                 raise ValueError(str(payload.get('error') or 'agy usage 未成功'))
             self.usage = {**normalize_gemini_usage(payload), 'checkedAt': time.time(), 'stale': False}
+            self._save_usage()
         except subprocess.TimeoutExpired:
             self._failed('agy usage 超时')
         except (ValueError, OSError) as exc:
@@ -256,13 +292,41 @@ class GeminiAccount:
         error = 'Gemini 未登录，请在「账号与订阅」中登录 Antigravity' if signed_out else \
             'Gemini 额度刷新失败：' + re.sub(r'^error:\s*', '', reason, flags=re.I)
         self.usage = {**self.usage, 'stale': True, 'signedOut': signed_out, 'error': error, 'reason': reason}
+        self._save_usage()
 
 
 class CodexAccount:
-    def __init__(self, binary_fn, timeout=15):
+    def __init__(self, binary_fn, timeout=15, state_file=None):
         self.binary_fn, self.timeout = binary_fn, timeout
         self.usage = {'rateLimitsByLimitId': {}, 'error': 'Codex 额度正在读取'}
         self.usage_at = 0
+        self.state_file = Path(state_file) if state_file else None
+        self._restore_usage()
+
+    def _restore_usage(self):
+        if self.state_file is None:
+            return
+        try:
+            saved = json.loads(self.state_file.read_text(encoding='utf-8'))
+            usage = saved['usage']
+            if not isinstance(usage, dict) or not isinstance(usage.get('rateLimitsByLimitId'), dict):
+                raise ValueError('invalid usage record')
+            self.usage = usage
+            self.usage_at = float(saved.get('usage_at') or 0)
+        except Exception:
+            return
+
+    def _save_usage(self):
+        if self.state_file is None:
+            return
+        record = {'usage': self.usage, 'usage_at': self.usage_at}
+        try:
+            temporary = self.state_file.with_suffix('.tmp')
+            temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+            temporary.chmod(0o600)
+            temporary.replace(self.state_file)
+        except OSError:
+            pass
 
     def refresh(self):
         now = time.time()
@@ -310,8 +374,10 @@ class CodexAccount:
             self.usage = {'rateLimits': result.get('rateLimits'),
                           'rateLimitsByLimitId': result.get('rateLimitsByLimitId') or {},
                           'checkedAt': time.time(), 'stale': False}
+            self._save_usage()
         except Exception:  # includes queue.Empty at the deadline and malformed messages
             self.usage = {**self.usage, 'stale': True, 'error': 'Codex 额度刷新失败，请检查设备登录状态'}
+            self._save_usage()
         finally:
             if process is not None:
                 try:

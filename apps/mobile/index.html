@@ -261,7 +261,7 @@
     .bubble.user ::selection{background:var(--user-selection)}
     .bubble.user .role{display:none}
     .bubble.user[data-phase="question_reply_unrecognized"] .role{display:block;font-weight:400}
-    .bubble.assistant{align-self:flex-start}
+    .bubble.assistant{align-self:flex-start;contain:layout style}
     .bubble.system{align-self:flex-start;color:var(--muted);padding:3px 0;font-size:12px}
     .bubble.command{align-self:flex-start;width:100%;font-size:12px;line-height:1.5;color:var(--cmd-ink);background:var(--cmd-bg);border:1px solid var(--cmd-bg);border-radius:16px;padding:12px 16px;max-height:240px;overflow:auto;scrollbar-color:#ffffff38 transparent}
     .bubble.command .role{margin-bottom:4px;color:var(--cmd-muted)}
@@ -5272,7 +5272,27 @@ const uiText = initLanguage({
     queueMicrotask(()=>{renderSidebar();if(selectedThread?.id===id)renderActivity()});
   }
   function cachedThreadEntry(id,machine=currentMachine){const entry=threadCache.get(id);return entry?.cacheMachine===machine&&entry?.cacheUser===accountPreferencesUser?entry:undefined}
-  function cacheThread(id,entry,machine=currentMachine){entry={...entry,cacheMachine:machine,cacheUser:accountPreferencesUser};threadCache.delete(id);threadCache.set(id,entry);if(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);persistLastThread(id,entry);syncFormNotice(id,entry)}
+  let deferredPersistTimer=0,deferredPersistTarget=null;
+  function flushDeferredPersist(){
+    if(deferredPersistTimer){clearTimeout(deferredPersistTimer);deferredPersistTimer=0}
+    const target=deferredPersistTarget;deferredPersistTarget=null;
+    if(!target)return;
+    const entry=cachedThreadEntry(target.id,target.machine);
+    if(entry){persistLastThread(target.id,entry);syncFormNotice(target.id,entry)}
+  }
+  function cacheThread(id,entry,machine=currentMachine,{deferPersist=false}={}){
+    entry={...entry,cacheMachine:machine,cacheUser:accountPreferencesUser};
+    threadCache.delete(id);threadCache.set(id,entry);
+    if(threadCache.size>maxCachedThreads)threadCache.delete(threadCache.keys().next().value);
+    if(deferPersist){
+      deferredPersistTarget={id,machine};
+      if(!deferredPersistTimer)deferredPersistTimer=setTimeout(flushDeferredPersist,1000);
+      return;
+    }
+    if(deferredPersistTarget?.id===id&&deferredPersistTarget?.machine===machine){clearTimeout(deferredPersistTimer);deferredPersistTimer=0;deferredPersistTarget=null}
+    persistLastThread(id,entry);syncFormNotice(id,entry);
+  }
+  window.addEventListener('pagehide',flushDeferredPersist);
   // refresh replaces an out-of-date copy too, keeping replies the computer has not confirmed; the open session is left to its own sync.
   function prefetchThread(id,refresh=false){
     if(!id||prefetchCache.has(id)||document.hidden||(refresh?id===selectedThread?.id||cacheFresh(id):threadCache.has(id)))return null;
@@ -5932,9 +5952,13 @@ const uiText = initLanguage({
   function updateJumpButton(){
     const button=$('jumpBottom'),viewport=$('history');
     if(!button||!viewport)return;
+    if(stickToBottom||!selectedThread||!$('shell').classList.contains('chat-open')){
+      if(!button.classList.contains('hidden'))button.classList.add('hidden');
+      return;
+    }
     const distance=(viewport.scrollHeight||0)-(viewport.scrollTop||0)-(viewport.clientHeight||0);
     const hasOverflow=(viewport.scrollHeight||0)-(viewport.clientHeight||0)>120;
-    const show=!!selectedThread&&$('shell').classList.contains('chat-open')&&!stickToBottom&&hasOverflow&&distance>90;
+    const show=hasOverflow&&distance>90;
     if(show)placeJumpButton();
     button.classList.toggle('hidden',!show);
   }
@@ -6124,12 +6148,27 @@ const uiText = initLanguage({
     };
     body.after(toggle);
   }
+  const mdRenderCache=new Map(),mdRenderCacheLimit=400,mdRenderCacheMaxLen=32768;
+  function renderMarkdownCached(text){
+    const raw=text||'';
+    if(!raw)return '';
+    if(raw.length<=mdRenderCacheMaxLen){
+      const hit=mdRenderCache.get(raw);
+      if(hit!==undefined){mdRenderCache.delete(raw);mdRenderCache.set(raw,hit);return hit}
+    }
+    const rendered=markdown.render(raw);
+    if(raw.length<=mdRenderCacheMaxLen){
+      mdRenderCache.set(raw,rendered);
+      if(mdRenderCache.size>mdRenderCacheLimit)mdRenderCache.delete(mdRenderCache.keys().next().value);
+    }
+    return rendered;
+  }
   function renderMarkdownBody(body,text,streaming){
     if(!markdown){body.textContent=text;return}
     body.classList.add('markdown');
     if(!streaming){
       body._stableText=null;body._tailText=null;
-      body.innerHTML=markdown.render(text||'');
+      body.innerHTML=renderMarkdownCached(text);
       previewMarkdownFences(body);
       return;
     }
@@ -6145,11 +6184,11 @@ const uiText = initLanguage({
     if(stable!==body._stableText){
       if(body._stableText&&stable.startsWith(body._stableText)){
         const tpl=document.createElement('template');
-        tpl.innerHTML=markdown.render(stable.slice(body._stableText.length));
+        tpl.innerHTML=renderMarkdownCached(stable.slice(body._stableText.length));
         previewMarkdownFences(tpl.content);
         stableBox.append(tpl.content);
       }else{
-        stableBox.innerHTML=stable?markdown.render(stable):'';
+        stableBox.innerHTML=stable?renderMarkdownCached(stable):'';
         previewMarkdownFences(stableBox);
       }
       body._stableText=stable;
@@ -6312,6 +6351,15 @@ const uiText = initLanguage({
     node.insertBefore(section,node.querySelector(':scope > .message-time'));return true;
   }
   function messageTimestamp(message){return timeMillis(message?.timestamp??message?.created_at??message?.sentAt)}
+  let messageTimeFormatter=null,messageTimeLocale='';
+  function formatFullMessageTime(date){
+    const lang=document.documentElement.lang||'';
+    if(!messageTimeFormatter||messageTimeLocale!==lang){
+      messageTimeLocale=lang;
+      messageTimeFormatter=new Intl.DateTimeFormat(lang||undefined,{dateStyle:'full',timeStyle:'long'});
+    }
+    return messageTimeFormatter.format(date);
+  }
   function setBubbleTime(node,message){
     const stamp=messageTimestamp(message);
     if(!stamp||!Number.isFinite(new Date(stamp).getTime())||node._timestamp===stamp)return false;
@@ -6321,7 +6369,7 @@ const uiText = initLanguage({
     const date=new Date(stamp),two=n=>String(n).padStart(2,'0');
     time.dateTime=date.toISOString();
     time.textContent=(date.getFullYear()===new Date().getFullYear()?'':date.getFullYear()+'-')+two(date.getMonth()+1)+'-'+two(date.getDate())+' '+two(date.getHours())+':'+two(date.getMinutes());
-    time.title=new Intl.DateTimeFormat(document.documentElement.lang,{dateStyle:'full',timeStyle:'long'}).format(date);
+    time.title=formatFullMessageTime(date);
     time.setAttribute('aria-label',time.title);
     return true;
   }
@@ -6592,7 +6640,7 @@ const uiText = initLanguage({
     const cached=cachedThreadEntry(threadId)||{messages:[],nextCursor:historyCursor};
     const index=cached.messages.findIndex(item=>item.id===message.id);
     if(index>=0)cached.messages[index]=message;else cached.messages.push(message);
-    cacheThread(threadId,cached);
+    cacheThread(threadId,cached,currentMachine,{deferPersist:true});
   }
   function handleStreamEvent(data){
     const activeThreadId=selectedThread?.id||pendingNewThreadId;
@@ -8575,11 +8623,12 @@ const uiText = initLanguage({
     const machine=usageSlot(currentMachine);
     try{
       usageData=await api('/api/codex/usage');usageFailure=null;usageByMachine.set(machine,{data:usageData,failure:null});renderUsage(usageData);
+      if(!paneHost&&typeof paneRecords!=='undefined')for(const rec of paneRecords.values())rec.client?.syncUsage?.(machine,usageData);
       // A computer that was just started is still reading a tool's quota (an error without the stale mark, no limits yet): the
       // CLI workspace asks again soon, a few times, instead of saying 读取中 until the next list change or menu.
       const readingAccounts=usageData.loginProviders?.length&&Object.values(usageData.accounts?.providers||{}).some(info=>info.state==='loading');
       const reading=readingAccounts||Object.values(usageData.usageByProvider||{}).some(data=>data?.error&&!data.stale&&!data.rateLimits&&!Object.keys(data.rateLimitsByLimitId||{}).length);
-      usageRetries=reading?usageRetries+1:0;if(reading&&cliBridge()&&usageRetries<=8)usageRetry=setTimeout(()=>void loadUsage(true),readingAccounts?1800:15000);
+      usageRetries=reading?usageRetries+1:0;if(reading&&cliBridge()&&usageRetries<=8)usageRetry=setTimeout(()=>void loadUsage(true),readingAccounts?1800:Math.min(8000,2000*Math.max(1,usageRetries)));
     }catch(error){if(!error.stale){usageFailure=error.message||'';usageByMachine.set(machine,{data:usageData,failure:usageFailure});if(cliBridge())showUsageFailure();else $('usage').title=uiText('额度暂时无法读取，点击刷新重试')}}finally{usageBusy=false}
   }
   // CLI workspace: a failed read shows where the quota does. With no reading yet (no quota items and no 周/5H rings in #usage) the
@@ -8993,6 +9042,7 @@ const uiText = initLanguage({
   async function loadProjects(background=false){
     if(authRedirecting||projectBusy||(background&&document.hidden))return;
     if(!paneHost){void loadUsage(!background);void syncSidebar()}
+    else if(!usageData&&!(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
     projectBusy=true;
     const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch;
     const pinRevision=pinTurn,projectPinRevision=projectPinTurn;
@@ -9260,6 +9310,7 @@ const uiText = initLanguage({
     }
     renderImageAttachments();refreshComposerMode();// the box was just cleared or refilled, and an empty box on a running session offers 停止
     if(listFailureThread===selectedThread.id)showListFailure(null,'');
+    flushDeferredPersist();messagesRenderEpoch++;pendingDeferredIds.clear();
     $('messages').replaceChildren();$('live').replaceChildren();
     dirtyStreamNodes.clear();stickToBottom=true;updateJumpButton();
     const cached=cachedConversation(selectedThread.id);
@@ -9269,15 +9320,52 @@ const uiText = initLanguage({
       // A prefetched session can be reopened before its next history response.
       persistLastThread(selectedThread.id,cached);
       // A saved stream is still being written only while its session runs; a stop seen elsewhere ends it.
-      const fragment=document.createDocumentFragment(),running=isRunning(selectedThread);
-      const lastCachedIdx=cached.messages.length-1;
-      for(let i=0;i<cached.messages.length;i++){const item=cached.messages[i];if(!showLocalEcho(item))continue;bubble(bubbleRole(item.role),item.text,fragment,item.id,item.phase,!!item.streaming&&running&&i===lastCachedIdx,false,item.attachments,item)}
+      const running=isRunning(selectedThread),visible=cached.messages.filter(showLocalEcho);
+      const lastCachedIdx=visible.length-1;
+      const splitAt=(visible.length>20&&typeof requestAnimationFrame==='function')?visible.length-16:0;
+      const immediate=splitAt?visible.slice(splitAt):visible;
+      const deferred=splitAt?visible.slice(0,splitAt):[];
+      const fragment=document.createDocumentFragment();
+      for(let i=0;i<immediate.length;i++){const item=immediate[i];bubble(bubbleRole(item.role),item.text,fragment,item.id,item.phase,!!item.streaming&&running&&(splitAt+i)===lastCachedIdx,false,item.attachments,item)}
       $('messages').append(fragment);renderQuestions();scrollToBottom(false);
+      if(deferred.length){
+        const id=selectedThread.id,epoch=messagesRenderEpoch,context=eventContextIdentity(),box=$('messages'),viewport=$('history');
+        const guard=()=>epoch===messagesRenderEpoch&&selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting;
+        prependDeferredBubbles(deferred,box,viewport,guard);
+      }
       // A copy read after the session's last activity already shows the finished turn.
       if(cacheFresh(selectedThread.id)){markViewed(selectedThread.id);queueSync({history:true})}
       // An older copy may lack turns that the latest page no longer reaches: it stays on screen until a whole first page replaces it.
       else await loadHistory(false);
     }else{$('messages').replaceChildren(renderHistorySkeleton());await loadHistory(false)}
+  }
+  let messagesRenderEpoch=0;const pendingDeferredIds=new Set();
+  function prependDeferredBubbles(items,box,viewport,guard){
+    pendingDeferredIds.clear();
+    for(const item of items)if(item.id)pendingDeferredIds.add(item.id);
+    let cursor=items.length;
+    const chunkSize=24;
+    function step(){
+      if(!guard()||cursor<=0){pendingDeferredIds.clear();return}
+      const start=Math.max(0,cursor-chunkSize);
+      const slice=items.slice(start,cursor);
+      cursor=start;
+      const existing=new Set();
+      for(const child of box.children)if(child.dataset.messageId)existing.add(child.dataset.messageId);
+      const beforeH=viewport.scrollHeight,beforeTop=viewport.scrollTop,headFrag=document.createDocumentFragment();
+      for(const item of slice){
+        if(item.id)pendingDeferredIds.delete(item.id);
+        if(item.id&&existing.has(item.id))continue;
+        bubble(bubbleRole(item.role),item.text,headFrag,item.id,item.phase,!!item.streaming,false,item.attachments,item);
+      }
+      if(headFrag.childNodes.length){
+        box.prepend(headFrag);
+        if(stickToBottom)scrollToBottom(false);
+        else{viewport.scrollTop=beforeTop+viewport.scrollHeight-beforeH;lastScrollTop=viewport.scrollTop}
+      }
+      if(cursor>0)requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
   }
   async function loadHistory(older=false,automatic=false){
     if(!selectedThread||(older&&(!historyCursor||historyBusy))||(automatic&&(document.hidden||jobId||historyBusy)))return;
@@ -9408,7 +9496,7 @@ const uiText = initLanguage({
               changed=true;
             }
           }
-          else{
+          else if(!pendingDeferredIds.has(item.id)){
             const added=bubble(role,item.text,box,item.id,item.phase,!!item.streaming,false,item.attachments,item);
             existing.set(item.id,added);changed=true;
           }
@@ -9469,17 +9557,9 @@ const uiText = initLanguage({
         lastScrollTop=viewport.scrollTop;updateJumpButton();
         olderAnchor=anchor?.node.isConnected?{node:anchor.node,offset:anchor.node.getBoundingClientRect().top-viewport.getBoundingClientRect().top}:null;
       }else{
+        const epoch=++messagesRenderEpoch;
         box.replaceChildren(fragment);scrollToBottom(false);
-        if(deferredItems.length){
-          requestAnimationFrame(()=>{
-            if(!current())return;
-            const beforeH=viewport.scrollHeight,beforeTop=viewport.scrollTop,headFrag=document.createDocumentFragment();
-            for(const item of deferredItems)bubble(bubbleRole(item.role),item.text,headFrag,item.id,item.phase,!!item.streaming,false,item.attachments,item);
-            box.prepend(headFrag);
-            if(stickToBottom)scrollToBottom(false);
-            else{viewport.scrollTop=beforeTop+viewport.scrollHeight-beforeH;lastScrollTop=viewport.scrollTop}
-          });
-        }
+        if(deferredItems.length)prependDeferredBubbles(deferredItems,box,viewport,()=>epoch===messagesRenderEpoch&&current());
       }
       const previous=older?cachedThreadEntry(id)?.messages||[]:[];
       const seen=new Set(data.messages.map(item=>item.id));
@@ -13404,6 +13484,13 @@ const uiText = initLanguage({
       machineModels.set(m,paneBootstrap.models);machineModelsReadAt.set(m,Date.now());
       if(normalizeSourceMachine(currentMachine)===m){modelList=paneBootstrap.models;modelsReadAt=Date.now()}
     }
+    if(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+      const m=paneBootstrap.target.machine,slot=usageSlot(m);
+      usageByMachine.set(slot,{data:paneBootstrap.usage,failure:null});
+      if(normalizeSourceMachine(currentMachine)===m||slot===usageSlot(currentMachine)){
+        usageData=paneBootstrap.usage;usageFailure=null;usageCheckedAt=Date.now();showUsage();
+      }
+    }
     if(!paneHost&&!selectedThread){
       hydrateFromCache();
       if(hydratedFromSwr){bootHistory=loadHistory(false,true);syncSplitWithProjects()}
@@ -15222,7 +15309,8 @@ const uiText = initLanguage({
         const entry=threadCache.get(target.id);
         const history=entry?.cacheUser===user&&normalizeSourceMachine(entry.cacheMachine)===target.machine?entry:null;
         const models=machineModels.get(target.machine)||null;
-        return structuredClone({target,user,preferences:accountPreferencesSnapshot,catalog:payload.data,history,models});
+        const usage=usageByMachine.get(usageSlot(target.machine))?.data||(normalizeSourceMachine(currentMachine)===target.machine?usageData:null);
+        return structuredClone({target,user,preferences:accountPreferencesSnapshot,catalog:payload.data,history,models,usage});
       },
       openAvatarSettings,
       appearance:()=>({theme:document.documentElement.dataset.theme,messageAvatar,business:document.documentElement.classList.contains('business-mode')}),
@@ -15436,6 +15524,11 @@ const uiText = initLanguage({
     syncAppearance();
     paneHost.connect({
       syncAppearance,renderSplitLayout,beginForwardSelection,
+      syncUsage(machine,payload){
+        if(!payload)return;
+        usageByMachine.set(machine,{data:payload,failure:null});
+        if(machine===usageSlot(currentMachine)){usageData=payload;usageFailure=null;usageCheckedAt=Date.now();renderUsage(payload)}
+      },
       focus:()=>$('reply').focus({preventScroll:true}),
       placement({adjacent,compact,rows,previous,rect,zoomed}){
         document.documentElement.classList.toggle('sidebar-adjacent',adjacent);

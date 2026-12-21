@@ -77,10 +77,10 @@ for _item in STATE['threads'].values():
         _item.setdefault('native_id', _item['id'])
 MODELS = [{'id': 'default', 'name': 'Claude Code 默认'}, {'id': 'sonnet', 'name': 'Claude Sonnet'}, {'id': 'opus', 'name': 'Claude Opus'}, {'id': 'haiku', 'name': 'Claude Haiku'}]
 ACCOUNT = ClaudeAccount(CONFIG['claude'], str(ROOT), state_file=STATE_FILE.with_name('claude-usage.json'))
-GEMINI_ACCOUNT = GeminiAccount(CONFIG['gemini'], str(ROOT)) if GEMINI and CONFIG.get('gemini') else None
+GEMINI_ACCOUNT = GeminiAccount(CONFIG['gemini'], str(ROOT), state_file=STATE_FILE.with_name('gemini-usage.json')) if GEMINI and CONFIG.get('gemini') else None
 # Internal-network devices this machine passes requests on to (settings 「内网设备」).
 RELAYS = relays.Relays(STATE_FILE.with_name('relays.json'))
-CODEX_ACCOUNT = CodexAccount(native_sessions.codex_binary) if MULTI and 'codex' in ENABLED else None
+CODEX_ACCOUNT = CodexAccount(native_sessions.codex_binary, state_file=STATE_FILE.with_name('codex-usage.json')) if MULTI and 'codex' in ENABLED else None
 ACCOUNT_DETAILS = AccountDetails({
     **({'claude': lambda: read_claude(CONFIG['claude'], str(ROOT))} if 'claude' in ENABLED else {}),
     **({'codex': lambda: read_codex(native_sessions.codex_binary)} if CODEX_ACCOUNT else {}),
@@ -995,20 +995,38 @@ def preread_worker():
 
 
 def account_monitor():
+    warmed_caps = False
     while True:
-        # One provider's failure must not stop usage updates for the others.
-        for account in (ACCOUNT if 'claude' in ENABLED else None, GEMINI_ACCOUNT, CODEX_ACCOUNT):
-            if account is None:
-                continue
-            try:
-                account.refresh()
-            except Exception as exc:
-                print('Usage refresh failed:', type(exc).__name__, flush=True)
+        # Run provider refreshes concurrently so one slow/failing CLI cannot stall the others.
+        tasks = [acc for acc in (ACCOUNT if 'claude' in ENABLED else None, GEMINI_ACCOUNT, CODEX_ACCOUNT) if acc is not None]
+        threads = []
+        for account in tasks:
+            def _run(acc=account):
+                try:
+                    acc.refresh()
+                except Exception as exc:
+                    print('Usage refresh failed:', type(exc).__name__, flush=True)
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            threads.append(t)
         if CODEX_ACCOUNT is not None:
-            try:
-                LIVE.current['native_sessions'].refresh_codex_models()
-            except Exception as exc:
-                print('Codex model refresh failed:', type(exc).__name__, flush=True)
+            def _run_codex_aux():
+                try:
+                    LIVE.current['native_sessions'].refresh_codex_models()
+                except Exception as exc:
+                    print('Codex model refresh failed:', type(exc).__name__, flush=True)
+                nonlocal warmed_caps
+                if not warmed_caps:
+                    warmed_caps = True
+                    try:
+                        codex_native.probe_capabilities(native_sessions.codex_binary())
+                    except Exception:
+                        pass
+            t = threading.Thread(target=_run_codex_aux, daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
         time.sleep(10)
 
 

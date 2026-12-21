@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'services' / 'bridge'))
 sys.path.insert(0, str(ROOT / 'services' / 'api'))
 
+import claude_account
 import codex_native
 import app as api_app
 
@@ -151,6 +152,36 @@ class PerfOverhaulTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_gemini_and_codex_account_persist_and_restore_usage(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / 'home'
+            token_dir = home / '.gemini' / 'antigravity-cli'
+            token_dir.mkdir(parents=True)
+            tok_file = token_dir / 'antigravity-oauth-token'
+            tok_file.write_text('v1', encoding='utf-8')
+            g_state = root / 'gemini-usage.json'
+            g1 = claude_account.GeminiAccount('/bin/true', str(root), home=home, state_file=g_state)
+            g1.usage = {'rateLimitsByLimitId': {'g': {'primary': {'usedPercent': 12, 'windowDurationMins': 300}}}, 'stale': False}
+            g1.usage_at = time.time()
+            g1._save_usage()
+            self.assertTrue(g_state.exists())
+            # Same auth signature restores immediately without "读取中"
+            g2 = claude_account.GeminiAccount('/bin/true', str(root), home=home, state_file=g_state)
+            self.assertEqual(g2.usage['rateLimitsByLimitId']['g']['primary']['usedPercent'], 12)
+            # Changing auth token file invalidates restored usage
+            tok_file.write_text('v2-changed-size', encoding='utf-8')
+            g3 = claude_account.GeminiAccount('/bin/true', str(root), home=home, state_file=g_state)
+            self.assertEqual(g3.usage['rateLimitsByLimitId'], {})
+
+            c_state = root / 'codex-usage.json'
+            c1 = claude_account.CodexAccount(lambda: '/bin/true', state_file=c_state)
+            c1.usage = {'rateLimitsByLimitId': {'codex': {'primary': {'usedPercent': 45, 'windowDurationMins': 10080}}}, 'stale': False}
+            c1.usage_at = time.time()
+            c1._save_usage()
+            c2 = claude_account.CodexAccount(lambda: '/bin/true', state_file=c_state)
+            self.assertEqual(c2.usage['rateLimitsByLimitId']['codex']['primary']['usedPercent'], 45)
 
 
 if __name__ == '__main__':
