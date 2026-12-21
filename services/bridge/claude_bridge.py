@@ -3,6 +3,7 @@ from collections import deque
 from contextlib import contextmanager
 import atexit
 import copy
+import gzip
 import hmac
 import json
 import os
@@ -920,6 +921,7 @@ def native_monitor():
 # Claude and Codex files are worth reading early. Codex files are parsed whole, so
 # one being written is read once it has not changed for a monitor round.
 PREREAD_WINDOW = 600
+PREREAD_MAX_BYTES = 24 * 1024 * 1024
 PREREAD_WAKE = threading.Condition()
 PREREAD_QUEUE = deque()
 PREREAD_QUEUED = set()
@@ -954,6 +956,7 @@ def queue_preread():
             continue
         quiet = item['provider'] == 'claude' or signature == previous.get(item['id'])
         if (signature == done_snapshot.get(item['id']) or not quiet
+                or signature[2] > PREREAD_MAX_BYTES
                 or (item['id'] not in running and now - signature[3] / 1e9 > PREREAD_WINDOW)):
             continue
         with PREREAD_WAKE:
@@ -3678,12 +3681,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_json(self, code, value):
         body = json.dumps(normalize_message_links(value), ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(body)
+        compressed = False
+        if len(body) >= 1024 and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
+            body = gzip.compress(body, compresslevel=4)
+            compressed = True
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            if compressed:
+                self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Vary', 'Accept-Encoding')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def codex_settings(self, tid, post=False):
         # The web id may differ from the native Codex id. Never trust an id,

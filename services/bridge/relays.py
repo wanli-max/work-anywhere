@@ -24,8 +24,8 @@ SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHo
                '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3']
 # Read the device's token and bridge port in one login; the token is never written to a log or an answer.
 PROBE = 'cat .config/workanywhere/token && echo && cat .config/workanywhere/config.json'
-PASSED_HEADERS = ('Content-Type', 'Cache-Control', 'X-Accel-Buffering', 'Content-Length',
-                  'Content-Disposition', 'X-Content-Type-Options')
+PASSED_HEADERS = ('Content-Type', 'Content-Encoding', 'Vary', 'Cache-Control', 'X-Accel-Buffering',
+                  'Content-Length', 'Content-Disposition', 'X-Content-Type-Options')
 
 
 class RelayError(ValueError):
@@ -193,9 +193,11 @@ class Relays:
         headers = {'X-Voiceide-Bridge-Token': item['token']}
         if handler.headers.get('Content-Type'):
             headers['Content-Type'] = handler.headers['Content-Type']
+        if route[2] != '/events' and 'gzip' in (handler.headers.get('Accept-Encoding') or '').lower():
+            headers['Accept-Encoding'] = 'gzip'
         try:
             # The device's live events send a keepalive every few seconds, so a minute of silence means it is gone.
-            conn = self.connect('127.0.0.1', item['local_port'], timeout=60)
+            conn = self.connect('127.0.0.1', item['local_port'], timeout=60 if route[2] == '/events' else 20)
             conn.request(method, route[2] + (route[3] or ''), body=body, headers=headers)
             response = conn.getresponse()
         except (OSError, http.client.HTTPException):

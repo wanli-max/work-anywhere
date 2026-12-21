@@ -5307,12 +5307,14 @@ const uiText = initLanguage({
     await threadDbLoaded;
     const threads=[...new Map(visibleThreadEntries().map(({thread})=>[thread.id,thread])).values()].sort(byRecent);
     const picked=new Set([...threads.filter(isRunning),...threads.filter(thread=>hasThreadNotice(thread.id)),...threads.slice(0,5)].map(thread=>thread.id));
-    prefetchQueue=[...picked].filter(id=>id!==selectedThread?.id&&!cacheFresh(id)).slice(0,8);pumpPrefetch();
+    prefetchQueue=[...picked].filter(id=>id!==selectedThread?.id&&!cacheFresh(id)).slice(0,3);
+    setTimeout(pumpPrefetch,400);
   }
   function pumpPrefetch(){
-    while(prefetchActive<2&&prefetchQueue.length&&!document.hidden){
+    if(historyBusy||projectBusy){if(prefetchQueue.length&&!document.hidden)setTimeout(pumpPrefetch,600);return}
+    while(prefetchActive<1&&prefetchQueue.length&&!document.hidden){
       const request=prefetchThread(prefetchQueue.shift(),true);if(!request)continue;
-      prefetchActive++;request.finally(()=>{prefetchActive--;pumpPrefetch()});
+      prefetchActive++;request.finally(()=>{prefetchActive--;setTimeout(pumpPrefetch,200)});
     }
   }
   // Sessions are also kept in IndexedDB, so they open without a placeholder after a reload; without IndexedDB this is skipped.
@@ -7361,7 +7363,10 @@ const uiText = initLanguage({
   function pollShared(){
     if(document.hidden||!$('shell').classList.contains('chat-open'))return;
     trackShared();
-    if(sharedSession)void readShared(sharedSession);
+    if(!sharedSession)return;
+    if(!settingsDialog.open&&Date.now()-(sharedSession.lastPolledAt||0)<30000)return;
+    sharedSession.lastPolledAt=Date.now();
+    void readShared(sharedSession);
   }
   setInterval(pollShared,5000);
   document.addEventListener('visibilitychange',pollShared);
@@ -8997,7 +9002,26 @@ const uiText = initLanguage({
       // workspace reads every machine picked. Until the page knows which workspace this is (a first visit), it reads the
       // machine on screen the CLI way, and its answer tells.
       const cli=cliBridge(),single=oneMachineAtATime(),ids=single?[currentMachine]:activeMachineIds();
-      const results=await Promise.allSettled(ids.map(id=>readMachineProjects(id,single?'current':'selected')));
+      let pendingMulti=ids.length;
+      const results=await Promise.allSettled(ids.map(id=>readMachineProjects(id,single?'current':'selected').then(res=>{
+        pendingMulti--;
+        if(!single&&ids.length>1&&pendingMulti>0&&editRevision===projectEditRevision&&epoch===machineEpoch&&res?.data){
+          const d=res.data;
+          if(namesVersion===machineNamesVersion&&Array.isArray(d.machines))adoptMachines(d.machines,d.machine);
+          applyArchived(d.archived_projects);mergePins(d.pinned_threads);mergeProjectPinsRead(d.pinned_projects);
+          const tagged=tagMachineProjects(id,d);
+          machinePayloads.set(id,{data:d,projects:tagged,offline:false,cached:false});
+          updateActivity(tagged,id);
+          const st=activityStateFor(id);
+          machineNotes.set(id,{running:tagged.reduce((c,p)=>c+p.threads.filter(isRunning).length,0),unread:Object.keys(st.unread).length});
+          rebuildMergedProjects();
+          configureWorkspace(d);
+          const mn=connectionLabel(d.device||'');
+          setConnection(mn?mn+uiText(' 已连接'):uiText('电脑已连接'),'online');
+          renderMachineSwitch();renderSidebar();
+        }
+        return res;
+      },err=>{pendingMulti--;throw err})));
       if(single&&results[0].status==='rejected')throw results[0].reason;
       // A stale desktop preference can start a multi-device read on a CLI account.
       // Resolve navigation before adopting the saved selection or merging any project lists.
@@ -10377,7 +10401,7 @@ const uiText = initLanguage({
   $('settingsDialog').addEventListener('change',event=>{if(event.target.checked&&preferenceChoices[event.target.name])queuePreference(event.target.name,event.target.value)});
   if(!paneHost){
     window.addEventListener('focus',()=>void syncAccountPreferences());
-    setInterval(()=>{if(!document.hidden)void syncAccountPreferences()},10000);
+    setInterval(()=>{if(!document.hidden&&($('settingsDialog')?.open||Object.keys(pendingPreferences).length||Date.now()-(window._lastBgPref||0)>=60000)){window._lastBgPref=Date.now();void syncAccountPreferences()}},10000);
   }
 
   $('runningSummary').onclick=()=>showActivityPopup();
@@ -13561,7 +13585,7 @@ const uiText = initLanguage({
     void loadSuperAgent();
     if(location.pathname==='/inbox')$('inboxButton').click();
     void loadPlan();
-    setInterval(()=>{if(!document.hidden){void loadInbox();void loadPlan()}},25000);
+    setInterval(()=>{if(!document.hidden){if($('inboxDialog')?.open||Date.now()-(window._lastBgInbox||0)>=60000){window._lastBgInbox=Date.now();void loadInbox()}if($('planDialog')?.open||Date.now()-(window._lastBgPlan||0)>=60000){window._lastBgPlan=Date.now();void loadPlan()}}},25000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden){void loadInbox();void loadPlan()}});
   }
   // Native Codex capabilities, /goal management, slash menu, and /plugins search (device-isolated).

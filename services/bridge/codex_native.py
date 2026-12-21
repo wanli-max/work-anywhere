@@ -78,7 +78,8 @@ DISABLED_REASON_LABELS = {
 
 _CAP_LOCK = threading.Lock()
 _CAP_CACHE: dict[str, tuple[float, dict]] = {}
-_CAP_TTL = 60.0
+_CAP_REFRESHING: set[str] = set()
+_CAP_TTL = 300.0
 
 
 class CodexRpcError(RuntimeError):
@@ -336,16 +337,10 @@ def codex_version(codex_bin: str) -> str:
         return ""
 
 
-def probe_capabilities(codex_bin: str | None, force: bool = False) -> dict:
-    key = str(codex_bin or "")
-    now = time.monotonic()
-    with _CAP_LOCK:
-        cached = _CAP_CACHE.get(key)
-        if not force and cached and now - cached[0] < _CAP_TTL:
-            return cached[1]
+def _compute_capabilities(codex_bin: str | None) -> dict:
     plat = "windows" if os.name == "nt" else platform.system().lower()
     if not codex_bin:
-        data = {
+        return {
             "codex": {
                 "available": False,
                 "version": "",
@@ -358,55 +353,85 @@ def probe_capabilities(codex_bin: str | None, force: bool = False) -> dict:
                 },
             }
         }
+    ver = codex_version(codex_bin)
+    (ef_res, ef_err), (pi_res, pi_err) = rpc_batch(
+        codex_bin,
+        [("experimentalFeature/list", {}), ("plugin/installed", {})],
+        timeout=12.0,
+    )
+    flags: dict[str, dict] = {}
+    if isinstance(ef_res, dict):
+        for f in ef_res.get("data") or []:
+            if isinstance(f, dict) and f.get("name"):
+                flags[f["name"]] = f
+
+    goals_flag = flags.get("goals")
+    if ef_err:
+        goals_ok, goals_reason = False, f"当前 Codex 版本不支持能力探测或 Goal 协议（{ef_err}）"
+    elif goals_flag is None:
+        goals_ok, goals_reason = False, "当前 Codex 版本未包含原生 /goal 协议，请升级 Codex"
+    elif not goals_flag.get("enabled"):
+        goals_ok, goals_reason = False, "当前设备的 Codex 未启用 goals 功能开关"
     else:
-        ver = codex_version(codex_bin)
-        (ef_res, ef_err), (pi_res, pi_err) = rpc_batch(
-            codex_bin,
-            [("experimentalFeature/list", {}), ("plugin/installed", {})],
-            timeout=12.0,
-        )
-        flags: dict[str, dict] = {}
-        if isinstance(ef_res, dict):
-            for f in ef_res.get("data") or []:
-                if isinstance(f, dict) and f.get("name"):
-                    flags[f["name"]] = f
+        goals_ok, goals_reason = True, ""
 
-        goals_flag = flags.get("goals")
-        if ef_err:
-            goals_ok, goals_reason = False, f"当前 Codex 版本不支持能力探测或 Goal 协议（{ef_err}）"
-        elif goals_flag is None:
-            goals_ok, goals_reason = False, "当前 Codex 版本未包含原生 /goal 协议，请升级 Codex"
-        elif not goals_flag.get("enabled"):
-            goals_ok, goals_reason = False, "当前设备的 Codex 未启用 goals 功能开关"
-        else:
-            goals_ok, goals_reason = True, ""
+    plugins_flag = flags.get("plugins")
+    remote_flag = flags.get("remote_plugin")
+    if pi_err:
+        p_ok, p_reason = False, f"当前 Codex 不支持插件协议（{pi_err}）"
+    elif plugins_flag is not None and not plugins_flag.get("enabled"):
+        p_ok, p_reason = False, "当前设备的 Codex 未启用 plugins 功能开关"
+    else:
+        p_ok = True
+        p_reason = "" if (remote_flag is None or remote_flag.get("enabled")) else "仅支持搜索本地已安装插件（远程插件目录未开启）"
 
-        plugins_flag = flags.get("plugins")
-        remote_flag = flags.get("remote_plugin")
-        if pi_err:
-            p_ok, p_reason = False, f"当前 Codex 不支持插件协议（{pi_err}）"
-        elif plugins_flag is not None and not plugins_flag.get("enabled"):
-            p_ok, p_reason = False, "当前设备的 Codex 未启用 plugins 功能开关"
-        else:
-            p_ok = True
-            p_reason = "" if (remote_flag is None or remote_flag.get("enabled")) else "仅支持搜索本地已安装插件（远程插件目录未开启）"
-
-        data = {
-            "codex": {
-                "available": True,
-                "version": ver,
-                "platform": plat,
-                "remote_plugins_enabled": bool(remote_flag.get("enabled")) if remote_flag else False,
-                "features": {
-                    "goals": {"supported": goals_ok, "reason": goals_reason},
-                    "plugins_search": {"supported": p_ok, "reason": p_reason},
-                    "plugins_read": {"supported": p_ok, "reason": p_reason},
-                    "plugins_mention": {"supported": p_ok, "reason": p_reason},
-                },
-            }
+    return {
+        "codex": {
+            "available": True,
+            "version": ver,
+            "platform": plat,
+            "remote_plugins_enabled": bool(remote_flag.get("enabled")) if remote_flag else False,
+            "features": {
+                "goals": {"supported": goals_ok, "reason": goals_reason},
+                "plugins_search": {"supported": p_ok, "reason": p_reason},
+                "plugins_read": {"supported": p_ok, "reason": p_reason},
+                "plugins_mention": {"supported": p_ok, "reason": p_reason},
+            },
         }
+    }
+
+
+def probe_capabilities(codex_bin: str | None, force: bool = False) -> dict:
+    key = str(codex_bin or "")
+    now = time.monotonic()
+    start_bg = False
     with _CAP_LOCK:
-        _CAP_CACHE[key] = (now, data)
+        cached = _CAP_CACHE.get(key)
+        if not force and cached:
+            if now - cached[0] < _CAP_TTL:
+                return cached[1]
+            # Stale-while-revalidate: never stall an HTTP handler on a subprocess probe.
+            if key not in _CAP_REFRESHING:
+                _CAP_REFRESHING.add(key)
+                start_bg = True
+    if start_bg:
+        def _refresh():
+            try:
+                fresh = _compute_capabilities(codex_bin)
+                with _CAP_LOCK:
+                    _CAP_CACHE[key] = (time.monotonic(), fresh)
+            except Exception:
+                pass
+            finally:
+                with _CAP_LOCK:
+                    _CAP_REFRESHING.discard(key)
+        threading.Thread(target=_refresh, daemon=True).start()
+        return cached[1]
+    if not force and cached:
+        return cached[1]
+    data = _compute_capabilities(codex_bin)
+    with _CAP_LOCK:
+        _CAP_CACHE[key] = (time.monotonic(), data)
     return data
 
 

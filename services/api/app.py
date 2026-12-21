@@ -113,22 +113,58 @@ def machine_listing(machines: list[dict]) -> list[dict]:
     return [{"id": machine["id"], "label": machine["label"]} for machine in machines]
 
 
+_TOKEN_CACHE: dict[str, tuple[tuple[int, int], str]] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
+_BRIDGE_CIRCUIT: dict[str, float] = {}
+_BRIDGE_CIRCUIT_LOCK = threading.Lock()
+BRIDGE_GET_TIMEOUT = 12
+BRIDGE_POST_TIMEOUT = 25
+BRIDGE_CIRCUIT_COOLDOWN = 12.0
+
+
+def _read_bridge_token(token_file: Path) -> str:
+    key = str(token_file)
+    st = token_file.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+    with _TOKEN_CACHE_LOCK:
+        cached = _TOKEN_CACHE.get(key)
+        if cached and cached[0] == sig:
+            return cached[1]
+    token = token_file.read_text(encoding="ascii").strip()
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_CACHE[key] = (sig, token)
+    return token
+
+
 def bridge_request(path: str, payload: dict | None = None, *, base: str, token_file: Path) -> tuple[int, dict]:
-    attempts = 2 if payload is None else 1
+    is_get = payload is None
+    if is_get:
+        now = time.monotonic()
+        with _BRIDGE_CIRCUIT_LOCK:
+            until = _BRIDGE_CIRCUIT.get(base, 0.0)
+            if until > now:
+                return 503, {"error": "本机 Codex 未连接", "online": False}
+    attempts = 2 if is_get else 1
+    timeout = BRIDGE_GET_TIMEOUT if is_get else BRIDGE_POST_TIMEOUT
     for attempt in range(attempts):
+        started = time.monotonic()
         try:
-            token = token_file.read_text(encoding="ascii").strip()
+            token = _read_bridge_token(token_file)
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
             headers = {"X-Voiceide-Bridge-Token": token, "Accept-Encoding": "gzip"}
             if body is not None:
                 headers["Content-Type"] = "application/json"
             request = urllib.request.Request(base + path, data=body, headers=headers)
-            with urllib.request.urlopen(request, timeout=25) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read()
                 if response.headers.get("Content-Encoding", "").lower() == "gzip":
                     raw = gzip.decompress(raw)
+                with _BRIDGE_CIRCUIT_LOCK:
+                    _BRIDGE_CIRCUIT.pop(base, None)
                 return response.status, json.loads(raw)
         except urllib.error.HTTPError as exc:
+            with _BRIDGE_CIRCUIT_LOCK:
+                _BRIDGE_CIRCUIT.pop(base, None)
             try:
                 raw = exc.read()
                 if exc.headers.get("Content-Encoding", "").lower() == "gzip":
@@ -136,8 +172,14 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
                 return exc.code, json.loads(raw)
             except (OSError, ValueError):
                 return exc.code, {"error": f"桥接服务异常（HTTP {exc.code}）"}
-        except (OSError, ValueError, urllib.error.URLError):
-            if attempt + 1 < attempts:
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            elapsed = time.monotonic() - started
+            timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            if is_get and (timed_out or elapsed >= 5.0):
+                with _BRIDGE_CIRCUIT_LOCK:
+                    _BRIDGE_CIRCUIT[base] = time.monotonic() + BRIDGE_CIRCUIT_COOLDOWN
+                return 503, {"error": "本机 Codex 未连接", "online": False}
+            if attempt + 1 < attempts and elapsed < 2.0:
                 time.sleep(0.15)
                 continue
             return 503, {"error": "本机 Codex 未连接", "online": False}
@@ -776,25 +818,57 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
         finally:
             ATTACHMENT_TRANSFERS.release()
 
+    _static_cache: dict[str, tuple[tuple[int, int], bytes, bytes | None, str]] = {}
+    _static_cache_lock = threading.Lock()
+
+    @classmethod
+    def _load_static_cached(cls, path: Path, content_type: str) -> tuple[bytes, bytes | None, str]:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        key = str(path)
+        if st.st_size <= 4 * 1024 * 1024:
+            with cls._static_cache_lock:
+                hit = cls._static_cache.get(key)
+                if hit and hit[0] == sig:
+                    return hit[1], hit[2], hit[3]
+        body = path.read_bytes()
+        etag = 'W/"' + hashlib.sha256(body).hexdigest() + '"'
+        gz = (gzip.compress(body, compresslevel=5)
+              if len(body) >= 512 and not content_type.startswith("application/zip") else None)
+        if st.st_size <= 4 * 1024 * 1024:
+            with cls._static_cache_lock:
+                cls._static_cache[key] = (sig, body, gz, etag)
+        return body, gz, etag
+
     def _write_body(self, status: int, content_type: str, body: bytes, cache_control: str = "no-store",
-                    extra_headers: list[tuple[str, str]] | None = None) -> None:
+                    extra_headers: list[tuple[str, str]] | None = None, *,
+                    precompressed_gzip: bytes | None = None) -> None:
         accept = self.headers.get("Accept-Encoding", "")
         compressed = False
-        if len(body) >= 512 and "gzip" in accept.lower() and not content_type.startswith("application/zip"):
-            body = gzip.compress(body, compresslevel=5)
-            compressed = True
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        if compressed:
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache_control)
-        if extra_headers:
-            for key, value in extra_headers:
-                self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(body)
+        if "gzip" in accept.lower() and not content_type.startswith("application/zip"):
+            if precompressed_gzip is not None:
+                body = precompressed_gzip
+                compressed = True
+            elif len(body) >= 512:
+                body = gzip.compress(body, compresslevel=4)
+                compressed = True
+        has_vary = any(k.lower() == "vary" for k, _ in (extra_headers or ()))
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+                if not has_vary:
+                    self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache_control)
+            if extra_headers:
+                for key, value in extra_headers:
+                    self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def send_json(self, status: int, data: object) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -802,26 +876,28 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
 
     def send_file(self, path: Path, content_type: str, download_name: str | None = None,
                   cache_control: str = "no-store") -> None:
-        body = path.read_bytes()
+        body, gz, etag = self._load_static_cached(path, content_type)
         headers = [("X-Content-Type-Options", "nosniff")]
         if path == ROOT / "apps" / "mobile" / "index.html" and not download_name:
             # Private browser cache; every reuse still passes Nginx authentication
             # and checks the current file version. API/login data stays no-store.
             cache_control = "private, no-cache"
-            etag = 'W/"' + hashlib.sha256(body).hexdigest() + '"'
             headers.extend([("ETag", etag), ("Vary", "Cookie, Accept-Encoding")])
             supplied = self.headers.get("If-None-Match", "")
             validators = [value.strip().removeprefix("W/") for value in supplied.split(",")]
             if "*" in validators or etag.removeprefix("W/") in validators:
-                self.send_response(304)
-                self.send_header("Cache-Control", cache_control)
-                for key, value in headers:
-                    self.send_header(key, value)
-                self.end_headers()
+                try:
+                    self.send_response(304)
+                    self.send_header("Cache-Control", cache_control)
+                    for key, value in headers:
+                        self.send_header(key, value)
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
         if download_name:
             headers.append(("Content-Disposition", f'attachment; filename="{download_name}"'))
-        self._write_body(200, content_type, body, cache_control, headers)
+        self._write_body(200, content_type, body, cache_control, headers, precompressed_gzip=gz)
 
     def do_GET(self) -> None:
         url = urlsplit(self.path)
