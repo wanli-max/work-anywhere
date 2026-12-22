@@ -1923,7 +1923,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             keys = self.archive_store.set(self.workspace()[0], key, archived)
         except ArchiveFull:
             return self.send_json(409, {"error": "归档的项目太多"})
-        except OSError:
+        except (OSError, ValueError, KeyError, TypeError):
             return self.send_json(503, {"error": "归档暂时无法保存"})
         return self.send_json(200, {"archived_projects": keys})
 
