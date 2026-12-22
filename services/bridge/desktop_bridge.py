@@ -680,8 +680,8 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     with PROJECTS_SNAPSHOT_LOCK:
         generation = PROJECTS_SNAPSHOT_GENERATION
     projects = project_roots()
-    public = list({p["id"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
-    by_id = {p["id"]: p for p in public}
+    public = list({p["root"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
+    by_root = {p["root"]: p for p in public}
     private_threads = {}
     cwd_cache: dict[str, dict | None] = {}
     for thread in _codex_thread_metadata():
@@ -705,7 +705,7 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
         entry['session_origin'] = origin or 'unknown'
         if include_cwd:
             entry["cwd"] = thread.get("cwd")
-        by_id[project["id"]]["threads"].append(entry)
+        by_root[project["root"]]["threads"].append(entry)
         private_threads[thread["id"]] = {**entry, "cwd": thread.get("cwd")}
     # A separate app-server sees every desktop thread as notLoaded. Ask the owning
     # desktop for runtime state so active work is not mistaken for completion.

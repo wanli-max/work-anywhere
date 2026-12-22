@@ -7855,7 +7855,7 @@ const uiText = initLanguage({
   let allSessionsOpen=false;
   function sessionListHeader(head,count){
     const header=document.createElement('div'),toggle=document.createElement('button');
-    header.className='session-list-header';toggle.type='button';toggle.className='session-list-toggle';
+    header.className='session-list-header';toggle.type='button';toggle.className='session-list-toggle';toggle.style.marginInlineStart='auto';
     toggle.textContent=allSessionsOpen?uiText('返回分组'):uiText('全部会话 · ')+count;
     toggle.onclick=()=>{
       allSessionsOpen=!allSessionsOpen;renderSidebar();$('projects').scrollTop=0;
@@ -8172,7 +8172,7 @@ const uiText = initLanguage({
     const group=document.createElement('details'),head=document.createElement('summary'),label=document.createElement('span');
     group.className='project';group.dataset.projectId=project.id;group.dataset.archiveKey=projectArchiveKey(project);
     group.open=sidebarState&&sidebarUser===accountPreferencesUser?sidebarState.open_projects.includes(sectionProjectKey(project)):openProjects.has(project.id);
-    label.className='project-name';label.textContent=label.title=project.name;head.append(label);
+    label.className='project-name';label.textContent=project.name;label.title=[project.name,threadMachineLabel(project),project.root].filter(Boolean).join(' · ');head.append(label);
     const device=activeMachineIds().length>1?threadMachineLabel(project):'';
     if(device){
       const dev=document.createElement('span');dev.className='project-device';dev.title=dev.textContent=device;head.append(dev);
@@ -8200,37 +8200,20 @@ const uiText = initLanguage({
   // projectGroup(): its id keys the open state, its threads are every tool's sessions in the folder, and
   // owners maps each session back to its own project.
   function folderProjects(source=projects){
-    const folders=new Map(),members=new Map(),projectLocations=new Map();
+    const folders=new Map();
     for(const project of source){
       const mId=project._machine??currentMachine,rawKey=project.root||project.id,key=mId+'::'+rawKey;
       let folder=folders.get(key);
-      if(!folder){folder={id:(mId&&!cliBridge()?mId+':':'')+'folder:'+rawKey,_rawId:'folder:'+rawKey,_machine:mId,_machineLabel:project._machineLabel||'',name:project.name,root:project.root,threads:[],owners:new Map()};folders.set(key,folder)}
-      const sources=members.get(folder)||[];sources.push(project);members.set(folder,sources);
-      for(const thread of project.threads){folder.threads.push(thread);folder.owners.set(thread,project)}
-      // Codex can register several directory roots under one native project.
-      // Match the bridge's ID on the same device; display names are unrelated.
-      const machine=sourceMachineId(project);
-      if(!machine||project.provider!=='codex'||project.plain_chat||!project.root||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(project.id||''))continue;
-      const identity=JSON.stringify([machine,project.provider,project.id]);
-      const locations=projectLocations.get(identity)||new Set();locations.add(project);projectLocations.set(identity,locations);
-    }
-    for(const folder of folders.values()){
-      if(folder.threads.length)continue;
-      const seen=new Set();
-      for(const project of members.get(folder)){
-        if(project.provider!=='codex'||project.plain_chat)continue;
-        const identity=JSON.stringify([sourceMachineId(project),project.provider,project.id]);
-        for(const location of projectLocations.get(identity)||[]){
-          for(const thread of location.threads){
-            if((thread.provider||location.provider)!==project.provider||sourceMachineId(location,thread)!==sourceMachineId(project)||seen.has(thread.id))continue;
-            seen.add(thread.id);folder.threads.push(thread);folder.owners.set(thread,location);
-          }
-        }
+      if(!folder){folder={id:(mId&&!cliBridge()?mId+':':'')+'folder:'+rawKey,_rawId:'folder:'+rawKey,_machine:mId,_machineLabel:project._machineLabel||'',name:project.name||project.root?.split(/[\\/]/).filter(Boolean).at(-1)||project.id,root:project.root,threads:[],owners:new Map()};folders.set(key,folder)}
+      if(project.provider==='codex'&&project.name)folder.name=project.name;
+      const seen=new Set(folder.threads.map(thread=>sessionKey({project:folder.owners.get(thread),thread})));
+      for(const thread of project.threads){
+        const identity=sessionKey({project,thread});
+        if(seen.has(identity))continue;
+        seen.add(identity);folder.threads.push(thread);folder.owners.set(thread,project);
       }
     }
-    const list=[...folders.values()],label=folderLabels(list),names=list.map(label);
-    list.forEach((folder,index)=>{folder.name=names[index]});
-    return list;
+    return [...folders.values()];
   }
   // Per tool on this machine: sessions with a reply not yet seen, and tasks running, so a new reply in another tool
   // shows without switching to it, even when its project is collapsed.
@@ -8266,10 +8249,11 @@ const uiText = initLanguage({
       if(pins.length&&!allSessionsOpen){
         const section=document.createElement('section'),head=document.createElement('div');
         section.className='activity-section';section.id='pinnedTasks';section.setAttribute('aria-label',uiText('置顶会话'));
-        head.className='activity-heading';head.textContent=uiText('置顶会话 · ')+pins.length;section.append(head);
+        head.className='activity-heading';head.textContent=uiText('置顶会话 · ')+pins.length;section.append(sessionListHeader(head,all.length));
         for(const {project,thread} of pins)section.append(sidebarThreadRow(project,thread));
         fragment.append(section);
       }
+      if(!pins.length&&!allSessionsOpen)fragment.append(sessionListHeader(null,all.length));
       if(allSessionsOpen){
         const section=document.createElement('section'),head=document.createElement('div');
         section.className='activity-section';section.id='allSessions';head.className='activity-heading';head.textContent=uiText('全部会话 · ')+all.length;
@@ -8281,10 +8265,10 @@ const uiText = initLanguage({
         if(active.length){
           const section=document.createElement('section'),head=document.createElement('div');
           section.className='activity-section';section.id='runningTasks';head.className='activity-heading';head.textContent=uiText('运行中 · ')+active.length;
-          section.append(sessionListHeader(head,all.length));
+          section.append(head);
           for(const {project,thread} of active)section.append(threadButton(project,thread,true));
           fragment.append(section);
-        }else if(all.length)fragment.append(sessionListHeader(null,all.length));
+        }
       }
     }
     const showGroups=!query&&!allSessionsOpen,pinsOpen=$('projectPinsDialog').open;
