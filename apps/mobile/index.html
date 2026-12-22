@@ -516,6 +516,10 @@
     @keyframes view-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:translateX(0)}}
     @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
     @keyframes stream-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+    @keyframes wa-spin{to{transform:rotate(360deg)}}
+    #shell:not(.chat-open) #refreshThread{display:none}
+    .refresh-thread.spinning svg,#refresh.spinning svg{animation:wa-spin .7s linear infinite}
+    @media(prefers-reduced-motion:reduce){.refresh-thread.spinning svg,#refresh.spinning svg{animation:none;opacity:.65}}
     .provider-switch{display:flex;gap:4px;margin:0 16px 10px;padding:3px;background:var(--seg-track);border-radius:999px}
     .machine-row{display:flex;align-items:center;gap:6px;margin:0 16px 10px}
     .machine-row .machine-switch{flex:1;min-width:0;margin:0}
@@ -2028,13 +2032,27 @@ html.chat-window #filePreviewSplit{display:inline-flex}
 :is(.shell.split-open,html.chat-window) #primaryPane .chat-title-line button svg{display:block;width:17px;height:17px;margin:auto}
 :is(.shell.split-open,html.chat-window) #primaryPane .chat-head-right{gap:4px}
 #shell.split-open #primaryPane #runningSummary{min-width:32px;min-height:32px;padding:6px 8px}
+:is(.shell.split-open,html.chat-window) #primaryPane #refreshThread{width:32px;height:32px;min-height:32px}
 #shell.split-open #primaryPaneClose{order:1;width:32px;height:32px;min-height:32px}
-@container split-head (max-width:420px){
+@container split-head (max-width:460px){
   #primaryPane #threadTitle{grid-column:1/-1}
   #shell #primaryPane .chat-title-line button:is(.fork-thread,#cliResumeButton){
     grid-row:2;width:26px;min-width:26px;height:26px;min-height:26px;padding:4px
   }
+  #primaryPane #refreshThread{width:28px;min-width:28px;height:28px;min-height:28px}
   #primaryPane #runningLabel{display:none}
+}
+@container split-head (max-width:360px){
+  #shell #primaryPane .chat-title-line button:is(.fork-thread,#cliResumeButton){
+    width:22px;min-width:22px;height:22px;min-height:22px;padding:3px
+  }
+  #shell #primaryPane .chat-title-line button svg{width:15px;height:15px}
+  #primaryPane .chat-head-right{gap:2px}
+  #primaryPane #refreshThread{width:26px;min-width:26px;height:26px;min-height:26px}
+  #primaryPane #refreshThread svg{width:15px;height:15px}
+  #primaryPane .split-toggle{min-width:56px;padding-inline:6px}
+  #primaryPane #runningSummary{min-width:28px;padding:4px 6px}
+  #primaryPane #primaryPaneClose,#primaryPane #splitClose{width:28px;min-width:28px;height:28px;min-height:28px}
 }
 /* On phones the title and rename action share the first row. The device,
    project and remaining session controls share the second. */
@@ -2063,6 +2081,7 @@ html.chat-window #filePreviewSplit{display:inline-flex}
   html:not(.chat-window) #primaryPane .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}
   html:not(.chat-window) #primaryPane .chat-title-line button svg,#runningSummary .recent-icon{width:19px;height:19px}
   #primaryPane #runningSummary{width:44px;min-width:44px;min-height:44px;justify-content:center;padding:8px}
+  #primaryPane #refreshThread{width:40px;min-width:40px;height:40px;min-height:40px}
   #primaryPane #runningSummary:not(.has-unread){background:transparent;color:var(--accent)}
   #primaryPane #runningLabel{display:none}
   #primaryPane .notification-count{top:0;right:0}
@@ -2468,7 +2487,7 @@ SOFTWARE.
     <div id="sidebarResizer" class="pane-resizer sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" title="拖拽调整侧边栏宽度（双击恢复默认）" tabindex="0"></div>
   </aside>
   <main class="chat" id="primaryPane">
-    <header class="chat-head"><button id="back" class="secondary back" type="button" aria-label="返回会话列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="pinThread" class="fork-thread pin-thread" type="button" hidden aria-pressed="false" title="置顶会话" aria-label="置顶会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><div class="chat-head-right"><button id="splitToggle" class="pane-icon-btn split-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="splitMenu" aria-label="分屏" title="选择分屏布局"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>分屏</span></button><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel"></span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></div></header>
+    <header class="chat-head"><button id="back" class="secondary back" type="button" aria-label="返回会话列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="pinThread" class="fork-thread pin-thread" type="button" hidden aria-pressed="false" title="置顶会话" aria-label="置顶会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><div class="chat-head-right"><button id="refreshThread" class="pane-icon-btn refresh-thread" type="button" title="刷新当前会话" aria-label="刷新当前会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M4.8 9a7.5 7.5 0 0 1 12.4-3L20 10M4 14l2.8 4A7.5 7.5 0 0 0 19.2 15"/></svg></button><button id="splitToggle" class="pane-icon-btn split-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="splitMenu" aria-label="分屏" title="选择分屏布局"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>分屏</span></button><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel"></span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></div></header>
 
     <div id="forwardSelectionBar" class="hidden" role="region" aria-label="选择要转发的消息"><span id="forwardSelectionCount" aria-live="polite"></span><button id="forwardSelectionCancel" class="secondary" type="button">取消多选</button><button id="forwardSelectionNext" class="primary" type="button">下一步</button></div>
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button" aria-live="polite">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
@@ -3076,6 +3095,8 @@ const uiText = initLanguage({
   "设备": ["Devices","デバイス"],
   "团队共享（Team）": ["Team sharing","チーム共有"],
   "刷新会话": ["Refresh sessions","セッションを更新"],
+  "刷新当前会话": ["Refresh conversation","現在の会話を更新"],
+  "正在刷新…": ["Refreshing…","更新中…"],
   "AI 工具": ["AI tools","AI ツール"],
   "搜索会话或项目": ["Search sessions or projects","セッションやプロジェクトを検索"],
   "新建会话": ["New session","新規セッション"],
@@ -11142,7 +11163,46 @@ const uiText = initLanguage({
   $('activityDialog').addEventListener('click',event=>{if(event.target!==$('activityDialog'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()});
   $('older').onpointerdown=()=>{stickToBottom=false};
   $('older').onclick=()=>requestOlderHistory(true);
-  $('refresh').onclick=()=>loadProjects(false);$('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
+  let manualRefreshBusy=false;
+  async function refreshCurrentThread(triggerButton=$('refreshThread')){
+    if(manualRefreshBusy||authRedirecting)return;
+    manualRefreshBusy=true;
+    const started=Date.now();
+    const buttons=[triggerButton,$('refreshThread')].filter((b,i,a)=>b&&a.indexOf(b)===i);
+    for(const b of buttons){b.classList.add('spinning');b.setAttribute('aria-busy','true')}
+    try{
+      const openThreadActive=Boolean(selectedThread&&$('shell').classList.contains('chat-open'));
+      if(openThreadActive){
+        const tid=selectedThread.id;
+        renderThreadSubtitle(uiText('正在刷新…'));
+        prefetchCache.delete(tid);
+        dirtyStreamNodes.clear();
+        clearLiveStatus();
+        streamNeedCatchup=false;
+        startEvents(true);
+        await Promise.allSettled([
+          loadHistory(false,false),
+          loadProjects(true),
+          loadUsage(true),
+          jobId?pollJob():Promise.resolve(),
+          pollTrackedJobs(),
+          refreshThreadGoal(tid)
+        ]);
+        if(selectedThread?.id===tid)renderThreadSubtitle();
+      }else{
+        await Promise.allSettled([loadProjects(false),loadUsage(true)]);
+      }
+    }finally{
+      const wait=Math.max(0,400-(Date.now()-started));
+      setTimeout(()=>{
+        for(const b of buttons){b.classList.remove('spinning');b.removeAttribute('aria-busy')}
+        manualRefreshBusy=false;
+      },wait);
+    }
+  }
+  $('refreshThread').onclick=()=>void refreshCurrentThread($('refreshThread'));
+  $('refresh').onclick=()=>void refreshCurrentThread($('refresh'));
+  $('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
   // Going back to the list closes the conversation, so a later refresh or page reload stays on the list.
   function leaveThread(){invalidateFilePreview();clearForwardSelection();closeAttachmentMenu();cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;tabProjectName='';updateBrowserTitle();releaseInactiveAttachmentBuffers(null);$('imageAttachments').replaceChildren();renderGoalCard(null);composeError('');paneSession.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
   $('newButton').onclick=()=>{delete $('newModel').dataset.manual;if(cliMode()){newTool=workspaceTools.includes(activeProvider)?activeProvider:(workspaceTools[0]||null);newRoot=selectedThread?selectedProject?.root||null:null;$('newModel').value='';newError(projects.length||!$('manageProjects').classList.contains('hidden')?'':uiText('电脑尚未连接'));fillNewDialog();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal();return}if(!visibleProjects().length){alert(uiText('电脑尚未连接'));return}refreshNewProjects();const list=visibleProjects().filter(p=>!p.plain_chat);if(list.length)$('newProject').value=list.some(p=>projectOptionKey(p)===projectOptionKey(selectedProject))?projectOptionKey(selectedProject):projectOptionKey(list[0]);configureProvider({provider:workspaceProvider==='multi'?activeProvider:workspaceProvider});fillNewModels();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal()};
