@@ -33,7 +33,7 @@ class CliPreviewTests(unittest.TestCase):
         target.write_text('native CLI fixture answer 5817', encoding='utf-8')
         extra = self.extra / 'different.md'
         extra.write_text('# migrated fixture', encoding='utf-8')
-        with patch('file_preview.configured_preview_roots', return_value=[str(self.extra)]):
+        with patch('file_preview._preview_config', return_value={'roots': [str(self.extra)], 'project_files': []}):
             for value in [target.name, target, target.as_uri(), str(target) + ':7']:
                 with self.subTest(path=value):
                     code, data = self.get(value)
