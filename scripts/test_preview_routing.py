@@ -39,7 +39,10 @@ class PreviewRoutingTests(unittest.TestCase):
             spec.loader.exec_module(module)
             module.TOKEN_FILE = getattr(self.fixture, 'token' + name)
             module.visible_thread = lambda tid, root=root: {'cwd': str(root)} if tid == THREAD else None
-            module.project_roots = lambda root=root, extra=extra: [{'id': 'project', 'root': str(root)}, {'id': 'project', 'root': str(extra)}]
+            module.project_roots = lambda root=root, extra=extra: [
+                {'id': 'project', 'native_project_id': 'project', 'root': str(root)},
+                {'id': 'project', 'native_project_id': 'project', 'root': str(extra)},
+            ]
             # Supply the same trusted local grants that the config reader would
             # provide, without touching the user's real per-device config.
             module.preview_file = preview_file
@@ -61,7 +64,10 @@ class PreviewRoutingTests(unittest.TestCase):
         for machine, (root, extra, module) in self.machines.items():
             target = extra / 'different name.py'
             self.assertEqual(self.get(target,machine)[0],200)
-            module.project_roots = lambda root=root,extra=extra: [{'id':'project','root':str(root)}, {'id':'unrelated','root':str(extra)}]
+            module.project_roots = lambda root=root, extra=extra: [
+                {'id': 'project', 'native_project_id': 'project', 'root': str(root)},
+                {'id': 'project', 'native_project_id': 'unrelated', 'root': str(extra)},
+            ]
             self.assertEqual(self.get(target,machine)[0],403)
             self.assertEqual(self.get('ignore_docs/report with space.txt',machine)[0],200)
             module.project_roots = lambda root=root: [{'id':'project','root':str(root)}]
