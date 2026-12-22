@@ -26,6 +26,7 @@ async function openCodex(browser, width=1280, empty=false) {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync('apps/mobile/index.html') });
     if (path === '/assets/markdown-it.min.js') return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync('apps/mobile/vendor/markdown-it.min.js') });
+    if (path === '/api/preferences') return route.fulfill({json:{user:'alice',revision:1,settings:{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}}});
     if (path === '/api/codex/projects') return route.fulfill({ json: { provider: 'multi', providers: [{ id: 'codex', ready: true }], projects: [
       { id: 'p', name: 'Project', provider: 'codex', threads: [{ id: tid, title: 'Codex sync', provider: 'codex', status: { type: 'idle' }, updated_at: 100 }] }
     ] } });
@@ -44,7 +45,7 @@ async function openCodex(browser, width=1280, empty=false) {
     return route.fulfill({ json: {} });
   });
   await page.goto('http://workanywhere.test/');
-  await page.waitForFunction(() => projects.length);
+  await page.waitForFunction(() => accountPreferencesUser==='alice' && projects.length);
   await page.evaluate(id => {const found = findThread(id); return openThread(found.project, found.thread);}, tid);
   if (!empty) await page.locator('[data-message-id="answer"]').waitFor();
   return { page, state, messages, text, errors };
@@ -59,7 +60,7 @@ async function checkDispatch(browser) {
     assert.equal(await page.inputValue('#reply'), '');
     assert.equal(await page.locator('.bubble.user').count(), 1);
     state.status = 'running';
-    await page.evaluate(() => window.tickSync());
+    await page.evaluate(() => { window.tickSync(); window.tickSync(); });
     await page.locator('#queuedInstructions').waitFor({state:'hidden'});
     await page.waitForFunction(() => document.querySelectorAll('#messages .bubble.user').length === 2);
     const entry = {id: 'native-turn-2', role: 'user', text};
@@ -69,7 +70,7 @@ async function checkDispatch(browser) {
     })), {tid, entry});
     await page.locator('[data-message-id="native-turn-2"]').waitFor();
     state.status = 'completed';
-    await page.evaluate(() => window.tickSync());
+    await page.evaluate(() => { window.tickSync(); window.tickSync(); });
     await page.waitForFunction(() => Object.keys(trackedJobs).length === 0 && !historyBusy);
     assert.equal(await page.locator('.bubble.user').count(), 2, 'history and SSE confirm the same submission');
     assert.equal(state.posts, 1);
@@ -96,7 +97,7 @@ async function checkFirstTurnReceipt(browser) {
     await page.locator('#queuedInstructions .queued-instruction').waitFor();
     state.status = 'running';
     messages.push(user(job+':user'));
-    await page.evaluate(() => window.tickSync());
+    await page.evaluate(() => { window.tickSync(); window.tickSync(); });
     await page.locator('[data-message-id="'+job+':user"]').waitFor();
     await check([job+':user']);
     const original = await page.locator('#messages .bubble.user').elementHandle();
@@ -150,7 +151,7 @@ async function checkHistoryBeforeDispatch(browser) {
     await page.evaluate(() => eventStream.dispatchEvent(new MessageEvent('changes',{data:'{"history":true}'})));
     await page.locator('[data-message-id="native-before-job"]').waitFor();
     state.status='completed';
-    await page.evaluate(() => window.tickSync());
+    await page.evaluate(() => { window.tickSync(); window.tickSync(); });
     await page.locator('#queuedInstructions').waitFor({state:'hidden'});
     assert.equal(await page.locator('.bubble.user').count(),2);
   } finally { await page.close(); }
