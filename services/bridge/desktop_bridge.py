@@ -644,6 +644,7 @@ def _codex_thread_metadata():
     # The CLI and desktop app can both report source=vscode. Merge the creator
     # information first so a second index cannot add a filtered record back.
     index = {}
+    indexed = False
     try:
         with closing(sqlite3.connect((CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
@@ -653,6 +654,7 @@ def _codex_thread_metadata():
                               "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
                               "ORDER BY updated_at DESC")
             index = {row['id']: dict(row) for row in rows}
+            indexed = True
     except sqlite3.OperationalError:
         pass  # Older profiles can rely on thread/list alone.
     cursor = None
@@ -662,7 +664,12 @@ def _codex_thread_metadata():
                   "sortKey": "updated_at", "sortDirection": "desc"}
         if cursor:
             params["cursor"] = cursor
-        result = rpc("thread/list", params)
+        try:
+            result = rpc("thread/list", params)
+        except codex_native.CodexRpcError:
+            if not indexed:
+                raise
+            break  # Preserve already read pages and the scoped local catalog.
         for thread in result.get("data", []):
             meta = index.pop(thread['id'], {})
             yield {**thread, 'path': thread.get('path') or meta.get('rollout_path'),

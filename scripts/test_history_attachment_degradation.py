@@ -67,6 +67,28 @@ class HistoryFailureTests(unittest.TestCase):
         self.assertEqual(grouped[0]['roots'], list(map(str, roots[:3])))
         self.assertEqual([thread['cwd'] for thread in grouped[0]['threads']], list(map(str, roots[:3])))
 
+    def test_native_catalog_keeps_local_sessions_when_list_rpc_times_out(self):
+        home = self.fx.root
+        db = sqlite3.connect(home / 'state_5.sqlite')
+        try:
+            db.execute('CREATE TABLE threads (id, name, title, cwd, updated_at, model, source, archived, project_id)')
+            db.executemany('INSERT INTO threads VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)', [
+                ('new', 'Latest session', '', str(home), 3, 'vscode', 0, 'registered'),
+                ('old', 'Archived', '', str(home), 2, 'vscode', 1, 'registered'),
+                ('agent', 'Internal', '', str(home), 1, 'subagent', 0, 'registered'),
+            ])
+            db.commit()
+        finally:
+            db.close()
+        failure = b.codex_native.CodexRpcError('list unavailable')
+        with (patch.object(b, 'CODEX_HOME', home), patch.object(b, 'THREAD_METADATA_READER', None),
+              patch.object(b, 'rpc', side_effect=failure)):
+            rows = list(b._codex_thread_metadata())
+            self.assertEqual([(row['id'], row['native_project_id']) for row in rows], [('new', 'registered')])
+            (home / 'state_5.sqlite').unlink()
+            with self.assertRaises(b.codex_native.CodexRpcError):
+                list(b._codex_thread_metadata())
+
     def test_attachment_index_failure_keeps_body_and_recovery_clears_warning(self):
         store = b.asset_store()
         with patch.object(store, 'enrich_delivery', side_effect=sqlite3.OperationalError('private DB path')), \
