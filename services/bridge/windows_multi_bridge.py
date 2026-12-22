@@ -33,7 +33,7 @@ def cached_account_threads(thread_id=None):
     with closing(sqlite3.connect((codex.CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
         db.row_factory = sqlite3.Row
         columns = {col[1] for col in db.execute("PRAGMA table_info(threads)")}
-        optional = ''.join(',' + key for key in ('rollout_path', 'originator') if key in columns)
+        optional = ''.join(',' + key for key in ('rollout_path', 'originator', 'project_id') if key in columns)
         selected = thread_id is not None
         id_filter = ' AND id=?' if selected else ''
         params = (account_id, thread_id) if selected else (account_id,)
@@ -44,6 +44,7 @@ def cached_account_threads(thread_id=None):
     return [{'id':row['id'],'cwd':row['cwd'],'name':row['name'] or row['title'],
              'source':row['source'], 'path':row['rollout_path'] if 'rollout_path' in columns else None,
              'originator':row['originator'] if 'originator' in columns else None,
+             'native_project_id':row['project_id'] if 'project_id' in columns else None,
              'preview':row['preview'] or '', 'updatedAt':row['updated_at'],'model':row['model'],
              'status':{'type':'notLoaded'},'canAcceptDirectInput':True} for row in rows]
 

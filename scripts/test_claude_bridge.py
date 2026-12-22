@@ -53,6 +53,8 @@ class BridgeTests(unittest.TestCase):
              patch.object(b, 'managed_project_paths', return_value=[]):
             projects = {p['provider']: p for p in b.catalog().values()}
             self.assertEqual(projects['codex']['name'], 'Native project title')
+            self.assertEqual(projects['codex']['native_project_id'], 'shared')
+            self.assertNotIn('native_project_id', projects['claude'])
             self.assertEqual(projects['claude']['name'], b.ROOT.name)
             self.assertTrue(all(Path(p['root']).samefile(b.ROOT) for p in b.catalog().values()))
             db_path.unlink()

@@ -511,26 +511,30 @@ def existing_project_path(path):
         return None
 
 
-def codex_project_names(roots):
+def codex_project_registrations(roots):
     if not roots:
         return {}
     db = Path(os.environ.get('CODEX_HOME') or native_sessions.HOME / '.codex') / 'state_5.sqlite'
-    names = {}
+    registrations = {}
+    ambiguous = set()
     try:
         with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.2)) as connection:
             rows = connection.execute(
-                'SELECT p.name, r.path FROM projects p JOIN project_roots r ON r.project_id=p.id '
+                'SELECT p.id, p.name, r.path FROM projects p JOIN project_roots r ON r.project_id=p.id '
                 'ORDER BY p.position, r.position, p.id'
             )
-            for name, path in rows:
-                if not isinstance(name, str) or not name.strip() or not isinstance(path, str):
+            for project_id, name, path in rows:
+                if not isinstance(project_id, str) or not project_id or not isinstance(path, str):
                     continue
                 root = existing_project_path(path)
-                if root in roots:
-                    names.setdefault(root, name)
+                if root not in roots:
+                    continue
+                if root in registrations and registrations[root][0] != project_id:
+                    ambiguous.add(root)
+                registrations.setdefault(root, (project_id, name if isinstance(name, str) else ''))
     except (OSError, sqlite3.Error):
         return {}
-    return names
+    return {root: entry for root, entry in registrations.items() if root not in ambiguous}
 
 
 def catalog():
@@ -553,16 +557,17 @@ def catalog():
         roots.add((item.get('provider', 'claude'), item.get('cwd', str(ROOT))))
     aliases = project_aliases({cwd for _, cwd in roots})
     codex_paths = {cwd: existing_project_path(cwd) for provider, cwd in roots if provider == 'codex'}
-    native_names = codex_project_names(set(codex_paths.values()) - {None})
+    registrations = codex_project_registrations(set(codex_paths.values()) - {None})
     projects = {}
     for provider, cwd in sorted(roots):
         root = aliases.get(cwd, cwd)
         key = project_id(provider, root)
         if key not in projects:
-            name = Path(root).name
-            if provider == 'codex':
-                name = native_names.get(codex_paths.get(cwd), name)
-            projects[key] = {'id': key, 'provider': provider, 'root': root, 'name': name, 'threads': []}
+            native_id, native_name = registrations.get(codex_paths.get(cwd), (None, '')) if provider == 'codex' else (None, '')
+            projects[key] = {'id': key, 'provider': provider, 'root': root,
+                             'name': native_name if native_name.strip() else Path(root).name, 'threads': []}
+            if native_id:
+                projects[key]['native_project_id'] = native_id
         if cwd != root:
             projects[key].setdefault('_aliases', []).append(cwd)
     return projects

@@ -48,6 +48,25 @@ class HistoryFailureTests(unittest.TestCase):
               patch.object(b, 'CHAT_ROOT', home / 'absent'), patch.object(b, '_load_custom_projects', return_value=[])):
             self.assertEqual([project['name'] for project in b.project_roots()], ['Native title', 'fallback'])
 
+    def test_snapshot_combines_registered_roots_without_rewriting_thread_cwd(self):
+        roots = [self.fx.root / str(i) for i in range(4)]
+        for root in roots:
+            root.mkdir()
+        projects = [{'id': owner, 'native_project_id': owner, 'name': 'Shared title', 'root': str(root)}
+                    for owner, root in zip(('registered', 'registered', 'registered', 'other'), roots)]
+        rows = [{'id': str(i), 'name': str(i), 'cwd': str(root), 'native_project_id': project['id']}
+                for i, (root, project) in enumerate(zip(roots, projects))]
+        with (patch.object(b, 'project_roots', return_value=projects),
+              patch.object(b, '_codex_thread_metadata', return_value=[*rows, rows[0]]),
+              patch.object(b.subprocess, 'run', side_effect=OSError),
+              patch.object(b, 'apply_recorded_runtime'), patch.object(b, 'gemini_ready', return_value=False),
+              patch.object(b.codex_native, 'read_goals_sqlite', return_value={})):
+            grouped = b.threads_snapshot(include_cwd=True)['projects']
+        self.assertEqual([group['id'] for group in grouped], ['registered', 'other'])
+        self.assertEqual([[thread['id'] for thread in group['threads']] for group in grouped], [['0', '1', '2'], ['3']])
+        self.assertEqual(grouped[0]['roots'], list(map(str, roots[:3])))
+        self.assertEqual([thread['cwd'] for thread in grouped[0]['threads']], list(map(str, roots[:3])))
+
     def test_attachment_index_failure_keeps_body_and_recovery_clears_warning(self):
         store = b.asset_store()
         with patch.object(store, 'enrich_delivery', side_effect=sqlite3.OperationalError('private DB path')), \

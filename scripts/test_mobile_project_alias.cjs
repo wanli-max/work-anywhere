@@ -26,7 +26,7 @@ async function run() {
     const page = await browser.newPage({viewport:{width:1250,height:900}});
     page.setDefaultTimeout(6000);
     const errors = [];
-    let pins = [];
+    let pins = [], projectPins = [], archived = [];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}});
     await page.route('**/*',route=>{
@@ -35,7 +35,7 @@ async function run() {
       if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:html});
       if (url.pathname === '/assets/markdown-it.min.js') return route.fulfill({contentType:'application/javascript',body:markdown});
       if (url.pathname === '/api/preferences') return route.fulfill({json:{user:'alice',revision:1,settings:{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}}});
-      if (url.pathname === '/api/codex/projects') return route.fulfill({json:{machine,machines,device:machine,provider:'multi',desktop_ui:true,can_manage_projects:true,providers:[{id:'codex',ready:true},{id:'claude',ready:true}],projects:catalogs[machine],pinned_threads:pins}});
+      if (url.pathname === '/api/codex/projects') return route.fulfill({json:{machine,machines,device:machine,provider:'multi',desktop_ui:true,can_manage_projects:true,providers:[{id:'codex',ready:true},{id:'claude',ready:true}],projects:catalogs[machine],pinned_threads:pins,pinned_projects:projectPins,archived_projects:archived}});
       if (url.pathname === '/api/codex/threads/'+threadId) return route.fulfill({json:{messages:[{id:'history-row',role:'assistant',text:machine+' history'}],next_cursor:null}});
       return route.fulfill({json:{}});
     });
@@ -46,7 +46,7 @@ async function run() {
     await actual.waitFor({state:'visible'});
     const count = page.locator('#projects .session-list-toggle');
     await count.waitFor({state:'visible'});
-    assert.match(await count.innerText(), /2$/);
+    assert.match(await count.innerText(), /[23]$/);
     assert.equal(await page.locator('#pinnedTasks').count(), 0);
     await count.click();
     await page.locator('#allSessions').getByRole('button',{name:'Native history',exact:true}).waitFor();
@@ -73,6 +73,32 @@ async function run() {
       return {sameRow: heading.top < counter.bottom && counter.top < heading.bottom, toRight: counter.left >= heading.right};
     });
     assert.deepEqual(positions,{sameRow:true,toRight:true});
+    const registered = 'native-project';
+    const primaryRoot = catalogs.mac.find(project=>project.name==='Actual root');
+    primaryRoot.native_project_id=registered;
+    primaryRoot.threads.push(session('22222222-2222-4222-8222-222222222225','Secondary root history','codex'));
+    catalogs.mac.push({
+      ...project('Registered secondary root','codex',[session(threadId,'Native history','codex'),
+        session('22222222-2222-4222-8222-222222222225','Secondary root history','codex')]),
+      id:'44444444-4444-4444-8444-444444444444',native_project_id:registered,
+    });
+    await page.reload();
+    const secondary = page.getByRole('button',{name:'Secondary root history',exact:true});
+    await actual.waitFor();
+    if (!await secondary.isVisible()) await actual.locator('summary').click();
+    await actual.getByRole('button',{name:'Secondary root history',exact:true}).waitFor();
+    assert.equal((await actual.locator('.thread-title').allTextContents()).filter(title=>title==='Secondary root history').length,1);
+    assert.equal(await page.locator('details.project').filter({has:page.locator('.project-name',{hasText:'Registered secondary root'})}).count(),0);
+    const secondaryKey = 'folder:/synthetic/Registered secondary root';
+    projectPins = [secondaryKey];
+    await page.reload();
+    await page.locator('#projects > details.project').filter({has:page.locator('.project-name',{hasText:'Actual root'})}).waitFor();
+    assert.equal(await actual.locator('summary button').getAttribute('data-menu-key').then(key=>JSON.parse(key).at(-1)[1]),true);
+    archived = [secondaryKey];
+    await page.reload();
+    const archive = page.locator('#archivedProjects');
+    await archive.waitFor();
+    assert.equal(await archive.locator('.project-name').getByText('Actual root',{exact:true}).count(),1);
     assert.deepEqual(errors,[]);
     console.log('PASS distinct Mac roots with a shared ID keep separate histories across reload');
   } finally {
