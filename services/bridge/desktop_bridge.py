@@ -531,8 +531,11 @@ def project_roots() -> list[dict]:
     try:
         rows = connection.execute("SELECT p.id,p.name,r.path FROM projects p "
                                   "JOIN project_roots r ON r.project_id=p.id ORDER BY p.position,r.position")
-        items = [{"id": row[0], "name": row[1], "root": str(Path(row[2]).resolve())}
-                 for row in rows]
+        items = []
+        for project_id, name, raw_root in rows:
+            root = Path(raw_root).resolve()
+            label = name if isinstance(name, str) and name.strip() else root.name
+            items.append({"id": project_id, "name": label, "root": str(root)})
         seen = {p["root"].lower() for p in items}
         for custom in _load_custom_projects():
             if custom["root"].lower() not in seen:

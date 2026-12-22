@@ -26,6 +26,28 @@ class HistoryFailureTests(unittest.TestCase):
         code, body, _ = self.fx.call('/threads/' + THREAD + '?limit=2', token=token)
         return code, json.loads(body)
 
+    def test_project_names_fall_back_only_when_native_name_is_empty(self):
+        home = self.fx.root
+        registered = home / 'registered'
+        fallback = home / 'fallback'
+        registered.mkdir()
+        fallback.mkdir()
+        db = sqlite3.connect(home / 'state_5.sqlite')
+        try:
+            db.executescript("""
+                CREATE TABLE projects (id, name, position);
+                CREATE TABLE project_roots (project_id, path, position);
+                INSERT INTO projects VALUES ('a', 'Native title', 0), ('b', '   ', 1);
+            """)
+            db.executemany('INSERT INTO project_roots VALUES (?, ?, 0)',
+                           [('a', str(registered)), ('b', str(fallback))])
+            db.commit()
+        finally:
+            db.close()
+        with (patch.object(b, 'CODEX_HOME', home), patch.object(b, 'HOME', home),
+              patch.object(b, 'CHAT_ROOT', home / 'absent'), patch.object(b, '_load_custom_projects', return_value=[])):
+            self.assertEqual([project['name'] for project in b.project_roots()], ['Native title', 'fallback'])
+
     def test_attachment_index_failure_keeps_body_and_recovery_clears_warning(self):
         store = b.asset_store()
         with patch.object(store, 'enrich_delivery', side_effect=sqlite3.OperationalError('private DB path')), \
