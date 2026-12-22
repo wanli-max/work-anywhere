@@ -37,14 +37,14 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(len(results), len(calls))
         for result, error in results:
             self.assertIsNone(result)
-            self.assertIsInstance(error, codex_native.CodexRpcError)
+            self.assertIsInstance(error, codex_native.CodexStartupError)
 
-    def test_process_start_failure_is_a_protocol_error(self):
+    def test_process_start_failure_is_a_startup_error(self):
         with patch('shutil.which', return_value='codex'), \
                 patch.object(codex_native.subprocess, 'Popen', side_effect=FileNotFoundError('missing')):
             result, error = codex_native.rpc_batch('codex', [('thread/loaded/list', {})])[0]
         self.assertIsNone(result)
-        self.assertIsInstance(error, codex_native.CodexRpcError)
+        self.assertIsInstance(error, codex_native.CodexStartupError)
 
     def test_missing_custom_path_is_not_silently_replaced(self):
         with patch('shutil.which', return_value='other'):

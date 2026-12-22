@@ -88,6 +88,10 @@ class CodexRpcError(RuntimeError):
         self.code = code
 
 
+class CodexStartupError(CodexRpcError):
+    """The executable could not be found or started."""
+
+
 def resolve_binary(configured: str) -> str:
     """Follow PATH only for commands or removed Microsoft Store Codex versions."""
     from shutil import which
@@ -101,7 +105,7 @@ def resolve_binary(configured: str) -> str:
         current = which('codex')
         if current:
             return current
-    raise CodexRpcError('Codex executable is unavailable; check the configured installation')
+    raise CodexStartupError('Codex executable is unavailable; check the configured installation')
 
 
 def _creationflags() -> int:
@@ -220,7 +224,7 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
     may inspect earlier replies and abort before a dependent write.
     """
     if not codex_bin:
-        err = CodexRpcError("未找到本机 Codex 可执行文件")
+        err = CodexStartupError("未找到本机 Codex 可执行文件")
         return [(None, err) for _ in calls]
     try:
         proc = subprocess.Popen(
@@ -234,7 +238,7 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
             creationflags=_creationflags(),
         )
     except (CodexRpcError, OSError) as exc:
-        err = exc if isinstance(exc, CodexRpcError) else CodexRpcError("Codex app-server could not start")
+        err = exc if isinstance(exc, CodexRpcError) else CodexStartupError("Codex app-server could not start")
         return [(None, err) for _ in calls]
     timer = threading.Timer(timeout, lambda: _kill_quiet(proc))
     timer.start()
@@ -286,8 +290,8 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
             resolved = params(results) if callable(params) else params
             results.append(call_one(method, resolved))
         return results
-    except OSError as exc:
-        err = CodexRpcError(f"无法启动 Codex app-server：{exc}")
+    except OSError:
+        err = CodexRpcError("Codex app-server protocol connection failed")
         return [(None, err) for _ in calls]
     finally:
         timer.cancel()

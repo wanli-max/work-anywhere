@@ -389,7 +389,7 @@ def rpc(method: str, params: dict) -> dict:
     try:
         return codex_native.rpc_call(CODEX, method, params, timeout=20.0)
     except OSError as error:
-        raise codex_native.CodexRpcError("Codex app-server could not start") from error
+        raise codex_native.CodexStartupError("Codex app-server could not start") from error
 
 
 def model_catalog() -> dict:
@@ -1573,6 +1573,8 @@ class Handler(BaseHTTPRequestHandler):
                         data = history(match.group(1), cursor, int(requested))
                     except HistoryIdentityError:
                         return self.send_json(503, {"error": "消息关联索引暂不可用，请稍后重试", "code": "history_identity_unavailable"})
+                    except codex_native.CodexStartupError:
+                        return self.send_json(503, {"error": "本机 Codex 无法启动，请检查设备端 Codex 安装", "code": "codex_startup_unavailable"})
                     except codex_native.CodexRpcError:
                         return self.send_json(502, {"error": "Codex history service unavailable; please retry", "code": "codex_history_unavailable"})
                     except (OSError,sqlite3.Error,AttachmentError):

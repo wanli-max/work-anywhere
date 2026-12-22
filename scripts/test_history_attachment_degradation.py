@@ -79,6 +79,13 @@ class HistoryFailureTests(unittest.TestCase):
         self.assertEqual(data['code'], 'codex_history_unavailable')
         self.assertNotIn('private startup path', json.dumps(data))
 
+    def test_startup_failure_has_its_own_http_code(self):
+        with patch.object(b, 'rpc', side_effect=b.codex_native.CodexStartupError('private startup path')):
+            code, data = self.read()
+        self.assertEqual(code, 503)
+        self.assertEqual(data['code'], 'codex_startup_unavailable')
+        self.assertNotIn('private startup path', json.dumps(data))
+
     def test_identity_failure_stays_closed(self):
         identity = ReplyIdentityStore(self.fx.root / 'receipts')
         with patch.object(identity, 'enrich', side_effect=sqlite3.OperationalError('private identity path')), \
