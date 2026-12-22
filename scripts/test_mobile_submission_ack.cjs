@@ -25,7 +25,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.locator('#reply').fill('accepted storage fault '+width+' '+confirm);
    await page.evaluate(()=>{window.originalStorageSet=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key.startsWith('working996-job')||key==='workanywhere-tracked-jobs')throw new DOMException('synthetic storage fault','QuotaExceededError');return window.originalStorageSet.call(this,key,value)}});
    const received=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/turns'));
-   await page.click('#send');if(await page.locator('#confirmDialog').evaluate(d=>d.open))await page.click('#confirmSend');
+   await page.click('#send');if(confirm)await page.locator('#confirmDialog[open] #confirmSend').click();
    const response=await received;assert.equal(response.status(),202);const accepted=await response.json();
    await page.waitForFunction(()=>!directBusy&&!document.getElementById('confirmSend').disabled);
    const visible=await page.locator('body').innerText();
