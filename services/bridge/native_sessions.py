@@ -1622,6 +1622,11 @@ def _codex_history(key, path, session_id):
             except BaseException:
                 state.reset(None)
                 raise
+            # Windows Python file handles deny replacement while open. Retain the
+            # parsed prefix, but let the native process rotate the rollout between reads.
+            if os.name == 'nt' and state.closer:
+                state.closer()
+                state.handle = state.closer = None
             # Bytes appended during this read are picked up by the next request.
             state.stamp = stamp
         messages, weight = state.messages, state.weight
