@@ -26,6 +26,7 @@ async function run() {
     const page = await browser.newPage({viewport:{width:1250,height:900}});
     page.setDefaultTimeout(6000);
     const errors = [];
+    let pins = [];
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(()=>{window.EventSource=class extends EventTarget{close(){}}});
     await page.route('**/*',route=>{
@@ -34,7 +35,7 @@ async function run() {
       if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:html});
       if (url.pathname === '/assets/markdown-it.min.js') return route.fulfill({contentType:'application/javascript',body:markdown});
       if (url.pathname === '/api/preferences') return route.fulfill({json:{user:'alice',revision:1,settings:{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}}});
-      if (url.pathname === '/api/codex/projects') return route.fulfill({json:{machine,machines,device:machine,provider:'multi',desktop_ui:true,can_manage_projects:true,providers:[{id:'codex',ready:true},{id:'claude',ready:true}],projects:catalogs[machine]}});
+      if (url.pathname === '/api/codex/projects') return route.fulfill({json:{machine,machines,device:machine,provider:'multi',desktop_ui:true,can_manage_projects:true,providers:[{id:'codex',ready:true},{id:'claude',ready:true}],projects:catalogs[machine],pinned_threads:pins}});
       if (url.pathname === '/api/codex/threads/'+threadId) return route.fulfill({json:{messages:[{id:'history-row',role:'assistant',text:machine+' history'}],next_cursor:null}});
       return route.fulfill({json:{}});
     });
@@ -43,6 +44,13 @@ async function run() {
     const group = page.locator('details.project').filter({has:page.locator('.project-name',{hasText:'ChatGPT alias'})});
     const actual = page.locator('details.project').filter({has:page.locator('.project-name',{hasText:'Actual root'})});
     await actual.waitFor({state:'visible'});
+    const count = page.locator('#projects .session-list-toggle');
+    await count.waitFor({state:'visible'});
+    assert.match(await count.innerText(), /2$/);
+    assert.equal(await page.locator('#pinnedTasks').count(), 0);
+    await count.click();
+    await page.locator('#allSessions').getByRole('button',{name:'Native history',exact:true}).waitFor();
+    await count.click();
     await group.locator('summary').click();
     assert.equal(await group.getByRole('button',{name:'Native history',exact:true}).count(),0);
     const matching = actual.getByRole('button',{name:'Native history',exact:true});
@@ -53,8 +61,18 @@ async function run() {
     assert.equal(await matching.getAttribute('data-source-machine'),'mac');
     await matching.click();
     await page.locator('#messages').getByText('mac history',{exact:true}).waitFor();
+    pins = [threadId];
     await page.reload();
     await page.locator('#messages').getByText('mac history',{exact:true}).waitFor();
+    const pinnedCount = page.locator('#pinnedTasks .session-list-header .session-list-toggle');
+    await pinnedCount.waitFor();
+    assert.match(await pinnedCount.innerText(), /[23]$/);
+    const positions = await pinnedCount.evaluate(button => {
+      const counter = button.getBoundingClientRect();
+      const heading = button.previousElementSibling.getBoundingClientRect();
+      return {sameRow: heading.top < counter.bottom && counter.top < heading.bottom, toRight: counter.left >= heading.right};
+    });
+    assert.deepEqual(positions,{sameRow:true,toRight:true});
     assert.deepEqual(errors,[]);
     console.log('PASS distinct Mac roots with a shared ID keep separate histories across reload');
   } finally {
