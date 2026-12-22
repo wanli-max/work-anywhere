@@ -535,7 +535,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                           for t in raw_threads if isinstance(t, dict) and t.get("id") in owned]
             if is_guest_sandbox_project(proj.get("name", ""), sandbox):
                 entry = {
-                    **proj,
+                    **{key: value for key, value in proj.items() if key not in ("roots", "native_project_id")},
                     "name": display_guest_project_name(proj.get("name", ""), sandbox),
                     "provider": p_prov,
                     "threads": my_threads,
