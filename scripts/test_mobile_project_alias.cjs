@@ -44,7 +44,9 @@ async function run() {
     const actual = page.locator('details.project').filter({has:page.locator('.project-name',{hasText:'Actual root'})});
     await actual.waitFor({state:'visible'});
     await group.locator('summary').click();
-    const matching = group.getByRole('button',{name:'Native history',exact:true});
+    assert.equal(await group.getByRole('button',{name:'Native history',exact:true}).count(),0);
+    const matching = actual.getByRole('button',{name:'Native history',exact:true});
+    if (!await matching.isVisible()) await actual.locator('summary').click();
     await matching.waitFor({state:'visible'});
     assert.equal(await group.getByRole('button',{name:/sibling/}).count(),0);
     assert.equal(await matching.getAttribute('data-tool'),'codex');
@@ -54,7 +56,7 @@ async function run() {
     await page.reload();
     await page.locator('#messages').getByText('mac history',{exact:true}).waitFor();
     assert.deepEqual(errors,[]);
-    console.log('PASS Mac empty project alias opens the owned Codex history and restores after reload');
+    console.log('PASS distinct Mac roots with a shared ID keep separate histories across reload');
   } finally {
     await browser.close();
   }
