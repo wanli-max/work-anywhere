@@ -1536,7 +1536,8 @@ class Handler(BaseHTTPRequestHandler):
                 roots = project_roots()
                 project = match_project(cwd, roots)
                 if not project: raise PreviewError(403, '会话目录不可用')
-                siblings = [row['root'] for row in roots if project.get('id') and row.get('id') == project['id']]
+                native_id = project.get('native_project_id')
+                siblings = [row['root'] for row in roots if native_id and row.get('native_project_id') == native_id]
                 return {'cwd': cwd, 'root': project['root'],
                         'allowed_roots': lambda: [*file_access.configured_preview_roots(), *siblings]}
             if serve_image(self, url, image_context): return
@@ -1553,18 +1554,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(200, data)
                     except PreviewError as error:
                         return self.send_json(error.status, {'error': str(error)})
-                thread = visible_thread(file_match.group(1))
-                if not thread:
-                    return self.send_json(404, {'error': '会话不存在'})
-                cwd = thread.get('cwd') or ''
-                if not cwd or not Path(cwd).is_dir():
-                    return self.send_json(409, {'error': '会话缺少有效的项目工作目录'})
-                project = match_project(cwd, project_roots())
-                if not project:
-                    return self.send_json(403, {'error': '会话目录不可用'})
                 try:
                     scope = image_context(file_match.group(1))
-                    data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd, project['root'], allowed_roots=scope['allowed_roots'])
+                    if not scope:
+                        return self.send_json(404, {'error': '会话不存在'})
+                    data = preview_file(parse_qs(url.query).get('path', [''])[0], scope['cwd'], scope['root'],
+                                        allowed_roots=scope['allowed_roots'])
                     return self.send_json(200, data)
                 except PreviewError as error:
                     return self.send_json(error.status, {'error': str(error)})

@@ -5,6 +5,7 @@ import base64
 from pathlib import Path
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 import unittest
 import sys
 from types import SimpleNamespace
@@ -34,6 +35,30 @@ class DesktopAssetTests(unittest.TestCase):
         try:response=urllib.request.urlopen(request,timeout=5)
         except urllib.error.HTTPError as error:response=error
         with response:return response.status,response.read(),dict(response.headers)
+
+    def test_preview_and_download_only_share_verified_sibling_roots(self):
+        first = self.root / 'primary'
+        second = self.root / 'secondary'
+        first.mkdir()
+        second.mkdir()
+        target = second / 'example.md'
+        target.write_bytes(b'# Same native project')
+        roots = [{'id': 'shared', 'root': str(root)} for root in (first, second)]
+        query = urlencode({'path': str(target)})
+        with (patch.object(bridge, 'project_roots', return_value=roots),
+              patch.object(bridge, 'visible_thread', return_value={'cwd': str(first)}),
+              patch.object(bridge.file_access, 'configured_preview_roots', return_value=[]),
+              patch.object(bridge.GEMINI, 'has_thread', return_value=False)):
+            for endpoint in ('file', 'download'):
+                self.assertEqual(self.call(f'/threads/{THREAD}/{endpoint}?{query}')[0], 403)
+            for project in roots:
+                project['native_project_id'] = 'verified'
+            code, body, _ = self.call(f'/threads/{THREAD}/file?{query}')
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(body)['text'], '# Same native project')
+            code, body, _ = self.call(f'/threads/{THREAD}/download?{query}')
+            self.assertEqual(code, 200)
+            self.assertEqual(body, target.read_bytes())
 
     def submit(self,text='  original\nwords  '):
         code,raw,_=self.call('/threads/'+THREAD+'/turns',{'confirmed':True,'mode':'queue','text':text,'images':[image()]})
