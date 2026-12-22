@@ -1,0 +1,566 @@
+"""Persistent shared `agy acp --stdio` client for Gemini sessions.
+
+Runs one long-lived Antigravity ACP server process and multiplexes all Gemini
+conversations over JSON-RPC stdio (`session/new`, `session/resume`,
+`session/set_model`, `session/prompt`, `session/cancel`), eliminating repeated
+per-turn/per-session cold starts and `[Notice] ... due to server restart`.
+"""
+from collections import deque
+import json
+import os
+from pathlib import Path
+import queue
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+
+
+class AcpError(RuntimeError):
+    """Base error raised by GeminiAcpClient."""
+
+
+class AcpUnavailableError(AcpError):
+    """Raised when `agy acp` cannot start or initialize (caller may fall back)."""
+
+
+class AcpDisconnectedError(AcpError):
+    """Raised when the shared `agy acp` process exits unexpectedly mid-call."""
+
+
+class AcpSessionNotFoundError(AcpError):
+    """Raised when `session/resume` cannot find a previous conversation."""
+
+
+_NOT_FOUND_HINTS = (
+    'not found',
+    'does not exist',
+    'no such',
+    'unknown session',
+    'unknown conversation',
+    'conversation not found',
+)
+
+
+def _extract_error_message(error_obj):
+    if isinstance(error_obj, dict):
+        msg = error_obj.get('message') or error_obj.get('data') or ''
+        return str(msg).strip() or json.dumps(error_obj, ensure_ascii=False)
+    return str(error_obj or 'ACP error').strip()
+
+
+def _is_not_found_error(error_obj):
+    text = _extract_error_message(error_obj).lower()
+    return any(hint in text for hint in _NOT_FOUND_HINTS)
+
+
+class GeminiAcpClient:
+    """Thread-safe persistent JSON-RPC client for a single shared `agy acp` process."""
+
+    MAX_OPEN_SESSIONS = 32
+    INIT_TIMEOUT = 30.0
+    SESSION_TIMEOUT = 30.0
+
+    def __init__(self, binary, cwd=None, env_fn=None, log_file=None, popen_fn=None):
+        self.binary = binary
+        self.cwd = str(cwd) if cwd else str(Path.home())
+        self._env_fn = env_fn
+        self._log_file = Path(log_file) if log_file else Path(tempfile.gettempdir()) / f'workanywhere-agy-acp-{os.getuid() if hasattr(os, "getuid") else 0}.log'
+        self._popen_fn = popen_fn or subprocess.Popen
+
+        self._lock = threading.RLock()
+        self._write_lock = threading.Lock()
+        self._start_lock = threading.Lock()
+
+        self._proc = None
+        self._initialized = False
+        self._capabilities = {}
+        self._next_id = 0
+        self._pending = {}       # req_id -> {'event': Event, 'response': None, 'error': None}
+        self._listeners = {}     # session_id -> queue.Queue
+        self._sessions = {}      # session_id -> {'cwd': str, 'model': str|None, 'last_used': float}
+        self._active_turns = {}  # session_id -> int count
+        self._stderr_tail = deque(maxlen=30)
+        self._closed = False
+        self._unsupported_reason = None
+
+    @property
+    def pid(self):
+        with self._lock:
+            return getattr(self._proc, 'pid', None)
+
+    def is_running(self):
+        with self._lock:
+            return self._proc is not None and self._initialized and self._proc.poll() is None
+
+    def stderr_summary(self):
+        with self._lock:
+            return '\n'.join(self._stderr_tail)
+
+    def _build_command(self):
+        return [
+            self.binary,
+            'acp',
+            '--stdio',
+            '--dangerously-skip-permissions',
+            '--log-file',
+            str(self._log_file),
+        ]
+
+    def ensure_started(self):
+        """Ensure the shared `agy acp` process is running and initialized."""
+        if self.is_running():
+            return
+        with self._start_lock:
+            if self._closed:
+                raise AcpUnavailableError('Gemini ACP client is closed')
+            if self._unsupported_reason:
+                raise AcpUnavailableError(self._unsupported_reason)
+            if self.is_running():
+                return
+            self._cleanup_dead_process()
+            cmd = self._build_command()
+            env = self._env_fn() if callable(self._env_fn) else None
+            try:
+                proc = self._popen_fn(
+                    cmd,
+                    cwd=self.cwd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    bufsize=1,
+                    start_new_session=(os.name != 'nt'),
+                    creationflags=(subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0),
+                    **({'env': env} if env is not None else {}),
+                )
+            except OSError as exc:
+                raise AcpUnavailableError(f'Failed to start agy acp: {exc}') from exc
+
+            with self._lock:
+                self._proc = proc
+                self._initialized = False
+                self._capabilities = {}
+                self._sessions.clear()
+                self._stderr_tail.clear()
+
+            threading.Thread(target=self._stderr_loop, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._reader_loop, args=(proc,), daemon=True).start()
+
+            try:
+                resp = self._rpc(
+                    'initialize',
+                    {
+                        'protocolVersion': 1,
+                        'clientCapabilities': {},
+                        'clientInfo': {'name': 'workanywhere', 'version': '1.0.0'},
+                    },
+                    timeout=self.INIT_TIMEOUT,
+                    require_init=False,
+                )
+            except Exception as exc:
+                tail = self.stderr_summary()
+                self._terminate_process(proc)
+                if 'unknown command' in tail.lower() or 'flag provided but not defined' in tail.lower():
+                    self._unsupported_reason = f'agy binary does not support acp: {tail[:200]}'
+                    raise AcpUnavailableError(self._unsupported_reason) from exc
+                raise AcpUnavailableError(f'agy acp initialize failed: {exc}') from exc
+
+            if 'error' in resp:
+                msg = _extract_error_message(resp['error'])
+                self._terminate_process(proc)
+                raise AcpUnavailableError(f'agy acp initialize error: {msg}')
+
+            with self._lock:
+                if self._proc is proc:
+                    self._capabilities = (resp.get('result') or {}).get('agentCapabilities') or {}
+                    self._initialized = True
+
+    def _stderr_loop(self, proc):
+        stream = getattr(proc, 'stderr', None)
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                text = line.strip()
+                if text:
+                    with self._lock:
+                        self._stderr_tail.append(text)
+        except (OSError, ValueError):
+            pass
+
+    def _reader_loop(self, proc):
+        stream = getattr(proc, 'stdout', None)
+        if stream is None:
+            self._on_process_exit(proc)
+            return
+        try:
+            for raw in stream:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                self._handle_message(proc, msg)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._on_process_exit(proc)
+
+    def _handle_message(self, proc, msg):
+        # 1. Response to one of our JSON-RPC requests
+        if 'id' in msg and 'method' not in msg:
+            rid = msg['id']
+            with self._lock:
+                waiter = self._pending.pop(rid, None)
+            if waiter is not None:
+                waiter['response'] = msg
+                waiter['event'].set()
+                q = waiter.get('queue')
+                if q is not None:
+                    q.put(('done', waiter))
+            return
+
+        # 2. Server-to-client JSON-RPC request (must reply so server never deadlocks)
+        if 'id' in msg and 'method' in msg:
+            self._handle_server_request(proc, msg)
+            return
+
+        # 3. Server notification (`session/update`, etc.)
+        if msg.get('method') == 'session/update':
+            params = msg.get('params') or {}
+            sid = params.get('sessionId')
+            update = params.get('update') or {}
+            if sid:
+                with self._lock:
+                    q = self._listeners.get(sid)
+                if q is not None:
+                    q.put(('update', update))
+
+    def _handle_server_request(self, proc, msg):
+        rid = msg['id']
+        method = msg.get('method') or ''
+        params = msg.get('params') or {}
+        if method == 'session/request_permission':
+            options = params.get('options') or []
+            picked = None
+            for opt in options:
+                kind = str(opt.get('kind') or '').lower()
+                if kind in ('allow_once', 'allow_always', 'allow'):
+                    picked = opt.get('optionId')
+                    break
+            if picked is None and options:
+                picked = options[0].get('optionId')
+            reply = {
+                'jsonrpc': '2.0',
+                'id': rid,
+                'result': {'outcome': {'outcome': 'selected', 'optionId': picked}} if picked else {'outcome': {'outcome': 'cancelled'}},
+            }
+        else:
+            reply = {
+                'jsonrpc': '2.0',
+                'id': rid,
+                'error': {'code': -32601, 'message': f'Unsupported client method: {method}'},
+            }
+        try:
+            self._write_json(proc, reply)
+        except OSError:
+            pass
+
+    def _on_process_exit(self, proc):
+        with self._lock:
+            if self._proc is not proc:
+                return
+            self._proc = None
+            self._initialized = False
+            self._sessions.clear()
+            pending = list(self._pending.values())
+            self._pending.clear()
+            listeners = list(self._listeners.values())
+        err = AcpDisconnectedError('Gemini ACP process exited unexpectedly')
+        for waiter in pending:
+            waiter['error'] = err
+            waiter['event'].set()
+        for q in listeners:
+            q.put(('eof', err))
+
+    def _cleanup_dead_process(self):
+        with self._lock:
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                return
+            self._proc = None
+            self._initialized = False
+            self._sessions.clear()
+
+    def _terminate_process(self, proc):
+        if proc is None:
+            return
+        with self._lock:
+            if self._proc is proc:
+                self._proc = None
+                self._initialized = False
+                self._sessions.clear()
+        try:
+            if getattr(proc, 'stdin', None) and not getattr(proc.stdin, 'closed', False):
+                proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            proc.wait(timeout=2)
+            return
+        except Exception:
+            pass
+        try:
+            if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
+                os.killpg(proc.pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+
+    def _write_json(self, proc, payload):
+        line = json.dumps(payload, ensure_ascii=False) + '\n'
+        with self._write_lock:
+            stdin = getattr(proc, 'stdin', None)
+            if stdin is None or getattr(stdin, 'closed', False):
+                raise AcpDisconnectedError('Gemini ACP stdin is closed')
+            try:
+                stdin.write(line)
+                stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise AcpDisconnectedError(f'Gemini ACP write failed: {exc}') from exc
+
+    def _rpc(self, method, params, timeout=None, require_init=True):
+        if require_init:
+            self.ensure_started()
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                raise AcpDisconnectedError('Gemini ACP process is not running')
+            self._next_id += 1
+            rid = self._next_id
+            waiter = {'event': threading.Event(), 'response': None, 'error': None}
+            self._pending[rid] = waiter
+        try:
+            self._write_json(proc, {'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params})
+        except Exception:
+            with self._lock:
+                self._pending.pop(rid, None)
+            raise
+        if not waiter['event'].wait(timeout=timeout):
+            with self._lock:
+                self._pending.pop(rid, None)
+            raise TimeoutError(f'ACP {method} timed out after {timeout}s')
+        if waiter['error'] is not None:
+            raise waiter['error']
+        return waiter['response']
+
+    def _evict_idle_sessions_if_needed(self, keep_sid=None):
+        to_close = []
+        with self._lock:
+            if len(self._sessions) <= self.MAX_OPEN_SESSIONS:
+                return
+            idle = [
+                (info['last_used'], sid)
+                for sid, info in self._sessions.items()
+                if sid != keep_sid and self._active_turns.get(sid, 0) == 0
+            ]
+            idle.sort()
+            excess = len(self._sessions) - self.MAX_OPEN_SESSIONS
+            for _, sid in idle[:excess]:
+                self._sessions.pop(sid, None)
+                to_close.append(sid)
+        for sid in to_close:
+            try:
+                self._rpc('session/close', {'sessionId': sid}, timeout=5.0)
+            except Exception:
+                pass
+
+    def open_session(self, *, native_id=None, cwd=None, model=None):
+        """Open or resume a session inside the shared `agy acp` process."""
+        self.ensure_started()
+        target_cwd = str(cwd or self.cwd)
+        sid = None
+        current_model = None
+
+        if native_id:
+            with self._lock:
+                cached = self._sessions.get(native_id)
+                if cached and cached.get('cwd') == target_cwd:
+                    cached['last_used'] = time.monotonic()
+                    sid = native_id
+                    current_model = cached.get('model')
+            if sid is None:
+                resp = self._rpc(
+                    'session/resume',
+                    {'sessionId': native_id, 'cwd': target_cwd, 'mcpServers': []},
+                    timeout=self.SESSION_TIMEOUT,
+                )
+                if 'error' in resp:
+                    if _is_not_found_error(resp['error']):
+                        raise AcpSessionNotFoundError(_extract_error_message(resp['error']))
+                    raise AcpError(_extract_error_message(resp['error']))
+                res = resp.get('result') or {}
+                sid = res.get('sessionId') or native_id
+                current_model = ((res.get('models') or {}).get('currentModelId')) or None
+                with self._lock:
+                    self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'last_used': time.monotonic()}
+        else:
+            resp = self._rpc(
+                'session/new',
+                {'cwd': target_cwd, 'mcpServers': []},
+                timeout=self.SESSION_TIMEOUT,
+            )
+            if 'error' in resp:
+                raise AcpError(_extract_error_message(resp['error']))
+            res = resp.get('result') or {}
+            sid = res.get('sessionId')
+            if not sid:
+                raise AcpError('ACP session/new returned no sessionId')
+            current_model = ((res.get('models') or {}).get('currentModelId')) or None
+            with self._lock:
+                self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'last_used': time.monotonic()}
+
+        if model and model != 'default' and current_model != model:
+            sm_resp = self._rpc(
+                'session/set_model',
+                {'sessionId': sid, 'modelId': model},
+                timeout=self.SESSION_TIMEOUT,
+            )
+            if 'error' in sm_resp:
+                raise AcpError(f'ACP set_model failed: {_extract_error_message(sm_resp["error"])}')
+            with self._lock:
+                if sid in self._sessions:
+                    self._sessions[sid]['model'] = model
+                    self._sessions[sid]['last_used'] = time.monotonic()
+
+        self._evict_idle_sessions_if_needed(keep_sid=sid)
+        return sid
+
+    def cancel_session(self, session_id):
+        """Send non-destructive `session/cancel` for one session without stopping the shared daemon."""
+        if not session_id:
+            return False
+        with self._lock:
+            proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return False
+        try:
+            self._write_json(proc, {'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': session_id}})
+            return True
+        except OSError:
+            return False
+
+    def drop_session(self, session_id):
+        """Close and forget one session (e.g. if deleted) without affecting other sessions."""
+        if not session_id:
+            return
+        with self._lock:
+            existed = self._sessions.pop(session_id, None) is not None
+        if existed and self.is_running():
+            try:
+                self._rpc('session/close', {'sessionId': session_id}, timeout=5.0)
+            except Exception:
+                pass
+
+    def run_prompt(self, session_id, text, on_update=None, on_started=None):
+        """Run one turn on `session_id`, streaming updates via `on_update(update_dict)` on the caller thread."""
+        self.ensure_started()
+        turn_queue = queue.Queue()
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                raise AcpDisconnectedError('Gemini ACP process is not running')
+            self._next_id += 1
+            rid = self._next_id
+            waiter = {'event': threading.Event(), 'response': None, 'error': None, 'queue': turn_queue}
+            self._pending[rid] = waiter
+            self._listeners[session_id] = turn_queue
+            self._active_turns[session_id] = self._active_turns.get(session_id, 0) + 1
+            if session_id in self._sessions:
+                self._sessions[session_id]['last_used'] = time.monotonic()
+
+        try:
+            self._write_json(
+                proc,
+                {
+                    'jsonrpc': '2.0',
+                    'id': rid,
+                    'method': 'session/prompt',
+                    'params': {
+                        'sessionId': session_id,
+                        'prompt': [{'type': 'text', 'text': text}],
+                    },
+                },
+            )
+            if callable(on_started):
+                on_started()
+
+            while True:
+                kind, payload = turn_queue.get()
+                if kind == 'update':
+                    if callable(on_update):
+                        on_update(payload)
+                    continue
+                if kind == 'eof':
+                    raise payload
+                if kind == 'done':
+                    # Drain any updates that arrived before the final response
+                    while True:
+                        try:
+                            k2, p2 = turn_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if k2 == 'update' and callable(on_update):
+                            on_update(p2)
+                    if payload['error'] is not None:
+                        raise payload['error']
+                    return payload['response']
+        finally:
+            with self._lock:
+                self._pending.pop(rid, None)
+                if self._listeners.get(session_id) is turn_queue:
+                    self._listeners.pop(session_id, None)
+                rem = self._active_turns.get(session_id, 1) - 1
+                if rem <= 0:
+                    self._active_turns.pop(session_id, None)
+                else:
+                    self._active_turns[session_id] = rem
+                if session_id in self._sessions:
+                    self._sessions[session_id]['last_used'] = time.monotonic()
+
+    def reset(self):
+        """Restart the shared daemon lazily on next call (e.g. after re-login)."""
+        with self._lock:
+            self._unsupported_reason = None
+            proc = self._proc
+        self._terminate_process(proc)
+
+    def close(self):
+        """Shut down the shared `agy acp` process cleanly."""
+        with self._lock:
+            self._closed = True
+            proc = self._proc
+        self._terminate_process(proc)
