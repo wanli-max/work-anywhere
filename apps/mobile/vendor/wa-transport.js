@@ -181,23 +181,31 @@ function encryptedTransport(prefix, secret, lifetime=new AbortController()){
   }
   const images=new WeakMap();
   async function image(img,url){
-    images.get(img)?.abort();
+    const prev=images.get(img);
+    if(prev){prev.controller.abort();prev.release?.()}
     const controller=new AbortController();
-    images.set(img,controller);
+    const record={controller,release:null};
+    images.set(img,record);
     try{
       const response=await request(url,{signal:controller.signal});
       if(!response.ok||!response.headers.get('Content-Type').startsWith('image/'))throw invalid();
       const blob=await response.blob();
       if(controller.signal.aborted)return;
       const source=URL.createObjectURL(blob);
+      let released=false;
       const release=()=>{
+        if(released)return;
+        released=true;
         URL.revokeObjectURL(source);
         img.removeEventListener('load',release);
         img.removeEventListener('error',release);
       };
+      record.release=release;
+      img.loading='eager';
       img.addEventListener('load',release);
       img.addEventListener('error',release);
       img.src=source;
+      setTimeout(()=>{if(!img.isConnected)release()},30000);
     }catch{if(!controller.signal.aborted)img.dispatchEvent(new Event('error'))}
   }
   // The draft store has to survive navigation. Isolate its local encryption

@@ -4754,10 +4754,14 @@ const uiText = initLanguage({
   // Frames share origin storage. Keep the secondary navigation and job keys
   // private without forking preferences or attachment ownership.
   const paneSession=paneHost?{
-    getItem:k=>sessionStorage.getItem('workanywhere-pane:'+paneHost.id+':'+k),
-    setItem:(k,v)=>sessionStorage.setItem('workanywhere-pane:'+paneHost.id+':'+k,v),
-    removeItem:k=>sessionStorage.removeItem('workanywhere-pane:'+paneHost.id+':'+k)
-  }:sessionStorage;
+    getItem:k=>{try{return sessionStorage.getItem('workanywhere-pane:'+paneHost.id+':'+k)}catch{return null}},
+    setItem:(k,v)=>{try{sessionStorage.setItem('workanywhere-pane:'+paneHost.id+':'+k,v)}catch{}},
+    removeItem:k=>{try{sessionStorage.removeItem('workanywhere-pane:'+paneHost.id+':'+k)}catch{}}
+  }:{
+    getItem:k=>{try{return sessionStorage.getItem(k)}catch{return null}},
+    setItem:(k,v)=>{try{sessionStorage.setItem(k,v)}catch{}},
+    removeItem:k=>{try{sessionStorage.removeItem(k)}catch{}}
+  };
   const navStorage=paneHost?paneSession:localStorage;
   const mathEscape=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const mathGreek={alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ϵ',varepsilon:'ε',zeta:'ζ',eta:'η',theta:'θ',vartheta:'ϑ',iota:'ι',kappa:'κ',lambda:'λ',mu:'μ',nu:'ν',xi:'ξ',pi:'π',varpi:'ϖ',rho:'ρ',varrho:'ϱ',sigma:'σ',varsigma:'ς',tau:'τ',upsilon:'υ',phi:'ϕ',varphi:'φ',chi:'χ',psi:'ψ',omega:'ω',Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Xi:'Ξ',Pi:'Π',Sigma:'Σ',Upsilon:'Υ',Phi:'Φ',Psi:'Ψ',Omega:'Ω'};
@@ -5219,7 +5223,7 @@ const uiText = initLanguage({
   fileResizer.onpointerup=fileResizer.onpointercancel=event=>{if(fileResize===event.pointerId){fileResize=null;document.documentElement.classList.remove('file-preview-resizing')}};
   fileResizer.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home'].includes(event.key))return;event.preventDefault();setFilePreviewWidth(event.key==='Home'?innerWidth*.38:$('filePreviewPane').getBoundingClientRect().width+(event.key==='ArrowLeft'?20:-20))};
   document.addEventListener('click',event=>{
-    const link=event.target.closest('a[data-preview-path]');if(!link)return;event.preventDefault();
+    const link=event.target.closest('a[data-preview-path]');if(!link||!link.closest('#messages,#live'))return;event.preventDefault();
     const node=link.closest('.bubble'),thread=node?._assetThread||selectedThread?.id,machine=node?._assetMachine||threadMachineOf(thread)||currentMachine;
     if(!thread||thread!==selectedThread?.id){composeError(uiText('请先打开文件所在会话'));return}
     filePreviewFocus=link;
@@ -5283,7 +5287,7 @@ const uiText = initLanguage({
   }
   function syncFormNotice(id,entry){
     if(!id||!entry)return;
-    const messages=entry.messages||[],answered=readActivity('workanywhere-answered-questions');
+    const messages=entry.messages||[],answered=(typeof answeredQuestions!=='undefined'&&answeredQuestions)||readActivity('workanywhere-answered-questions');
     const lastUser=lastFormBoundary(messages);
     const ids=messages.filter((item,index)=>index>=lastUser&&item.questions?.length&&!answered[item.id]).map(item=>item.id).sort();
     const key=machineKey('form:'+id,threadMachineOf(id)),next=ids.join('|');
@@ -5979,9 +5983,9 @@ const uiText = initLanguage({
     }
     const distance=(viewport.scrollHeight||0)-(viewport.scrollTop||0)-(viewport.clientHeight||0);
     const hasOverflow=(viewport.scrollHeight||0)-(viewport.clientHeight||0)>120;
-    const show=hasOverflow&&distance>90;
-    if(show)placeJumpButton();
-    button.classList.toggle('hidden',!show);
+    const show=hasOverflow&&distance>90,wasHidden=button.classList.contains('hidden');
+    if(show&&wasHidden)placeJumpButton();
+    if(wasHidden===show)button.classList.toggle('hidden',!show);
   }
   // CLI workspace: 12px above the history's bottom edge, i.e. above the composer with any note over it, at whatever height a
   // long draft gives it (the fixed 140px covered a tall draft). The desktop workspace keeps its fixed place.
@@ -6411,6 +6415,7 @@ const uiText = initLanguage({
   function bubbleMetadata(node){return {...(node._timestamp?{timestamp:node._timestamp}:{}),...(node._messageSource?{message_source:node._messageSource}:{})}}
   function bubbleRole(role){return role==='user'?'user':role==='system'?'system':role==='command'?'command':role==='approval'?'approval':'assistant'}
   function updateBubble(item,role,text,phase,streaming=false,displayText=null){
+    const prevRole=item.dataset.role||'',prevPhase=item.dataset.phase||'',prevStreaming=item.classList.contains('streaming');
     const wasUser=item.classList.contains('user'),source=reportSource(item,role,text),shownRole=source?'assistant':role;
     item.className='bubble '+shownRole+(phase?.startsWith('turn_')?' turn-end '+phase:'')+(streaming?' streaming':'');
     item.dataset.role=role;
@@ -6438,7 +6443,7 @@ const uiText = initLanguage({
     }
     hydrateLocalImages(item);
     if(role==='command'){if(streaming)item.scrollTop=item.scrollHeight;scheduleFoldCommands()}
-    scheduleMessageGroups();
+    if(prevRole!==role||prevPhase!==(phase||'')||prevStreaming!==Boolean(streaming)||role==='system'||role==='command')scheduleMessageGroups();
     return item;
   }
   function bubble(role,text,parent,id,phase,streaming=false,animate=false,attachments=[],message=null){
@@ -7757,16 +7762,24 @@ const uiText = initLanguage({
   // last they go. A name too long to be whole even then is cut either way, so the rings stay. The full reading stays in the rings'
   // accessible name and tooltip.
   const composerFits=['','labels','labels tool','labels tool values','labels tool values caret','labels tool values caret tight','labels tool values caret tight snug','labels tool values caret tight snug stack','labels tool values caret tight snug stack quota'];
+  let lastComposerFitKey='';
   function fitComposerRow(){
     const row=$('reply').nextElementSibling,label=$('modelButtonLabel');
-    for(const controls of [row,document.querySelector('.quick-compose-actions')]){
-      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliBridge()&&width>0&&width<=480);
+    const quickControls=paneHost?null:document.querySelector('.quick-compose-actions');
+    const rowWidth=Math.round(row.getBoundingClientRect().width);
+    row.toggleAttribute('data-compact',cliBridge()&&rowWidth>0&&rowWidth<=480);
+    if(quickControls){
+      const qw=Math.round(quickControls.getBoundingClientRect().width);
+      quickControls.toggleAttribute('data-compact',cliBridge()&&qw>0&&qw<=480);
     }
-    if(row.hasAttribute('data-compact')){delete row.dataset.fit;return}
+    if(row.hasAttribute('data-compact')){lastComposerFitKey='';delete row.dataset.fit;return}
     if($('draftActionsDialog').open)$('draftActionsDialog').close();
     // Wide desktop controls keep their existing inline layout.
 
-    if(!cliBridge()){delete row.dataset.fit;return}
+    if(!cliBridge()){lastComposerFitKey='';delete row.dataset.fit;return}
+    const fitKey=rowWidth+'|'+($('quota')?.dataset.state||'')+'|'+($('usage')?.querySelectorAll('.weekly-ring').length||0)+'|'+[...row.children].map(el=>el.hidden||el.classList.contains('hidden')?'':el.textContent).join('\x1f');
+    if(fitKey===lastComposerFitKey)return;
+    lastComposerFitKey=fitKey;
     for(const fit of composerFits){row.dataset.fit=fit;if($('composeSpacer').getBoundingClientRect().width>=1||label.scrollWidth<=label.clientWidth)return}
     row.dataset.fit=composerFits[composerFits.length-2];
   }
@@ -7870,7 +7883,7 @@ const uiText = initLanguage({
       year:date.getFullYear()===today.getFullYear()?undefined:'numeric',month:'short',day:'numeric'
     });
   }
-  setInterval(()=>{for(const node of document.querySelectorAll('[data-time]'))node.textContent=relativeTime(Number(node.dataset.time))},60000);
+  if(!paneHost)setInterval(()=>{if(document.hidden)return;for(const node of document.querySelectorAll('[data-time]')){const next=relativeTime(Number(node.dataset.time));if(node.textContent!==next)node.textContent=next}},60000);
   function byRecent(a,b){return activityTime(b)-activityTime(a)}
   function latestActivity(project){return project.threads.reduce((latest,thread)=>Math.max(latest,activityTime(thread)),0)}
   let allSessionsOpen=false;
@@ -8309,7 +8322,8 @@ const uiText = initLanguage({
     if($('activityDialog').open)renderActivityPopup();
     renderToolBadges();
   }
-  $('sessionSearch').addEventListener('input',()=>{renderSidebar();$('projects').scrollTop=0});
+  let sessionSearchTimer=0;
+  $('sessionSearch').addEventListener('input',()=>{clearTimeout(sessionSearchTimer);sessionSearchTimer=setTimeout(()=>{renderSidebar();$('projects').scrollTop=0},120)});
   // Archiving changes the page first and then tells the cloud; a failed request puts the group back.
   // Only the user's last change to a group settles it: an earlier answer still brings the cloud's other groups.
   let archiveTurn=0,archiveFailureTimer=null;const archiveTurns=new Map();
@@ -8539,13 +8553,23 @@ const uiText = initLanguage({
     // Past its reset time the window was refilled: its old percent would mislead until the next read.
     const reading=win=>{const refilled=!!(win.resetsAt&&win.resetsAt*1000<=Date.now());return {refilled,used:refilled?0:win.usedPercent}};
     const pair=(windows,prefix='')=>[[300,uiText('5 小时额度')],[10080,uiText('周额度')]].flatMap(([minutes,name])=>{
-      const win=windows.find(window=>window.windowDurationMins===minutes),label=prefix+name;
+      const win=windows.find(window=>window.windowDurationMins===minutes),label=String(prefix||'')+String(name||'');
+      const mk=(cls,txt)=>{const s=document.createElement('span');s.className=cls;s.textContent=txt;return s};
       // A tool that reports one window but not the other (Codex has no 5-hour limit) still gets both rows.
-      if(!win){if(!windows.length)return [];const row=document.createElement('div');row.className='usage-row unlimited';row.innerHTML='<span class="usage-label">'+label+('</span> <span class="usage-used">'+uiText("无此限制")+'</span> <span class="usage-reset"></span>');return [row]}
+      if(!win){
+        if(!windows.length)return [];
+        const row=document.createElement('div');row.className='usage-row unlimited';
+        row.append(mk('usage-label',label),document.createTextNode(' '),mk('usage-used',uiText('无此限制')),document.createTextNode(' '),mk('usage-reset',''));
+        return [row];
+      }
       const {refilled,used}=reading(win);
       const row=document.createElement('div'),value=Math.max(0,Math.min(100,used));row.className='usage-row'+(used>=80?' warning':'');
-      row.innerHTML='<span class="usage-label">'+label+'</span> <span class="usage-used">'+(refilled?uiText('待更新'):uiText('已用 ')+used+'%')+'</span> <span class="usage-reset">'+(win.resetsAt&&!refilled?resetText(win.resetsAt):'')+'</span><div class="usage-bar" role="progressbar" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+value+'"><span></span></div>';
-      row.querySelector('.usage-bar span').style.width=value+'%';return [row];
+      const bar=document.createElement('div'),fill=document.createElement('span');
+      bar.className='usage-bar';bar.setAttribute('role','progressbar');bar.setAttribute('aria-label',label);
+      bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',String(value));
+      fill.style.width=value+'%';bar.append(fill);
+      row.append(mk('usage-label',label),document.createTextNode(' '),mk('usage-used',refilled?uiText('待更新'):uiText('已用 ')+used+'%'),document.createTextNode(' '),mk('usage-reset',win.resetsAt&&!refilled?resetText(win.resetsAt):''),bar);
+      return [row];
     });
     const rows=[...pair(numbered(limits.filter(limit=>!limit.extra))),...limits.filter(limit=>limit.extra).flatMap(limit=>pair(numbered([limit]),limit.limitName+' '))];
     // Gemini says a failed or signed-out read in a visible line, even before any number was read; old numbers get a short hint.
@@ -9043,11 +9067,12 @@ const uiText = initLanguage({
       }
     }
   }
-  setInterval(()=>void pollOtherMachines(),60000);
+  if(!paneHost)setInterval(()=>void pollOtherMachines(),60000);
   async function loadProjects(background=false){
-    if(authRedirecting||projectBusy||(background&&document.hidden))return;
+    if(authRedirecting||(background&&document.hidden))return;
+    if(projectBusy){if(!background)queueSync({projects:true});return}
     if(!paneHost){void loadUsage(!background);void syncSidebar()}
-    else if(!usageData&&!(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
+    else if(!usageData&&!(paneBootstrap?.usage&&!paneBootReads.has('usage')&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
     projectBusy=true;
     const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch;
     const pinRevision=pinTurn,projectPinRevision=projectPinTurn;
@@ -9335,8 +9360,8 @@ const uiText = initLanguage({
       $('messages').append(fragment);renderQuestions();scrollToBottom(false);
       if(deferred.length){
         const id=selectedThread.id,epoch=messagesRenderEpoch,context=eventContextIdentity(),box=$('messages'),viewport=$('history');
-        const guard=()=>epoch===messagesRenderEpoch&&selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting;
-        prependDeferredBubbles(deferred,box,viewport,guard);
+        const anchorNode=box.firstElementChild;
+        prependDeferredBubbles(deferred,box,viewport,epoch,()=>selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting,anchorNode);
       }
       // A copy read after the session's last activity already shows the finished turn.
       if(cacheFresh(selectedThread.id)){markViewed(selectedThread.id);queueSync({history:true})}
@@ -9345,12 +9370,13 @@ const uiText = initLanguage({
     }else{$('messages').replaceChildren(renderHistorySkeleton());await loadHistory(false)}
   }
   let messagesRenderEpoch=0;const pendingDeferredIds=new Set();
-  function prependDeferredBubbles(items,box,viewport,guard){
+  function prependDeferredBubbles(items,box,viewport,epoch,guard,anchorNode=null){
     pendingDeferredIds.clear();
     for(const item of items)if(item.id)pendingDeferredIds.add(item.id);
-    let cursor=items.length;
+    let cursor=items.length,insertBeforeNode=anchorNode;
     const chunkSize=24;
     function step(){
+      if(epoch!==messagesRenderEpoch)return;
       if(!guard()||cursor<=0){pendingDeferredIds.clear();return}
       const start=Math.max(0,cursor-chunkSize);
       const slice=items.slice(start,cursor);
@@ -9364,11 +9390,15 @@ const uiText = initLanguage({
         bubble(bubbleRole(item.role),item.text,headFrag,item.id,item.phase,!!item.streaming,false,item.attachments,item);
       }
       if(headFrag.childNodes.length){
-        box.prepend(headFrag);
+        const firstNew=headFrag.firstElementChild;
+        if(insertBeforeNode&&insertBeforeNode.parentElement===box)box.insertBefore(headFrag,insertBeforeNode);
+        else box.prepend(headFrag);
+        if(firstNew)insertBeforeNode=firstNew;
         if(stickToBottom)scrollToBottom(false);
         else{viewport.scrollTop=beforeTop+viewport.scrollHeight-beforeH;lastScrollTop=viewport.scrollTop}
       }
       if(cursor>0)requestAnimationFrame(step);
+      else{pendingDeferredIds.clear();renderQuestions()}
     }
     requestAnimationFrame(step);
   }
@@ -9517,7 +9547,9 @@ const uiText = initLanguage({
         // the cache, so reopening the session cannot show it again; on screen only an answer given here stays.
         const latest=new Set(data.messages.map(item=>item.id)),gone=cached.messages.filter(item=>item.role==='approval'&&!latest.has(item.id));
         if(gone.length){cached.messages=cached.messages.filter(item=>!gone.includes(item));for(const item of gone){const node=existing.get(item.id);if(node&&!node.querySelector('.approval-card.answered'))node.remove()}changed=true}
-        cached.updatedAt=listed;cacheThread(id,cached);storeThread(id);renderQuestions();markViewed(id);
+        const metaChanged=cached.updatedAt!==listed;cached.updatedAt=listed;
+        if(changed||metaChanged){cacheThread(id,cached);if(changed)storeThread(id);renderQuestions()}
+        markViewed(id);
         if(changed&&data.messages.some(item=>item.phase==='turn_completed'||item.phase==='turn_failed'||item.phase==='final_answer'))queueSync({projects:true});
         if(changed&&stickToBottom)scrollToBottom(false);
         else{
@@ -9564,7 +9596,10 @@ const uiText = initLanguage({
       }else{
         const epoch=++messagesRenderEpoch;
         box.replaceChildren(fragment);scrollToBottom(false);
-        if(deferredItems.length)prependDeferredBubbles(deferredItems,box,viewport,()=>epoch===messagesRenderEpoch&&current());
+        if(deferredItems.length){
+          const anchorNode=box.firstElementChild;
+          prependDeferredBubbles(deferredItems,box,viewport,epoch,()=>selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting,anchorNode);
+        }
       }
       const previous=older?cachedThreadEntry(id)?.messages||[]:[];
       const seen=new Set(data.messages.map(item=>item.id));
@@ -9576,6 +9611,7 @@ const uiText = initLanguage({
       retrySync({history:true});
     }finally{
       historyBusy--;
+      if(older&&!historyBusy&&$('older')?.dataset.state==='loading')renderOlderButton('ready');
       if(!historyBusy&&queuedOlder){const resume=queuedOlder;queuedOlder=null;resume()}
       scheduleSync();
     }
@@ -12568,11 +12604,11 @@ const uiText = initLanguage({
   }
   function syncQuickUsage(){
     const src=$('usage'),dst=$('quickUsage');if(!src||!dst)return;
-    dst.innerHTML=src.innerHTML;dst.title=src.title||'';dst.setAttribute('aria-label',src.getAttribute('aria-label')||uiText('剩余额度'));
+    dst.replaceChildren(...[...src.childNodes].map(n=>n.cloneNode(true)));dst.title=src.title||'';dst.setAttribute('aria-label',src.getAttribute('aria-label')||uiText('剩余额度'));
   }
   function syncQuickUsageDetail(){
     const src=$('usageDetail'),dst=$('quickUsageDetail');if(!src||!dst)return;
-    dst.innerHTML=src.innerHTML;dst.title=src.title||'';
+    dst.replaceChildren(...[...src.childNodes].map(n=>n.cloneNode(true)));dst.title=src.title||'';
   }
   async function sendQuickChat(){
     const text=$('quickReply').value.trim();
@@ -13306,7 +13342,7 @@ const uiText = initLanguage({
     $('inboxDetailNote').classList.toggle('hidden',!msg.note);
     const body=$('inboxDetailBody');
     if(msg.forward_package?.version===1&&Array.isArray(msg.forward_package.messages))renderReceivedPackage(body,msg);
-    else if(markdown){body.className='inbox-detail-body markdown';body.innerHTML=markdown.render(msg.text)}
+    else if(documentMarkdown||markdown){body.className='inbox-detail-body markdown';body.innerHTML=(documentMarkdown||markdown).render(msg.text)}
     else{body.className='inbox-detail-body';body.textContent=msg.text}
     renderInboxAgentBanner(msg);
     $('inboxError').textContent='';
@@ -13528,7 +13564,8 @@ const uiText = initLanguage({
       machineModels.set(m,paneBootstrap.models);machineModelsReadAt.set(m,Date.now());
       if(normalizeSourceMachine(currentMachine)===m){modelList=paneBootstrap.models;modelsReadAt=Date.now()}
     }
-    if(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+    if(paneBootstrap?.usage&&!paneBootReads.has('usage')&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+      paneBootReads.add('usage');
       const m=paneBootstrap.target.machine,slot=usageSlot(m);
       usageByMachine.set(slot,{data:paneBootstrap.usage,failure:null});
       if(normalizeSourceMachine(currentMachine)===m||slot===usageSlot(currentMachine)){
@@ -14351,8 +14388,9 @@ const uiText = initLanguage({
     el.classList.remove('hidden');
     const p=document.createElement('p');p.className='feishu-note';p.textContent=job.message||label;el.append(p);
     if(job.status==='running'||job.status==='starting'){
-      if(job.url){
-        const a=document.createElement('a');a.className='feishu-auth-link';a.href=job.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;el.append(a);
+      const safeJobUrl=(()=>{try{const u=new URL(job.url);return (u.protocol==='https:'||u.protocol==='http:')?u.href:''}catch{return ''}})();
+      if(safeJobUrl){
+        const a=document.createElement('a');a.className='feishu-auth-link';a.href=safeJobUrl;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;el.append(a);
       }
       if(job.user_code){
         const row=document.createElement('div');row.className='feishu-row';
@@ -14491,8 +14529,9 @@ const uiText = initLanguage({
           readBtn.onclick=()=>void fetchFeishuDoc(url||token,title);
           acts.append(readBtn);
         }
-        if(url){
-          const openA=document.createElement('a');openA.className='secondary';openA.href=url;openA.target='_blank';openA.rel='noopener noreferrer';openA.textContent=uiText('飞书打开');
+        const safeDocUrl=(()=>{try{const u=new URL(url);return (u.protocol==='https:'||u.protocol==='http:')?u.href:''}catch{return ''}})();
+        if(safeDocUrl){
+          const openA=document.createElement('a');openA.className='secondary';openA.href=safeDocUrl;openA.target='_blank';openA.rel='noopener noreferrer';openA.textContent=uiText('飞书打开');
           acts.append(openA);
         }
         head.append(t,acts);card.append(head);
@@ -14512,7 +14551,7 @@ const uiText = initLanguage({
       feishuCurrentDoc={title:titleHint||target,content:res.content||''};
       $('feishuDocViewTitle').textContent=feishuCurrentDoc.title;
       const bodyEl=$('feishuDocViewBody');
-      if(markdown){bodyEl.innerHTML=markdown.render(feishuCurrentDoc.content||uiText('(空文档)'))}
+      if(documentMarkdown||markdown){bodyEl.innerHTML=(documentMarkdown||markdown).render(feishuCurrentDoc.content||uiText('(空文档)'))}
       else{bodyEl.textContent=feishuCurrentDoc.content||uiText('(空文档)')}
       $('feishuDocView').classList.remove('hidden');
     }catch(err){feishuNotice('');feishuErr(err.message||uiText('读取文档失败'),err)}
@@ -14659,7 +14698,7 @@ const uiText = initLanguage({
   }
   async function openSproutPanel(){if(!await sproutIdentityReady)return;if(sproutCliOnly){sproutFrame.hidden=true;sproutTasks.style.maxHeight='70vh'}else if(!sproutFrame.getAttribute('src'))sproutFrame.src='https://research.oridock.com/workanywhere-verify';else sproutFrame.contentWindow.postMessage({type:'sprout-refresh'},'https://research.oridock.com');if(!sproutDialog.open)sproutDialog.showModal();void refreshSproutTasks()}
   $('sproutButton').onclick=openSproutPanel;$('sproutClose').onclick=()=>sproutDialog.close();
-  setInterval(()=>{if((sproutOwner||sproutCliOnly)&&!document.hidden)void refreshSproutTasks()},15000);
+  if(!paneHost)setInterval(()=>{if((sproutOwner||sproutCliOnly)&&!document.hidden)void refreshSproutTasks()},15000);
   function renderSproutConfiguration(){
     const provider=$('sproutCli').value;
     $('sproutProject').replaceChildren();
@@ -15319,7 +15358,9 @@ const uiText = initLanguage({
   }
   function disposePane(id){
     const record=paneRecords.get(id);if(!record||id==='primary')return;
+    closeSplitMenu();
     record.version++;clearTimeout(record.timer);record.client?.stashReply();record.frame?.remove();
+    try{const prefix='workanywhere-pane:'+id+':';for(const k of Object.keys(sessionStorage))if(k.startsWith(prefix))sessionStorage.removeItem(k)}catch{}
     if(id==='split'){record.el.replaceChildren();record.el.classList.remove('connected');record.el.hidden=true}else record.el.remove();
     paneRecords.delete(id);syncPaneAliases();
   }
@@ -15669,7 +15710,7 @@ const uiText = initLanguage({
     }
   })();
   void loadCapabilities(false);
-  startEvents();
+  if(!paneHost)startEvents();
   window.waBootRecovery?.ready();
 </script>
 

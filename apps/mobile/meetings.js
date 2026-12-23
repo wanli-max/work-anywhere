@@ -168,8 +168,9 @@ bind('create',async()=>{
 bind('invite',async()=>{try{await navigator.clipboard.writeText(inviteURL());status(uiText('邀请链接已复制。'));}catch{$('inviteLink').hidden=false;$('inviteLink').textContent=inviteURL();}});
 bind('share',async()=>{await navigator.share({title:uiText('和好友电话讨论'),url:inviteURL()});});
 $('machine').onchange=()=>projects().catch(e=>status(e.message));
-function newPeer(){
-  if(peer)peer.close();icePending=[];
+let sessionEpoch=0,pollTimer=0;
+function newPeer(keepPending=false){
+  if(peer)peer.close();if(!keepPending)icePending=[];
   peer=new RTCPeerConnection({iceServers:config.ice_servers||[]});
   for(const track of stream.getTracks())peer.addTrack(track,stream);
   peer.onicecandidate=e=>{if(e.candidate)action('signal',{type:'candidate',candidate:e.candidate.toJSON()}).catch(e=>status(e.message));};
@@ -185,41 +186,51 @@ async function signal(payload){
   if(!joined)return;
   if(payload.type==='ready'&&state?.self===state?.host){offered=false;await offer();return;}
   if(payload.type==='offer'){
-    newPeer();await peer.setRemoteDescription(payload.sdp);await peer.setLocalDescription(await peer.createAnswer());
+    const queued=icePending.slice();
+    newPeer(true);icePending=[];
+    await peer.setRemoteDescription(payload.sdp);
+    for(const candidate of queued){try{await peer.addIceCandidate(candidate)}catch{}}
+    await peer.setLocalDescription(await peer.createAnswer());
     await action('signal',{type:'answer',sdp:peer.localDescription});
   }else if(payload.type==='answer'&&peer?.signalingState==='have-local-offer'){
     await peer.setRemoteDescription(payload.sdp);
-    for(const candidate of icePending)await peer.addIceCandidate(candidate);icePending=[];
+    for(const candidate of icePending){try{await peer.addIceCandidate(candidate)}catch{}}icePending=[];
   }else if(payload.type==='candidate'){
-    if(peer?.remoteDescription)await peer.addIceCandidate(payload.candidate);else icePending.push(payload.candidate);
+    if(peer?.remoteDescription){try{await peer.addIceCandidate(payload.candidate)}catch{}}else icePending.push(payload.candidate);
   }
 }
-async function upload(){
-  if(uploading||asrFailed)return;uploading=true;
+async function upload(epoch=sessionEpoch){
+  if(uploading||asrFailed||epoch!==sessionEpoch)return;uploading=true;
   try{
-    while(audioQueue.length){
-      const bytes=new Uint8Array(audioQueue[0]);let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
-      await action('audio',{seq:audioSeq,audio:btoa(binary)});audioSeq++;audioQueue.shift();
+    while(audioQueue.length&&epoch===sessionEpoch){
+      const chunk=audioQueue[0];
+      const bytes=new Uint8Array(chunk);let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
+      await action('audio',{seq:audioSeq,audio:btoa(binary)});
+      if(epoch!==sessionEpoch)return;
+      audioSeq++;audioQueue.shift();
     }
-  }catch(e){asrFailed=true;audioQueue=[];status(uiText('转写暂停：')+e.message+uiText('。通话可以继续，但新发言不会进入方案。'));}
-  finally{uploading=false;}
+  }catch(e){
+    if(epoch===sessionEpoch){asrFailed=true;audioQueue=[];status(uiText('转写暂停：')+e.message+uiText('。通话可以继续，但新发言不会进入方案。'));}
+  }finally{uploading=false;if(audioQueue.length&&joined&&!asrFailed)void upload(sessionEpoch);}
 }
 async function beginAudio(){
   if(!config.asr)return;
+  const epoch=sessionEpoch;
   audioContext=new AudioContext();await audioContext.audioWorklet.addModule('/assets/meeting-audio.js');await audioContext.resume();
   const source=audioContext.createMediaStreamSource(stream);audioNode=new AudioWorkletNode(audioContext,'meeting-audio');
   const silence=audioContext.createGain();silence.gain.value=0;source.connect(audioNode).connect(silence).connect(audioContext.destination);
   audioSeq=0;asrFailed=false;
-  audioNode.port.onmessage=e=>{if(!joined||asrFailed)return;if(audioQueue.length>=20){asrFailed=true;audioQueue=[];status(uiText('上传网络跟不上，转写已暂停，请重新加入会议。'));return;}audioQueue.push(e.data);void upload();};
+  audioNode.port.onmessage=e=>{if(!joined||asrFailed||epoch!==sessionEpoch)return;if(audioQueue.length>=20){asrFailed=true;audioQueue=[];status(uiText('上传网络跟不上，转写已暂停，请重新加入会议。'));return;}audioQueue.push(e.data);void upload(epoch);};
 }
 bind('join',async()=>{
   if(!$('consent').checked)throw new Error(uiText('请先勾选同意通话与转写'));
   if(!navigator.mediaDevices?.getUserMedia)throw new Error(uiText('当前浏览器不支持麦克风，请用 Safari 或 Chrome 打开 HTTPS 页面'));
   stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
   try{
+    sessionEpoch++;
     await action('join',{invite:invitation,consent:true});joined=true;offered=false;
     const snapshot=await api('/api/meetings/'+roomId);state=snapshot;cursor=snapshot.cursor;
-    newPeer();await beginAudio();$('join').hidden=true;$('mute').hidden=false;$('leave').hidden=false;
+    newPeer();await beginAudio();$('join').hidden=true;$('mute').hidden=false;$('mute').textContent=uiText('关闭麦克风');$('leave').hidden=false;
     $('consent').disabled=true;
     if(state.self!==state.host)await action('signal',{type:'ready'});
     status(config.asr?uiText('已加入，会议转写已启用。'):uiText('已加入语音；豆包未配置，本次不会产生转写。'));await poll();
@@ -227,10 +238,14 @@ bind('join',async()=>{
 });
 bind('mute',async()=>{const track=stream?.getAudioTracks()[0];if(track){track.enabled=!track.enabled;$('mute').textContent=track.enabled?uiText('关闭麦克风'):uiText('打开麦克风');}});
 async function leave(){
-  joined=false;offered=false;peer?.close();peer=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
-  audioNode?.disconnect();if(audioContext)await audioContext.close();audioContext=null;audioQueue=[];
+  sessionEpoch++;
+  joined=false;offered=false;peer?.close();peer=null;icePending=[];
+  stream?.getTracks().forEach(t=>t.stop());stream=null;
+  if($('remote')){$('remote').srcObject=null;$('remote').hidden=true;}
+  try{audioNode?.disconnect();}catch{}audioNode=null;
+  try{if(audioContext)await audioContext.close();}catch{}audioContext=null;audioQueue=[];
   try{await action('leave');}catch{}
-  $('join').hidden=false;$('mute').hidden=true;$('leave').hidden=true;$('consent').disabled=false;$('connection').textContent=uiText('已离开通话');
+  $('join').hidden=false;$('mute').hidden=true;$('mute').textContent=uiText('关闭麦克风');$('leave').hidden=true;$('consent').disabled=false;$('connection').textContent=uiText('已离开通话');
 }
 bind('leave',leave);
 bind('generate',async()=>{status(uiText('正在根据已转写的会议记录生成方案…'));await action('plan');await poll();status(uiText('方案已生成，确认后才会执行。'));});
@@ -259,12 +274,18 @@ function render(s){
   if(s.asr_error)status(s.asr_error);if(s.ended){$('join').disabled=true;status(uiText('会议已结束。'));}
 }
 async function poll(){
-  if(!roomId||polling)return;polling=true;
+  if(!roomId||polling||document.hidden)return;polling=true;
   try{
     const s=await api('/api/meetings/'+roomId+'?after='+cursor);state=s;render(s);
-    for(const item of s.signals)await signal(item.payload);cursor=s.cursor;
+    for(const item of s.signals){
+      try{await signal(item.payload);}catch(e){if(joined)status(e.message);}
+    }
+    cursor=s.cursor;
     if(joined&&s.self===s.host&&Object.entries(s.members).some(([u,m])=>u!==s.self&&m.active&&Date.now()/1000-m.seen<30))await offer();
-    if(s.ended&&joined)await leave();
+    if(s.ended){
+      if(joined)await leave();
+      if(pollTimer){clearInterval(pollTimer);pollTimer=0;}
+    }
     if(s.arm&&s.self===s.host&&!s.dispatch&&s.arm.expires>Date.now()/1000){
       const normalize=t=>t.replace(/[\s，。！？,.!?]/g,'');
       const confirmation=s.transcript.find(t=>t.speaker===s.self&&t.at>=s.arm.at&&normalize(t.text)===normalize(s.arm.phrase));
@@ -279,6 +300,6 @@ window.addEventListener('pagehide',()=>{stream?.getTracks().forEach(t=>t.stop())
     const missing=[];if(!config.asr)missing.push(uiText('豆包转写未配置'));if(!config.agent)missing.push(uiText('总结 API 未配置'));if(!config.relay)missing.push(uiText('通话中继未配置，跨网络连接可能失败'));
     status(missing.length?missing.join('；'):uiText('语音、转写和总结服务已配置。'));
     if(roomId){showRoom();await poll();}else await projects();
-    setInterval(()=>void poll(),1200);
+    pollTimer=setInterval(()=>void poll(),1200);
   }catch(e){status(e.message);}
 })();
