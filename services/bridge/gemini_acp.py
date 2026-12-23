@@ -120,6 +120,11 @@ class GeminiAcpClient:
             if self.is_running():
                 return
             self._cleanup_dead_process()
+            try:
+                if self._log_file.exists() and self._log_file.stat().st_size > 10 * 1024 * 1024:
+                    self._log_file.write_text('', encoding='utf-8')
+            except OSError:
+                pass
             cmd = self._build_command()
             env = self._env_fn() if callable(self._env_fn) else None
             try:
@@ -271,8 +276,22 @@ class GeminiAcpClient:
             }
         try:
             self._write_json(proc, reply)
-        except OSError:
+        except (OSError, AcpDisconnectedError):
             pass
+
+    def _fail_waiters(self, pending, listeners, err):
+        notified_queues = set()
+        for waiter in pending:
+            waiter['error'] = err
+            waiter['event'].set()
+            q = waiter.get('queue')
+            if q is not None and id(q) not in notified_queues:
+                notified_queues.add(id(q))
+                q.put(('eof', err))
+        for q in listeners:
+            if id(q) not in notified_queues:
+                notified_queues.add(id(q))
+                q.put(('eof', err))
 
     def _on_process_exit(self, proc):
         with self._lock:
@@ -284,12 +303,7 @@ class GeminiAcpClient:
             pending = list(self._pending.values())
             self._pending.clear()
             listeners = list(self._listeners.values())
-        err = AcpDisconnectedError('Gemini ACP process exited unexpectedly')
-        for waiter in pending:
-            waiter['error'] = err
-            waiter['event'].set()
-        for q in listeners:
-            q.put(('eof', err))
+        self._fail_waiters(pending, listeners, AcpDisconnectedError('Gemini ACP process exited unexpectedly'))
 
     def _cleanup_dead_process(self):
         with self._lock:
@@ -303,11 +317,17 @@ class GeminiAcpClient:
     def _terminate_process(self, proc):
         if proc is None:
             return
+        pending, listeners = [], []
         with self._lock:
             if self._proc is proc:
                 self._proc = None
                 self._initialized = False
                 self._sessions.clear()
+                pending = list(self._pending.values())
+                self._pending.clear()
+                listeners = list(self._listeners.values())
+        if pending or listeners:
+            self._fail_waiters(pending, listeners, AcpDisconnectedError('Gemini ACP process closed'))
         try:
             if getattr(proc, 'stdin', None) and not getattr(proc.stdin, 'closed', False):
                 proc.stdin.close()
@@ -357,7 +377,7 @@ class GeminiAcpClient:
             self.ensure_started()
         with self._lock:
             proc = self._proc
-            if proc is None or proc.poll() is not None:
+            if proc is None or proc.poll() is not None or (require_init and not self._initialized):
                 raise AcpDisconnectedError('Gemini ACP process is not running')
             self._next_id += 1
             rid = self._next_id
@@ -406,12 +426,22 @@ class GeminiAcpClient:
         current_model = None
 
         if native_id:
+            stale_cwd = False
             with self._lock:
                 cached = self._sessions.get(native_id)
                 if cached and cached.get('cwd') == target_cwd:
                     cached['last_used'] = time.monotonic()
                     sid = native_id
                     current_model = cached.get('model')
+                    default_model = cached.get('default_model')
+                elif cached:
+                    stale_cwd = True
+                    self._sessions.pop(native_id, None)
+            if stale_cwd:
+                try:
+                    self._rpc('session/close', {'sessionId': native_id}, timeout=5.0)
+                except Exception:
+                    pass
             if sid is None:
                 resp = self._rpc(
                     'session/resume',
@@ -425,8 +455,9 @@ class GeminiAcpClient:
                 res = resp.get('result') or {}
                 sid = res.get('sessionId') or native_id
                 current_model = ((res.get('models') or {}).get('currentModelId')) or None
+                default_model = current_model
                 with self._lock:
-                    self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'last_used': time.monotonic()}
+                    self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'default_model': default_model, 'last_used': time.monotonic()}
         else:
             resp = self._rpc(
                 'session/new',
@@ -440,20 +471,22 @@ class GeminiAcpClient:
             if not sid:
                 raise AcpError('ACP session/new returned no sessionId')
             current_model = ((res.get('models') or {}).get('currentModelId')) or None
+            default_model = current_model
             with self._lock:
-                self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'last_used': time.monotonic()}
+                self._sessions[sid] = {'cwd': target_cwd, 'model': current_model, 'default_model': default_model, 'last_used': time.monotonic()}
 
-        if model and model != 'default' and current_model != model:
+        desired_model = default_model if (not model or model == 'default') else model
+        if desired_model and current_model != desired_model:
             sm_resp = self._rpc(
                 'session/set_model',
-                {'sessionId': sid, 'modelId': model},
+                {'sessionId': sid, 'modelId': desired_model},
                 timeout=self.SESSION_TIMEOUT,
             )
             if 'error' in sm_resp:
                 raise AcpError(f'ACP set_model failed: {_extract_error_message(sm_resp["error"])}')
             with self._lock:
                 if sid in self._sessions:
-                    self._sessions[sid]['model'] = model
+                    self._sessions[sid]['model'] = desired_model
                     self._sessions[sid]['last_used'] = time.monotonic()
 
         self._evict_idle_sessions_if_needed(keep_sid=sid)
@@ -470,7 +503,7 @@ class GeminiAcpClient:
         try:
             self._write_json(proc, {'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': session_id}})
             return True
-        except OSError:
+        except (OSError, AcpDisconnectedError):
             return False
 
     def drop_session(self, session_id):
@@ -491,16 +524,17 @@ class GeminiAcpClient:
         turn_queue = queue.Queue()
         with self._lock:
             proc = self._proc
-            if proc is None or proc.poll() is not None:
+            if proc is None or proc.poll() is not None or not self._initialized:
                 raise AcpDisconnectedError('Gemini ACP process is not running')
+            if session_id not in self._sessions:
+                raise AcpDisconnectedError('Gemini ACP session is no longer loaded; re-open required')
             self._next_id += 1
             rid = self._next_id
             waiter = {'event': threading.Event(), 'response': None, 'error': None, 'queue': turn_queue}
             self._pending[rid] = waiter
             self._listeners[session_id] = turn_queue
             self._active_turns[session_id] = self._active_turns.get(session_id, 0) + 1
-            if session_id in self._sessions:
-                self._sessions[session_id]['last_used'] = time.monotonic()
+            self._sessions[session_id]['last_used'] = time.monotonic()
 
         try:
             self._write_json(
@@ -519,7 +553,14 @@ class GeminiAcpClient:
                 on_started()
 
             while True:
-                kind, payload = turn_queue.get()
+                try:
+                    kind, payload = turn_queue.get(timeout=5.0)
+                except queue.Empty:
+                    with self._lock:
+                        alive = (self._proc is proc and proc.poll() is None)
+                    if not alive:
+                        raise AcpDisconnectedError('Gemini ACP process exited during prompt')
+                    continue
                 if kind == 'update':
                     if callable(on_update):
                         on_update(payload)

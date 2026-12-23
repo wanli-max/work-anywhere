@@ -289,6 +289,39 @@ class GeminiAcpClientTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_reset_while_prompt_running_unblocks_without_deadlock(self):
+        procs = []
+        def factory(*_a, **_kw):
+            p = _FakeAcpProcess()
+            procs.append(p)
+            return p
+
+        client = gemini_acp.GeminiAcpClient('/bin/agy', popen_fn=factory)
+        try:
+            sid = client.open_session(cwd='/w/a', model='gemini-4-carbon-low')
+            # Switching back to 'default' must restore default model!
+            client.open_session(native_id=sid, cwd='/w/a', model='default')
+            self.assertEqual(procs[0].models_set[-1], (sid, 'gemini-4-neon-high'))
+
+            procs[0]._slow_session = sid
+            exc_box = []
+            def run_slow():
+                try:
+                    client.run_prompt(sid, 'wait')
+                except Exception as exc:
+                    exc_box.append(exc)
+            t = threading.Thread(target=run_slow)
+            t.start()
+            time.sleep(0.08)
+            t0 = time.monotonic()
+            client.reset()
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive(), 'run_prompt must NOT deadlock when reset() terminates the ACP process')
+            self.assertLess(time.monotonic() - t0, 1.5)
+            self.assertTrue(exc_box and isinstance(exc_box[0], gemini_acp.AcpDisconnectedError))
+        finally:
+            client.close()
+
     def test_unsupported_binary_raises_acp_unavailable_and_caches_reason(self):
         calls = []
         def factory(*_a, **_kw):

@@ -26,7 +26,7 @@ def safe_css(value):
     if '\\' in value or '@' in value or len(value) > 65536:
         return None
     value = re.sub(r'/\*.*?\*/', '', value, flags=re.S)
-    if re.search(r'expression|behavior|binding|(?:javascript|vbscript|data|file|https?|ftp):', value, re.I):
+    if re.search(r'expression|behavior|binding|(?:javascript|vbscript|data|file|https?|ftp):|(?:image-set|src)\s*\(', value, re.I):
         return None
     for match in re.finditer(r'url\s*\((.*?)\)', value, re.I | re.S):
         if not REFERENCE.fullmatch(match[1].strip().strip('\'"')):
@@ -68,7 +68,10 @@ def static_svg(raw):
         node.attrib.clear()
         node.attrib.update(attributes)
         if tag == 'style':
-            node.text = safe_css(node.text or '') or ''
+            raw_css = ''.join(node.itertext())
+            for child in list(node):
+                node.remove(child)
+            node.text = safe_css(raw_css) or ''
         for child in list(node):
             name = child.tag.rsplit('}', 1)[-1]
             if name not in ELEMENTS or child.tag not in (name, '{' + NAMESPACE + '}' + name):
@@ -77,7 +80,15 @@ def static_svg(raw):
                 pending.append((child, depth + 1))
     ET.register_namespace('', NAMESPACE)
     # Bound symbol/use expansion as well as the source tree; cycles never render.
-    ids = {node.get('id'): node for node in root.iter() if node.get('id')}
+    # Match browser first-wins ID resolution and strip duplicate IDs so later stubs cannot shadow heavy subtrees.
+    ids = {}
+    for node in root.iter():
+        ident = node.get('id')
+        if ident:
+            if ident in ids:
+                del node.attrib['id']
+            else:
+                ids[ident] = node
     costs = {}
     def cost(node, active=()):
         ident = id(node)

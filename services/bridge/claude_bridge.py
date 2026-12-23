@@ -1,11 +1,13 @@
 """Single-project Claude Code bridge. Private loopback API, per-device token."""
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import atexit
 import copy
 import gzip
 import hmac
 import json
+import atexit
 import os
 from pathlib import Path
 import queue
@@ -365,9 +367,17 @@ def save(changes=None, thread_ids=None, *, preserve_history=False):
     trim_messages()
     STATE['revision'] += 1
     temporary = STATE_FILE.with_suffix('.tmp')
-    temporary.write_text(json.dumps(STATE, ensure_ascii=False), encoding='utf-8')
-    temporary.chmod(0o600)
-    temporary.replace(STATE_FILE)
+    raw_state = json.dumps(STATE, ensure_ascii=False).encode('utf-8')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw_state)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(STATE_FILE)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     _SOURCE_MIGRATION_PENDING = False
     LOCK.notify_all()
     publish_changes(changes, thread_ids=thread_ids)
@@ -785,9 +795,10 @@ def refresh_native():
         found += native_sessions.gemini_discover()
     found = [row for row in found if row['provider'] in ENABLED]
     with LOCK:
-        if STATE.get('excluded_threads'):
+        def _persist_restored(value):
             queue_recovery.backup_file(STATE_FILE)
-        found, changed_threads = session_policy.select_native(STATE, found, persist=lambda value: queue_recovery.atomic_json(STATE_FILE, value))
+            queue_recovery.atomic_json(STATE_FILE, value)
+        found, changed_threads = session_policy.select_native(STATE, found, persist=_persist_restored)
         by_native = {session_policy.identity_key(item): item for item in STATE['threads'].values()}
         for source in found:
             key = session_policy.identity_key(source)
@@ -1014,46 +1025,43 @@ def preread_worker():
 def account_monitor():
     warmed_caps = False
     warmed_acp = False
-    while True:
-        # Run provider refreshes concurrently so one slow/failing CLI cannot stall the others.
-        tasks = [acc for acc in (ACCOUNT if 'claude' in ENABLED else None, GEMINI_ACCOUNT, CODEX_ACCOUNT) if acc is not None]
-        threads = []
-        for account in tasks:
-            def _run(acc=account):
-                try:
-                    acc.refresh()
-                except Exception as exc:
-                    print('Usage refresh failed:', type(exc).__name__, flush=True)
-            t = threading.Thread(target=_run, daemon=True)
-            t.start()
-            threads.append(t)
-        if not warmed_acp and GEMINI_ACP is not None and subprocess.Popen is _REAL_POPEN:
-            warmed_acp = True
-            def _warm_acp():
-                try:
-                    GEMINI_ACP.ensure_started()
-                except Exception:
-                    pass
-            threading.Thread(target=_warm_acp, daemon=True).start()
-        if CODEX_ACCOUNT is not None:
-            def _run_codex_aux():
-                try:
-                    LIVE.current['native_sessions'].refresh_codex_models()
-                except Exception as exc:
-                    print('Codex model refresh failed:', type(exc).__name__, flush=True)
-                nonlocal warmed_caps
-                if not warmed_caps:
-                    warmed_caps = True
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='wa-acct') as pool:
+        while True:
+            # Run provider refreshes concurrently using a fixed pool (no per-10s OS thread churn).
+            tasks = [acc for acc in (ACCOUNT if 'claude' in ENABLED else None, GEMINI_ACCOUNT, CODEX_ACCOUNT) if acc is not None]
+            futures = []
+            for account in tasks:
+                def _run(acc=account):
                     try:
-                        codex_native.probe_capabilities(native_sessions.codex_binary())
+                        acc.refresh()
+                    except Exception as exc:
+                        print('Usage refresh failed:', type(exc).__name__, flush=True)
+                futures.append(pool.submit(_run))
+            if not warmed_acp and GEMINI_ACP is not None and subprocess.Popen is _REAL_POPEN:
+                warmed_acp = True
+                def _warm_acp():
+                    try:
+                        GEMINI_ACP.ensure_started()
                     except Exception:
                         pass
-            t = threading.Thread(target=_run_codex_aux, daemon=True)
-            t.start()
-            threads.append(t)
-        for t in threads:
-            t.join()
-        time.sleep(10)
+                pool.submit(_warm_acp)
+            if CODEX_ACCOUNT is not None:
+                def _run_codex_aux():
+                    try:
+                        LIVE.current['native_sessions'].refresh_codex_models()
+                    except Exception as exc:
+                        print('Codex model refresh failed:', type(exc).__name__, flush=True)
+                    nonlocal warmed_caps
+                    if not warmed_caps:
+                        warmed_caps = True
+                        try:
+                            codex_native.probe_capabilities(native_sessions.codex_binary())
+                        except Exception:
+                            pass
+                futures.append(pool.submit(_run_codex_aux))
+            for fut in futures:
+                fut.result()
+            time.sleep(10)
 
 
 def submit_codex_compact(thread_id, payload):
@@ -2843,19 +2851,8 @@ def execute(job):
             for approval in job.get('approvals', ()):
                 if approval['status'] == 'pending':
                     approval['status'] = 'expired'  # the turn ended (stopped or failed) before anyone answered
-        if not kept_warm and process is not None and hasattr(process, 'poll') and process.poll() is None:
-            try:
-                if getattr(process, 'stdin', None):
-                    process.stdin.close()
-            except OSError:
-                pass
-            try:
-                if os.name != 'nt' and isinstance(getattr(process, 'pid', None), int) and process.pid > 1:  # killpg(0 or 1) reaches far more than the task
-                    os.killpg(process.pid, signal.SIGTERM)
-                elif hasattr(process, 'terminate'):
-                    process.terminate()
-            except (OSError, ProcessLookupError):
-                pass
+        if not kept_warm and process is not None:
+            _reap_process(process)
         if process is not None and native_command and not command_validated and isinstance(getattr(process, 'pid', None), int):
             # This initializer belongs to this rejected command, not another native window.
             # Reap it before releasing the job so retries cannot accumulate owned children.
@@ -2935,6 +2932,46 @@ def descendants(pid):
 
 
 
+def _reap_process(proc):
+    """Ensure a non-warm subprocess exits cleanly and releases pipe FDs without leaving zombies."""
+    if proc is None:
+        return
+    try:
+        if getattr(proc, 'stdin', None) and not getattr(proc.stdin, 'closed', False):
+            proc.stdin.close()
+    except (OSError, ValueError):
+        pass
+    if callable(getattr(proc, 'poll', None)) and proc.poll() is None:
+        try:
+            if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
+                os.killpg(proc.pid, signal.SIGTERM)
+            elif hasattr(proc, 'terminate'):
+                proc.terminate()
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                elif hasattr(proc, 'kill'):
+                    proc.kill()
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+    for stream_name in ('stdout', 'stderr'):
+        stream = getattr(proc, stream_name, None)
+        if stream is not None and callable(getattr(stream, 'close', None)):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+
 def _close_gemini_entry(entry):
     if not entry:
         return
@@ -2957,18 +2994,7 @@ def _close_gemini_entry(entry):
                 proc.wait(timeout=2)
             except (TypeError, OSError, subprocess.TimeoutExpired):
                 pass
-        if callable(getattr(proc, 'poll', None)) and proc.poll() is None:
-            try:
-                if os.name != 'nt' and isinstance(getattr(proc, 'pid', None), int) and proc.pid > 1:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                elif hasattr(proc, 'terminate'):
-                    proc.terminate()
-            except (OSError, ProcessLookupError):
-                pass
-            try:
-                proc.wait(timeout=2)
-            except (TypeError, OSError, subprocess.TimeoutExpired):
-                pass
+        _reap_process(proc)
     stderr_thread = entry.get('stderr_thread')
     if stderr_thread is not None and stderr_thread.is_alive():
         try:
@@ -3124,18 +3150,25 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
         emit_stream_status(thread_id, status_id, 'Gemini 思考中…')
 
     acp_text_steps = {}
-    acp_step_order = []
+    acp_text_seq = [0]
     acp_active_msg_key = [None]
+    acp_active_msg_id = [None]
     acp_cmd_steps = {}
+    acp_hidden_tools = set()
+    acp_ask_tools = set()
+    acp_done_tools = set()
     acp_saved = set()
     last_assistant = [None]
     all_final_texts = []
+    got_any_update = [False]
 
-    def finalize_text_step(msg_key):
-        if not msg_key or msg_key not in acp_text_steps:
+    def finalize_text_step():
+        msg_id = acp_active_msg_id[0]
+        acp_active_msg_key[0] = None
+        acp_active_msg_id[0] = None
+        if not msg_id or msg_id not in acp_text_steps:
             return
-        text = acp_text_steps.pop(msg_key, '').strip()
-        msg_id = f"{job['id']}:acp:{msg_key}"
+        text = acp_text_steps.pop(msg_id, '').strip()
         if text:
             all_final_texts.append(text)
             with LOCK:
@@ -3148,6 +3181,7 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
             emit_stream_done(thread_id, msg_id, phase='commentary')
 
     def on_update(update):
+        got_any_update[0] = True
         utype = update.get('sessionUpdate') or ''
         if utype == 'agent_message_chunk':
             content = update.get('content') or {}
@@ -3158,26 +3192,31 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
                 return
             clear_status()
             msg_key = str(update.get('messageId') or 'agent')
-            if acp_active_msg_key[0] and acp_active_msg_key[0] != msg_key:
-                finalize_text_step(acp_active_msg_key[0])
-            acp_active_msg_key[0] = msg_key
-            if msg_key not in acp_text_steps:
-                acp_text_steps[msg_key] = ''
-                acp_step_order.append(msg_key)
-            acp_text_steps[msg_key] += delta
-            emit_stream_delta(thread_id, f"{job['id']}:acp:{msg_key}", delta, phase='')
+            if acp_active_msg_id[0] and acp_active_msg_key[0] != msg_key:
+                finalize_text_step()
+            if not acp_active_msg_id[0]:
+                acp_text_seq[0] += 1
+                acp_active_msg_key[0] = msg_key
+                acp_active_msg_id[0] = f"{job['id']}:acp:{acp_text_seq[0]}:{msg_key}"
+                acp_text_steps[acp_active_msg_id[0]] = ''
+            msg_id = acp_active_msg_id[0]
+            acp_text_steps[msg_id] += delta
+            emit_stream_delta(thread_id, msg_id, delta, phase='')
             return
 
         if utype in ('tool_call', 'tool_call_update'):
-            if acp_active_msg_key[0]:
-                finalize_text_step(acp_active_msg_key[0])
-                acp_active_msg_key[0] = None
+            if acp_active_msg_id[0]:
+                finalize_text_step()
             tool_name = update.get('name') or ''
             tool_id = str(update.get('toolCallId') or 'tool')
             tool_status = str(update.get('status') or '').lower()
             if tool_name in native_sessions.GEMINI_HIDDEN_TOOLS:
+                acp_hidden_tools.add(tool_id)
                 return
-            if tool_name == 'ask_question':
+            if tool_id in acp_hidden_tools:
+                return
+            if tool_name == 'ask_question' or tool_id in acp_ask_tools:
+                acp_ask_tools.add(tool_id)
                 msg_id = f"{job['id']}:ask:{tool_id}"
                 if tool_status in ('completed', 'done', 'in_progress') and msg_id not in acp_saved:
                     try:
@@ -3193,6 +3232,8 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
                             publish_changes({'projects': True}, thread_ids={thread_id})
                         emit_stream_done(thread_id, msg_id, final_text=found['text'], phase=found['phase'], role=found['role'])
                 return
+            if tool_id in acp_done_tools:
+                return
             clear_status()
             msg_id = f"{job['id']}:cmd:{tool_id}"
             args = update.get('args') or update.get('rawInput') or {}
@@ -3201,6 +3242,7 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
                 acp_cmd_steps[tool_id] = header
                 emit_stream_delta(thread_id, msg_id, header, phase='command', role='command')
             if tool_status in ('completed', 'failed', 'error', 'done'):
+                acp_done_tools.add(tool_id)
                 output = ANSI_ESCAPE.sub('', _acp_tool_output_text(update)).replace('\r\n', '\n').strip()
                 if output and acp_cmd_steps[tool_id].startswith('$ '):
                     tail_out = '\n' + output[-2000:]
@@ -3215,31 +3257,41 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
                 emit_stream_done(thread_id, msg_id, final_text=final_cmd, phase='command', role='command')
 
     stderr_snapshot = deque(maxlen=20)
-    try:
-        resp = GEMINI_ACP.run_prompt(
-            sid,
-            job['input_text'],
-            on_update=on_update,
-            on_started=lambda: GEMINI_ACP.cancel_session(sid) if job.get('cancel_requested') else None,
-        )
-    except gemini_acp.AcpDisconnectedError as exc:
-        clear_status()
-        for line in GEMINI_ACP.stderr_summary().splitlines()[-20:]:
-            stderr_snapshot.append(line)
-        # Keep any partial streamed steps on unexpected disconnect
-        if acp_active_msg_key[0]:
-            finalize_text_step(acp_active_msg_key[0])
-            acp_active_msg_key[0] = None
-        for tid_k, text in list(acp_cmd_steps.items()):
-            if text.strip():
-                with LOCK:
-                    append_message(item, {'id': f"{job['id']}:cmd:{tid_k}", 'role': 'command', 'phase': 'command', 'text': text.strip()[:4000]})
-        return {'code': 1, 'result': {'is_error': True, 'error': str(exc)}, 'last_assistant_id': last_assistant[0], 'stderr_tail': stderr_snapshot}
+    resp = None
+    for prompt_attempt in range(2):
+        try:
+            resp = GEMINI_ACP.run_prompt(
+                sid,
+                job['input_text'],
+                on_update=on_update,
+                on_started=lambda: GEMINI_ACP.cancel_session(sid) if job.get('cancel_requested') else None,
+            )
+            break
+        except gemini_acp.AcpDisconnectedError as exc:
+            if prompt_attempt == 0 and not got_any_update[0] and not job.get('cancel_requested'):
+                try:
+                    sid = GEMINI_ACP.open_session(native_id=sid, cwd=cwd, model=job['model'])
+                    with LOCK:
+                        if job['id'] in RUNNING:
+                            RUNNING[job['id']]['process'] = GEMINI_ACP._proc
+                            RUNNING[job['id']]['interrupt'] = lambda s=sid: GEMINI_ACP.cancel_session(s)
+                    continue
+                except Exception:
+                    pass
+            clear_status()
+            for line in GEMINI_ACP.stderr_summary().splitlines()[-20:]:
+                stderr_snapshot.append(line)
+            if acp_active_msg_id[0]:
+                finalize_text_step()
+            for tid_k, text in list(acp_cmd_steps.items()):
+                if text.strip():
+                    with LOCK:
+                        append_message(item, {'id': f"{job['id']}:cmd:{tid_k}", 'role': 'command', 'phase': 'command', 'text': text.strip()[:4000]})
+            return {'code': 1, 'result': {'is_error': True, 'error': str(exc)}, 'last_assistant_id': last_assistant[0], 'stderr_tail': stderr_snapshot}
 
     clear_status()
-    if acp_active_msg_key[0]:
-        finalize_text_step(acp_active_msg_key[0])
-        acp_active_msg_key[0] = None
+    if acp_active_msg_id[0]:
+        finalize_text_step()
     for line in GEMINI_ACP.stderr_summary().splitlines()[-20:]:
         stderr_snapshot.append(line)
 
@@ -3300,11 +3352,14 @@ def interrupt_job(handle, *, strict=False, force_after=True):
     # Shared persistent daemons (e.g. `agy acp`) cancel a single session cleanly via RPC; never kill the shared daemon.
     if handle.get('shared_process') and handle.get('interrupt'):
         try:
-            return handle['interrupt']()
-        except (OSError, ValueError):
+            sent = handle['interrupt']()
+        except (OSError, ValueError, gemini_acp.AcpDisconnectedError):
             if strict:
-                raise
+                raise OSError('Shared daemon disconnected') from None
             return None
+        if strict and sent is False:
+            raise OSError('Shared daemon is not running')
+        return sent
     # Ask the task to stop (Codex: the same turn/interrupt its own clients send; others: SIGTERM to the
     # process group), then kill it if it is still running after STOP_GRACE seconds.
     process = handle['process']
@@ -3585,7 +3640,8 @@ def interrupt_current_turn(thread_id, payload):
             return current_turn.result(job_id, token, 'already_finished' if previous['status'] == 'completed' else 'interrupt_requested')
         if not handle or handle.get('turn_id') != token:
             raise current_turn.TurnError(409, '本轮已经结束或尚未就绪，请同步状态')
-        if handle['process'].poll() is not None:
+        proc = handle.get('process')
+        if not handle.get('shared_process') and (proc is None or proc.poll() is not None):
             return current_turn.result(job_id, token, 'already_finished')
         captured = dict(handle)  # immutable turn callback; a later native turn cannot replace this target.
         if provider == 'codex' and handle.get('current_interrupt'):
@@ -3803,7 +3859,8 @@ def export_forward(thread_id, payload):
         item = {**source, 'messages': [dict(message) for message in source.get('messages', [])]}
         all_jobs = [dict(job) for job in STATE['jobs'].values() if job['thread_id'] == thread_id]
         jobs = [job for job in all_jobs if job['status'] in ('waiting', 'running')]
-    scope_root = forward_export.shared_root(payload, item, list(catalog().values()) if payload.get('shared_scope') is not None else [])
+        catalog_items = list(catalog().values()) if payload.get('shared_scope') is not None else []
+    scope_root = forward_export.shared_root(payload, item, catalog_items)
     messages = item['messages']
     native_history = bool(item.get('native_path') and Path(item['native_path']).is_file())
     if native_history:
@@ -3928,6 +3985,8 @@ def plan_controller(tid):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
+
     def log_message(self, *args):
         pass
 
@@ -4010,7 +4069,8 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(self.headers.get('X-Voiceide-Bridge-Token', ''), TOKEN)
 
     def send_json(self, code, value):
-        body = json.dumps(normalize_message_links(value), ensure_ascii=False).encode()
+        payload = normalize_message_links(value) if isinstance(value, dict) and ('messages' in value or value.get('role') == 'assistant') else value
+        body = json.dumps(payload, ensure_ascii=False).encode()
         compressed = False
         if len(body) >= 1024 and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
             body = gzip.compress(body, compresslevel=4)
@@ -4099,6 +4159,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {'relays': RELAYS.listing(detail=True)})
         if url.path == '/events':
             thread_id = parse_qs(url.query).get('thread', [''])[0]
+            sock = getattr(self, 'request', None)
+            if sock is not None:
+                try:
+                    sock.settimeout(30)
+                except OSError:
+                    pass
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-cache')
@@ -4230,7 +4296,11 @@ class Handler(BaseHTTPRequestHandler):
         if plan_control.handle(self, url.path, plan_controller): return
         if goal_control.handle(self, url.path, goal_controller, operation_id=parse_qs(url.query).get('operation_id', [None])[0]):
             return
-        if claude_plugins.handle_request(self, url.path, parse_qs(url.query), lambda tid: STATE['threads'].get(tid), CONFIG['claude'], CLAUDE_COMMANDS.snapshot):
+        def _thread_snapshot(tid):
+            with LOCK:
+                row = STATE['threads'].get(tid)
+                return dict(row) if row is not None else None
+        if claude_plugins.handle_request(self, url.path, parse_qs(url.query), _thread_snapshot, CONFIG['claude'], CLAUDE_COMMANDS.snapshot):
             return
         if url.path == '/plugins/search':
             if not MULTI:
@@ -4296,6 +4366,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(404, {'error': 'Not found'})
 
     def do_POST(self):
+        if not self.authorized():
+            return self.send_json(403, {'error': 'Forbidden'})
+        if self.encryption_request():
+            return
+        if urlsplit(self.path).path == '/updates':
+            return UPDATES.handle(self, post=True)
+        if self.path.startswith('/relay/'):
+            return RELAYS.proxy(self, 'POST')
         try:
             with UPDATES.writer():
                 return self._do_POST()
@@ -4305,12 +4383,6 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         if not self.authorized():
             return self.send_json(403, {'error': 'Forbidden'})
-        if self.encryption_request():
-            return
-        if urlsplit(self.path).path == '/updates':
-            return UPDATES.handle(self, post=True)
-        if self.path.startswith('/relay/'):
-            return RELAYS.proxy(self, 'POST')
         if self.path == '/account-login':
             return CLI_LOGIN.handle(self)
         if queue_recovery.handle(self, urlsplit(self.path).path, recovery_controller, post=True): return
@@ -4453,5 +4525,6 @@ if __name__ == '__main__':
             LIVE.start()
         except (OSError, ValueError) as exc:
             print('Hot updates unavailable:', type(exc).__name__, flush=True)
+    atexit.register(RELAYS.close)
     RELAYS.start()
     server.serve_forever()

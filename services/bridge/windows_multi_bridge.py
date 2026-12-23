@@ -56,10 +56,10 @@ codex.THREAD_METADATA_READER = cached_account_threads
 codex.HISTORY_THREAD_READER = account_history_thread
 
 
-def projects():
+def projects(tasks=False):
     data = deepcopy(codex.get_projects_snapshot())
     with claude.LOCK:
-        other = claude.snapshot()
+        other = claude.snapshot(tasks=tasks)
     data['projects'].extend(other['projects'])
     providers = [p for p in data.get('providers', []) if p['id'] != 'claude']
     if not any(p['id'] == 'codex' for p in providers):
@@ -124,13 +124,21 @@ class Handler(codex.Handler):
                     forward_delivery_receipt, method='GET', schedule=codex.schedule_forward_delivery): return
             if codex.queue_recovery.handle(self, path, recovery_controller): return
             if path == '/projects':
-                return self.send_json(200, projects())
+                tasks = parse_qs(urlsplit(self.path).query).get('tasks') == ['1']
+                return self.send_json(200, projects(tasks=tasks))
             if path == '/models':
                 models = codex.model_catalog()['models']
                 return self.send_json(200, {'models': models + claude.model_catalog()})
             if path == '/usage':
-                usage = codex.rpc('account/rateLimits/read', {})
-                return self.send_json(200, {**usage, 'usageByProvider': {'codex': usage, 'claude': claude.ACCOUNT.usage}})
+                usage = {}
+                try:
+                    usage = codex.rpc('account/rateLimits/read', {}) or {}
+                except Exception:
+                    usage = {}
+                by_provider = {'codex': usage, 'claude': claude.ACCOUNT.usage}
+                if getattr(claude, 'GEMINI_ACCOUNT', None) is not None:
+                    by_provider['gemini'] = claude.GEMINI_ACCOUNT.usage
+                return self.send_json(200, {**usage, 'usageByProvider': by_provider})
             return self.delegate(claude.Handler if self.is_claude() else codex.Handler, 'do_GET')
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             return self.send_json(503, {'error': str(exc)[:200]})
@@ -171,6 +179,7 @@ def start_workers():
     codex.refresh_projects_async()
     claude.fail_interrupted_jobs()
     claude.refresh_native()
+    claude.RELAYS.start()
     for task in (claude.native_monitor, claude.preread_worker, claude.active_thread_monitor, claude.account_monitor):
         threading.Thread(target=task, daemon=True).start()
     for _ in range(claude.MAX_WORKERS):

@@ -241,7 +241,7 @@ class GeminiAccount:
                 raise ValueError('agy is signed out')  # it cannot list models; skip the seconds-long call
             with tempfile.TemporaryDirectory() as folder:
                 log = Path(folder) / 'agy.log'
-                env = gemini_subprocess_env()
+                env = gemini_subprocess_env(self.home)
                 run = subprocess.run([self.binary, '--log-file', str(log), 'models'], capture_output=True, text=True,
                                      encoding='utf-8', cwd=self.cwd, timeout=60, **({'env': env} if env is not None else {}))
                 models = parse_gemini_models(run.stdout) if run.returncode == 0 else []
@@ -261,7 +261,7 @@ class GeminiAccount:
         try:
             # Without --log-file each run leaves a log under ~/.gemini, and this read comes every five minutes.
             with tempfile.TemporaryDirectory() as folder:
-                env = gemini_subprocess_env()
+                env = gemini_subprocess_env(self.home)
                 run = subprocess.run([self.binary, '--log-file', str(Path(folder) / 'agy.log'), 'usage', '--json'],
                                      capture_output=True, text=True, encoding='utf-8', cwd=self.cwd, timeout=20,
                                      **({'env': env} if env is not None else {}))
@@ -392,6 +392,11 @@ class CodexAccount:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+                try:
+                    if process.stdout:
+                        process.stdout.close()
+                except OSError:
+                    pass
 
 
 # Claude and Codex quota changes slowly: read at most once an hour (also the Claude and Gemini model lists).
@@ -484,6 +489,7 @@ class ClaudeAccount:
                     # Claude Code polls the same endpoint; when it throttles, wait longer each time.
                     self.rate_limit_pause = min(RATE_LIMIT_MAX_PAUSE, self.rate_limit_pause * 2 or RATE_LIMIT_PAUSE)
                     self.usage_paused_until = now + max(self.rate_limit_pause, retry_after_seconds(exc.headers))
+                    self.usage_at = 0  # let usage_paused_until govern the 5m-30m retry instead of waiting a full USAGE_INTERVAL
                     self.usage = {**self.usage, 'stale': True,
                                   'error': 'Claude 额度接口限流，%d 分钟后重试' % round((self.usage_paused_until - now) / 60)}
                 else:

@@ -5,14 +5,18 @@ without a password and that runs its own bridge, is added here: this bridge keep
 bridge and passes on what the cloud sends under /relay/<id>/. The device's token stays on this machine; the cloud
 and the page only ever see the id, the name and whether it is online.
 """
+import ctypes
 import http.client
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,23}')
@@ -25,7 +29,15 @@ SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHo
 # Read the device's token and bridge port in one login; the token is never written to a log or an answer.
 PROBE = 'cat .config/workanywhere/token && echo && cat .config/workanywhere/config.json'
 PASSED_HEADERS = ('Content-Type', 'Content-Encoding', 'Vary', 'Cache-Control', 'X-Accel-Buffering',
-                  'Content-Length', 'Content-Disposition', 'X-Content-Type-Options')
+                  'Content-Length', 'Content-Disposition', 'X-Content-Type-Options',
+                  'Content-Security-Policy', 'Cross-Origin-Resource-Policy', 'X-Frame-Options')
+
+
+def _pdeathsig_term():
+    try:
+        ctypes.CDLL('libc.so.6').prctl(1, signal.SIGTERM)
+    except Exception:
+        pass
 
 
 class RelayError(ValueError):
@@ -58,6 +70,9 @@ class Relays:
         except (OSError, ValueError):
             items = []
         self.items = {item['id']: item for item in items if isinstance(item, dict) and ID.fullmatch(str(item.get('id')))}
+        if self.port is free_port:
+            for item in self.items.values():
+                item['local_port'] = self.port()
 
     def save(self):
         temporary = self.path.with_suffix('.tmp')
@@ -77,23 +92,45 @@ class Relays:
                 '-L', '127.0.0.1:%d:127.0.0.1:%d' % (item['local_port'], item['remote_port']),
                 '%s@%s' % (item['user'], item['host'])]
 
-    def keep(self, item):
+    def keep(self, item, started_event=None):
         """Keep the device's forward open while it is listed; wait longer after each quick failure, up to a minute.
         A keeper serves the entry it was started for: once that is removed it ends, even if the device was added
         again meanwhile under the same id (that entry has a keeper of its own)."""
         relay_id = item['id']
         delay = 5
+        attempt = 0
         while True:
             with self.lock:
                 if self.items.get(relay_id) is not item:
+                    if started_event is not None:
+                        started_event.set()
                     return
-                proc = self.popen(self.forward_command(item), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+                if attempt > 0 and self.port is free_port:
+                    item['local_port'] = self.port()
+                popen_kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if self.popen is subprocess.Popen and sys.platform.startswith('linux'):
+                    popen_kwargs['preexec_fn'] = _pdeathsig_term
+                proc = self.popen(self.forward_command(item), **popen_kwargs)
                 self.procs[relay_id] = proc
+            if started_event is not None:
+                started_event.set()
+                started_event = None
+            attempt += 1
             started = time.monotonic()
             proc.wait()
             delay = 5 if time.monotonic() - started > 60 else min(delay * 2, 60)
             self.sleep(delay)
+
+    def close(self):
+        with self.lock:
+            procs = list(self.procs.values())
+            self.procs.clear()
+        for proc in procs:
+            try:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+            except OSError:
+                pass
 
     def online(self, relay_id):
         proc = self.procs.get(relay_id)
@@ -140,13 +177,19 @@ class Relays:
         token, remote_port = self.probe(user, host, port)
         slug = re.sub(r'[^a-z0-9-]+', '-', label.lower()).strip('-')[:24]
         with self.lock:
+            if any(item['label'] == label for item in self.items.values()):
+                raise RelayError('已经有一台叫「%s」的内网设备' % label)
+            if any((item['user'], item['host'], item['port']) == (user, host, port) for item in self.items.values()):
+                raise RelayError('这台设备已经添加过了')
             relay_id = slug if ID.fullmatch(slug) and slug not in self.items else next(
                 'd%d' % n for n in range(1, 1000) if 'd%d' % n not in self.items)
             item = {'id': relay_id, 'label': label, 'user': user, 'host': host, 'port': port,
                     'remote_port': remote_port, 'local_port': self.port(), 'token': token, 'added_at': time.time()}
             self.items[relay_id] = item
             self.save()
-        threading.Thread(target=self.keep, args=(item,), daemon=True).start()
+        started_event = threading.Event()
+        threading.Thread(target=self.keep, args=(item, started_event), daemon=True).start()
+        started_event.wait(timeout=2)
         # The forward takes a moment; the device counts as added once its bridge answers through it.
         for _ in range(int(wait * 4)):
             if self.ping(item):
@@ -159,14 +202,21 @@ class Relays:
         return next(entry for entry in self.listing(detail=True) if entry['id'] == relay_id)
 
     def ping(self, item):
+        if not self.online(item['id']):
+            return False
+        conn = None
         try:
             conn = self.connect('127.0.0.1', item['local_port'], timeout=5)
             conn.request('GET', '/models', headers={'X-Voiceide-Bridge-Token': item['token']})
-            ok = conn.getresponse().status == 200
-            conn.close()
-            return ok
+            return conn.getresponse().status == 200
         except (OSError, http.client.HTTPException):
             return False
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
     def remove(self, relay_id):
         with self.lock:
@@ -181,42 +231,62 @@ class Relays:
     def proxy(self, handler, method):
         """Pass a request under /relay/<id>/ to the device's bridge and stream its answer back (live events too)."""
         route = ROUTE.fullmatch(handler.path)
-        item = self.items.get(route[1]) if route else None
+        with self.lock:
+            item = dict(self.items[route[1]]) if route and route[1] in self.items else None
+            is_online = self.online(route[1]) if route and item is not None else False
         if item is None:
             return handler.send_json(404, {'error': '没有这台内网设备'})
+        # Every SSH-managed relay carries a remote 'host'; require an active forward before sending its token.
+        if 'host' in item and not is_online:
+            return handler.send_json(503, {'error': item['label'] + ' 未连接', 'online': False})
         body = None
         if method == 'POST':
-            length = int(handler.headers.get('Content-Length', '0') or 0)
+            if handler.headers.get('Transfer-Encoding'):
+                return handler.send_json(400, {'error': '不支持分块传输请求'})
+            try:
+                length = int(handler.headers.get('Content-Length', '0') or 0)
+            except (ValueError, TypeError):
+                return handler.send_json(400, {'error': '无效的请求长度'})
             if not 0 <= length <= 32 * 1024 * 1024:
                 return handler.send_json(413, {'error': '请求过大'})
             body = handler.rfile.read(length)
+            if len(body) != length:
+                return handler.send_json(400, {'error': '请求体不完整'})
         headers = {'X-Voiceide-Bridge-Token': item['token']}
         if handler.headers.get('Content-Type'):
             headers['Content-Type'] = handler.headers['Content-Type']
         if route[2] != '/events' and 'gzip' in (handler.headers.get('Accept-Encoding') or '').lower():
             headers['Accept-Encoding'] = 'gzip'
+        conn = None
         try:
             # The device's live events send a keepalive every few seconds, so a minute of silence means it is gone.
             conn = self.connect('127.0.0.1', item['local_port'], timeout=60 if route[2] == '/events' else 20)
             conn.request(method, route[2] + (route[3] or ''), body=body, headers=headers)
             response = conn.getresponse()
         except (OSError, http.client.HTTPException):
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
             return handler.send_json(503, {'error': item['label'] + ' 未连接', 'online': False})
         if response.status == 403:
             # File/asset scope denials are not rejected bridge credentials.
             try:
                 denied = response.read(65537)
+                if len(denied) <= 65536 and (response.getheader('Content-Encoding') or '').lower() == 'gzip':
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    denied = dec.decompress(denied, 65537)
                 data = json.loads(denied) if len(denied) <= 65536 else None
                 scoped = isinstance(data, dict) and isinstance(data.get('error'), str) and data['error'] != 'Forbidden'
-            except (ValueError, OSError, http.client.HTTPException):
+            except (ValueError, OSError, http.client.HTTPException, zlib.error):
                 scoped = False
-            if scoped:
+            finally:
                 conn.close()
                 handler.close_connection = True
+            if scoped:
                 return handler.send_json(403, data)
             # Its bridge turns down the token kept here: the device was set up again and has a new one.
-            conn.close()
-            handler.close_connection = True
             return handler.send_json(502, {'error': item['label'] + ' 的桥接不再接受本机保存的令牌（那台设备可能重装过），'
                                                     '请在设置「内网设备」里删除它，再重新添加'})
         try:
