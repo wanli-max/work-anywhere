@@ -1351,11 +1351,12 @@ def poll_watch_once(
         try:
             delivered = reply_package_fn(current, messages, job, resume_only=resume)
         except (ForwardError, OSError, sqlite3.Error) as error:
-            retryable = isinstance(error, (OSError, sqlite3.Error)) or getattr(error, 'status', 503) in (409, 500, 502, 503)
+            retries = int(watch.get('retries') or 0) + 1
+            retryable = (isinstance(error, (OSError, sqlite3.Error)) or getattr(error, 'status', 503) in (409, 500, 502, 503)) and retries <= 20
             reason = ('完整回复尚未确认，保留同一操作继续核对；未仅发送正文' if retryable else
                       '回复附件或权限/桥接暂不支持完整转发，请在原会话确认后重试；未仅发送正文')
             if getattr(error, 'status', None) == 428: reason = str(error)
-            store.update_watch(watch_id, status='watching' if retryable else 'failed', error=reason)
+            store.update_watch(watch_id, status='watching' if retryable else 'failed', retries=retries, error=reason)
             _update_inbox_agent_state(user, msg_id,
                 {'reply_status': 'watching' if retryable else 'failed', 'reply_error': reason, 'updated_at': now,
                  **({} if retryable else {'status': 'need_human'})}, merge=True, mark_unread=not retryable)
@@ -1399,6 +1400,12 @@ def poll_watch_once(
         )
         return "failed"
 
+    prior_retries = int(watch.get("retries") or 0)
+    if prior_retries > 0:
+        backoff = min(60, 3 * (2 ** min(prior_retries - 1, 5)))
+        last_upd = int(watch.get("updated_at") or 0)
+        if last_upd and now - last_upd < backoff:
+            return "watching"
     if reply_package_fn is not None:
         resumed = try_package([], resume=True)
         if resumed is not None: return resumed
@@ -1515,6 +1522,8 @@ def poll_watch_once(
 
 _WATCHER_STARTED = False
 _WATCHER_LOCK = threading.Lock()
+_ROUTE_INFLIGHT_LOCK = threading.Lock()
+_ROUTE_INFLIGHT: set[tuple[str, str]] = set()
 
 
 def start_watch_loop(
@@ -2188,18 +2197,28 @@ class SuperAgentMixin:
             if not msg:
                 self.send_json(404, {"error": "消息不存在"})
                 return True
-            info = route_inbox_message(
-                me,
-                msg,
-                store=self.super_agent_store,
-                lookup_workspace=self.lookup_workspace,
-                workspace_machines_fn=self.super_agent_workspace_machines,
-                bridge_request_fn=self.super_agent_bridge_request,
-                team_store=self.team_store,
-                machine_names=self.machine_names,
-                archive_store=self.archive_store,
-                package_dispatch_fn=self.super_agent_package_dispatch,
-            )
+            route_key = (me, msg_id)
+            with _ROUTE_INFLIGHT_LOCK:
+                if route_key in _ROUTE_INFLIGHT:
+                    self.send_json(409, {"error": "该消息正在分派中，请稍候"})
+                    return True
+                _ROUTE_INFLIGHT.add(route_key)
+            try:
+                info = route_inbox_message(
+                    me,
+                    msg,
+                    store=self.super_agent_store,
+                    lookup_workspace=self.lookup_workspace,
+                    workspace_machines_fn=self.super_agent_workspace_machines,
+                    bridge_request_fn=self.super_agent_bridge_request,
+                    team_store=self.team_store,
+                    machine_names=self.machine_names,
+                    archive_store=self.archive_store,
+                    package_dispatch_fn=self.super_agent_package_dispatch,
+                )
+            finally:
+                with _ROUTE_INFLIGHT_LOCK:
+                    _ROUTE_INFLIGHT.discard(route_key)
             self.send_json(200, {
                 "ok": info.get("status") in ("routed", "new_thread"),
                 "agent": info,

@@ -1,6 +1,7 @@
 """Bounded source-bridge export into a sender-private immutable forward preview."""
 import base64
 import binascii
+import http.client
 import json
 import hashlib
 import ntpath
@@ -16,6 +17,21 @@ from team_share import effective_project_name, is_guest_sandbox_project, sandbox
 
 PACKET_LIMIT = 32 * 1024 * 1024
 THREAD = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'Redirects blocked', headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+def _urlopen(request, *, timeout):
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
 
 
 def _read(response, limit=PACKET_LIMIT):
@@ -39,7 +55,7 @@ def fetch_source(machine, thread_id, payload):
         request = urllib.request.Request(machine['base'] + '/threads/' + thread_id + '/forward',
             data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
             headers={'Content-Type': 'application/json', 'X-Voiceide-Bridge-Token': token, 'Accept-Encoding': 'gzip'})
-        with urllib.request.urlopen(request, timeout=25) as response: return _read(response)
+        with _urlopen(request, timeout=25) as response: return _read(response)
     except urllib.error.HTTPError as error:
         try: result = _read(error, 65536)
         except (ValueError, OSError, zlib.error, ForwardError): result = {}
@@ -47,7 +63,7 @@ def fetch_source(machine, thread_id, payload):
             return fetch_plain_source(machine, thread_id, payload)
         raise ForwardError(error.code, result.get('error') or '源消息导出失败', result.get('issues')) from None
     except ForwardError: raise
-    except (OSError, urllib.error.URLError):
+    except (OSError, urllib.error.URLError, http.client.HTTPException):
         raise ForwardError(503, '源机器暂未连接，尚未确认可用的转发预览，请稍后重试') from None
     except (ValueError, zlib.error):
         raise ForwardError(502, '源转发结果格式无效，请刷新后重试') from None
@@ -66,10 +82,12 @@ def fetch_plain_source(machine, thread_id, payload):
         request = urllib.request.Request(machine['base'] + '/threads/' + thread_id + '?' + urlencode(query),
             headers={'X-Voiceide-Bridge-Token': token, 'Accept-Encoding': 'gzip'})
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with _urlopen(request, timeout=10) as response:
                 history = _read(response)
         except urllib.error.HTTPError as exc:
             raise ForwardError(exc.code, '无法核对源会话正文，请刷新后重试') from None
+        except (OSError, urllib.error.URLError, http.client.HTTPException):
+            raise ForwardError(503, '源机器暂未连接，尚未确认可用的转发预览，请稍后重试') from None
         messages = history.get('messages')
         if not isinstance(messages, list):
             raise ForwardError(502, '源会话未返回可核对的消息记录')
@@ -123,8 +141,8 @@ def shared_project_scope(handler, machine, thread_id, provider, require_images=F
     try:
         token = machine['token_file'].read_text(encoding='ascii').strip()
         request = urllib.request.Request(machine['base'] + '/projects', headers={'X-Voiceide-Bridge-Token': token})
-        with urllib.request.urlopen(request, timeout=25) as response: data = _read(response)
-    except (OSError, ValueError, urllib.error.URLError, zlib.error):
+        with _urlopen(request, timeout=25) as response: data = _read(response)
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException, zlib.error):
         raise ForwardError(503, '无法核对共享来源项目，请稍后重试') from None
     if type(data.get('shared_project_exports')) is not int or data['shared_project_exports'] != 1: return None
     if require_images and (type(data.get('message_image_exports')) is not int or data['message_image_exports'] != 1):

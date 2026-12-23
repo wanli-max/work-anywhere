@@ -124,6 +124,10 @@ class PlanStore:
         conn.row_factory = sqlite3.Row
         try:
             if not self._ready:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.Error:
+                    pass
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS plans (
@@ -278,6 +282,32 @@ class PlanStore:
             cur = conn.execute("DELETE FROM plan_tasks WHERE user=? AND id=?", (user, task_id))
             return cur.rowcount > 0
 
+    def claim_task_for_dispatch(self, user: str, task_id: str, allowed_statuses=("planned", "failed")) -> bool:
+        now = int(time.time())
+        placeholders = ",".join("?" for _ in allowed_statuses)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE plan_tasks SET status='dispatching', updated_at=? "
+                f"WHERE user=? AND id=? AND status IN ({placeholders})",
+                (now, user, task_id, *allowed_statuses),
+            )
+            return cur.rowcount == 1
+
+    def recover_stale_planning(self, max_age: int = 180) -> int:
+        cutoff = int(time.time()) - max(10, int(max_age))
+        with self._lock, self._connect() as conn:
+            cur1 = conn.execute(
+                "UPDATE plan_tasks SET status='pending', progress=0, error='' "
+                "WHERE status='planning' AND updated_at<?",
+                (cutoff,),
+            )
+            cur2 = conn.execute(
+                "UPDATE plan_tasks SET status=CASE WHEN action!='' THEN 'planned' ELSE 'pending' END "
+                "WHERE status='dispatching' AND updated_at<?",
+                (cutoff,),
+            )
+            return cur1.rowcount + cur2.rowcount
+
     def list_active_running_tasks(self) -> list[dict]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
@@ -394,6 +424,7 @@ def arrange_plan_tasks(
     arranger_fn=None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Assign target repositories/threads/peers for pending tasks in `plan_id`."""
+    plan_store.recover_stale_planning()
     arranger = arranger_fn or call_plan_arranger_llm
     all_tasks = plan_store.list_tasks(user, plan_id)
     id_set = set(task_ids) if task_ids else None
@@ -402,6 +433,7 @@ def arrange_plan_tasks(
         if (id_set is None or t["id"] in id_set)
         and (
             t["status"] == "pending"
+            or (t["status"] == "failed" and not (t.get("action") or "").strip())
             or (force and t["status"] in ("planned", "failed", "need_human"))
         )
     ]
@@ -631,6 +663,8 @@ def execute_plan_tasks(
         if id_set is not None and t["id"] not in id_set:
             continue
         if t["status"] not in ("planned", "failed"):
+            continue
+        if not plan_store.claim_task_for_dispatch(user, t["id"]):
             continue
         action = t.get("action") or ""
         prompt_text = _format_plan_exec_prompt(t, scope, period_label)

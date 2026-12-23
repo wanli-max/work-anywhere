@@ -4,6 +4,7 @@ from contextlib import suppress
 import json
 import secrets
 import re
+import time
 from urllib.parse import urlsplit, parse_qs
 
 from aiohttp import web, WSMsgType
@@ -33,10 +34,21 @@ class Peer:
                 if msg.type != WSMsgType.BINARY:
                     break
                 meta, body = unpack(msg.data)
-                pending = self.pending.get(meta['id'])
+                ident = meta['id']
+                pending = self.pending.get(ident)
                 if pending is not None:
-                    pending.put_nowait((meta, body))
-        except (ValueError, TypeError, RecursionError, asyncio.QueueFull):
+                    try:
+                        pending.put_nowait((meta, body))
+                    except asyncio.QueueFull:
+                        # Isolate one slow consumer stream instead of dropping the whole device socket.
+                        self.pending.pop(ident, None)
+                        while not pending.empty():
+                            pending.get_nowait()
+                        pending.put_nowait(({}, b''))
+                        if not self.ws.closed:
+                            with suppress(OSError, asyncio.TimeoutError):
+                                await asyncio.wait_for(self.ws.send_bytes(pack(ident, 'cancel')), 2)
+        except (ValueError, TypeError, RecursionError):
             await self.ws.close(code=1008)
         finally:
             self.disconnect()
@@ -54,9 +66,11 @@ class Relay:
             await peer.ws.close(code=4003, message=b'revoked')
 
     async def close(self, app):
-        for peer in list(self.peers.values()):
+        peers = list(self.peers.values())
+        for peer in peers:
             peer.disconnect()
-            await peer.ws.close(code=1001)
+        if peers:
+            await asyncio.gather(*(peer.ws.close(code=1001) for peer in peers), return_exceptions=True)
 
     async def link(self, req):
         if 'Origin' in req.headers:
@@ -91,7 +105,7 @@ class Relay:
         try:
             if old:
                 old.disconnect()
-                await old.ws.close(code=4001)
+                asyncio.create_task(old.ws.close(code=4001))
             await peer.receive()
         finally:
             if self.peers.get(device) is peer:
@@ -108,13 +122,22 @@ class Relay:
         sealed = encrypted_route(req.method, target)
         if not sealed and not allowed(req.method, target):
             raise web.HTTPNotFound(text='不支持此操作')
+        # Check ownership, online status, encryption mode and concurrency before reading large uploads.
+        label = self.auth.db.owned(uid, device)
+        peer = self.peers.get(device)
+        if not peer or peer.ws.closed:
+            raise web.HTTPServiceUnavailable(text='设备离线，请检查客户端连接')
+        if sealed != peer.encrypted:
+            raise web.HTTPForbidden(text='设备加密设置已变更，请重新打开工作台')
+        if len(peer.pending) >= 24:
+            raise web.HTTPTooManyRequests(text='设备繁忙，请稍后重试')
         payload = await req.read() if req.method == 'POST' else b''
         if sealed:
             if req.content_type != 'application/octet-stream' or (target == CHALLENGE and payload):
                 raise web.HTTPBadRequest()
         elif len(payload) > MAX_BODY:
             raise web.HTTPRequestEntityTooLarge(max_size=MAX_BODY, actual_size=len(payload))
-        # Check both session and ownership after reading potentially slow uploads.
+        # Re-check session, ownership and device after reading potentially slow uploads.
         if self.auth.require(req)['id'] != uid:
             raise web.HTTPForbidden()
         label = self.auth.db.owned(uid, device)
@@ -128,13 +151,17 @@ class Relay:
         identity = secrets.token_hex(16)
         queue = peer.pending[identity] = asyncio.Queue(maxsize=128)
         stream = None
+        sent = False
+        completed = False
         try:
             await asyncio.wait_for(peer.ws.send_bytes(pack(identity, 'request', payload,
                                            method=req.method, target=target)), 15)
+            sent = True
             meta, body = await asyncio.wait_for(queue.get(), 35)
             if self.peers.get(device) is not peer or self.auth.require(req)['id'] != uid:
                 raise web.HTTPForbidden()
             if meta.get('kind') == 'response':
+                completed = True
                 mime, status = meta.get('mime'), meta.get('status')
                 if type(status) != int or not (200 <= status <= 299 or 400 <= status <= 599):
                     raise web.HTTPBadGateway(text='设备返回异常')
@@ -187,10 +214,22 @@ class Relay:
             await stream.prepare(req)
             if sealed:
                 await stream.write(body)
+            tok = self.auth.token(req)
+            last_auth_check = time.monotonic()
+            last_epoch = getattr(self.auth, '_session_epoch', 0)
             while self.peers.get(device) is peer:
                 msg, chunk = await asyncio.wait_for(queue.get(), 35)
-                if msg.get('kind') != 'chunk' or not self.auth.db.browser(self.auth.token(req)):
+                if msg.get('kind') != 'chunk':
                     break
+                if hasattr(self.auth, 'is_token_revoked') and self.auth.is_token_revoked(tok):
+                    break
+                now_m = time.monotonic()
+                cur_epoch = getattr(self.auth, '_session_epoch', 0)
+                if cur_epoch != last_epoch or now_m - last_auth_check >= 10.0:
+                    if not self.auth.db.browser(tok):
+                        break
+                    last_auth_check = now_m
+                    last_epoch = cur_epoch
                 await stream.write(chunk)
             return stream
         except (OSError, asyncio.TimeoutError):
@@ -199,7 +238,7 @@ class Relay:
             raise web.HTTPBadGateway(text=DISCONNECTED)
         finally:
             peer.pending.pop(identity, None)
-            if stream is not None and not peer.ws.closed:
+            if sent and not completed and not peer.ws.closed:
                 with suppress(OSError, asyncio.TimeoutError):
                     await asyncio.wait_for(peer.ws.send_bytes(pack(identity, 'cancel')), 2)
 

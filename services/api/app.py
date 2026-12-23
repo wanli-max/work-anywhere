@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+import http.client
 import json
 import html
 import os
@@ -42,6 +43,7 @@ from team_share import (
     display_guest_project_name,
     effective_project_name,
     guest_subproject_name,
+    is_exclusive_guest_sandbox_project,
     is_guest_sandbox_project,
     virtual_team_project_id,
 )
@@ -76,9 +78,28 @@ RELAY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
 # Internal-network devices each machine last listed, {(login, machine id): [{"id", "label"}]}. A device is reached
 # through its machine as "<machine>/<device>"; it joins the machine list once that machine has answered a list.
 RELAYED: dict[tuple[str, str], list[dict]] = {}
+RELAYED_LOCK = threading.Lock()
 # Host machines whose older bridge returned 404 on POST /projects, {(host_user, host_machine): monotonic_ts}.
 NO_CREATE_PROJECTS: dict[tuple[str, str], float] = {}
+NO_CREATE_LOCK = threading.Lock()
+_WORKSPACES_CACHE_LOCK = threading.Lock()
+_WORKSPACES_CACHE: tuple[str, tuple[int, int], dict] | None = None
 LAUNCH_LOCK = threading.Lock()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects blocked", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+def _urlopen(request, *, timeout):
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
 MACHINE_ID = re.compile(r"[A-Za-z0-9_-]{1,16}")
 
 
@@ -155,7 +176,7 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
             if body is not None:
                 headers["Content-Type"] = "application/json"
             request = urllib.request.Request(base + path, data=body, headers=headers)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _urlopen(request, timeout=timeout) as response:
                 raw = response.read()
                 if response.headers.get("Content-Encoding", "").lower() == "gzip":
                     raw = gzip.decompress(raw)
@@ -170,14 +191,19 @@ def bridge_request(path: str, payload: dict | None = None, *, base: str, token_f
                 if exc.headers.get("Content-Encoding", "").lower() == "gzip":
                     raw = gzip.decompress(raw)
                 return exc.code, json.loads(raw)
-            except (OSError, ValueError):
+            except (OSError, ValueError, http.client.HTTPException):
                 return exc.code, {"error": f"桥接服务异常（HTTP {exc.code}）"}
-        except (OSError, ValueError, urllib.error.URLError) as exc:
+        except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
             elapsed = time.monotonic() - started
             timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
             if is_get and (timed_out or elapsed >= 5.0):
                 with _BRIDGE_CIRCUIT_LOCK:
-                    _BRIDGE_CIRCUIT[base] = time.monotonic() + BRIDGE_CIRCUIT_COOLDOWN
+                    now_c = time.monotonic()
+                    if len(_BRIDGE_CIRCUIT) > 64:
+                        for k, exp in list(_BRIDGE_CIRCUIT.items()):
+                            if exp <= now_c:
+                                _BRIDGE_CIRCUIT.pop(k, None)
+                    _BRIDGE_CIRCUIT[base] = now_c + BRIDGE_CIRCUIT_COOLDOWN
                 return 503, {"error": "本机 Codex 未连接", "online": False}
             if attempt + 1 < attempts and elapsed < 2.0:
                 time.sleep(0.15)
@@ -197,7 +223,7 @@ def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
     try:
         token = token_file.read_text(encoding="ascii").strip()
         request = urllib.request.Request(base + path, headers={"X-Voiceide-Bridge-Token": token})
-        with urllib.request.urlopen(request, timeout=25) as response:
+        with _urlopen(request, timeout=25) as response:
             mime = response.headers.get_content_type()
             if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/octet-stream"} and not (mime == 'image/svg+xml' and urlsplit(path).path.endswith('/vector')):
                 return 502, {"error": "附件服务返回了不支持的资源类型"}, None
@@ -249,9 +275,9 @@ def bridge_attachment(path: str, *, base: str, token_file: Path, spool=False):
             if isinstance(data, dict) and isinstance(data.get("code"), str) and re.fullmatch(r"[a-z_]{1,64}", data["code"]):
                 result["code"] = data["code"]
             return exc.code, result, None
-        except (ValueError, OSError):
+        except (ValueError, OSError, http.client.HTTPException):
             return exc.code, {"error": "附件读取失败"}, None
-    except (OSError, ValueError, urllib.error.URLError):
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         return 503, {"error": "附件所在机器未连接", "online": False}, None
     finally:
         if temporary is not None:
@@ -290,10 +316,24 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
     push_key_path = PREFERENCES / "push" / "vapid.json"
 
     @staticmethod
+    def _load_workspaces():
+        global _WORKSPACES_CACHE
+        path_str = str(WORKSPACES)
+        st = WORKSPACES.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        with _WORKSPACES_CACHE_LOCK:
+            if _WORKSPACES_CACHE is not None and _WORKSPACES_CACHE[0] == path_str and _WORKSPACES_CACHE[1] == sig:
+                return _WORKSPACES_CACHE[2]
+        entries = json.loads(WORKSPACES.read_text(encoding="utf-8"))
+        with _WORKSPACES_CACHE_LOCK:
+            _WORKSPACES_CACHE = (path_str, sig, entries)
+        return entries
+
+    @staticmethod
     def lookup_workspace(user):
         try:
-            entries = json.loads(WORKSPACES.read_text(encoding="utf-8"))
-            entry = entries.get(user)
+            entries = Handler._load_workspaces()
+            entry = entries.get(user) if isinstance(entries, dict) else None
             return entry if isinstance(entry, dict) else None
         except (OSError, ValueError):
             return None
@@ -305,7 +345,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             user = raw.encode("latin-1").decode("utf-8")
             if for_login:
                 # Map a verified login name once. Cookies and permissions use the stable key.
-                entries = json.loads(WORKSPACES.read_text(encoding="utf-8"))
+                entries = self._load_workspaces()
                 if not user or not isinstance(entries, dict):
                     return None
                 matches = [(key, value) for key, value in entries.items()
@@ -366,7 +406,8 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             if machine.get("shared_share"):
                 machine = None
             else:
-                known = {r["id"]: r for r in RELAYED.get((self.workspace()[0], host_id), [])}
+                with RELAYED_LOCK:
+                    known = {r["id"]: r for r in list(RELAYED.get((self.workspace()[0], host_id), []))}
                 machine = None if not RELAY_ID.fullmatch(device) else {
                     **machine, "id": wanted, "label": known.get(device, {}).get("label", device),
                     "base": machine["base"] + "/relay/" + device, "relayed": True}
@@ -382,7 +423,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
         listed = (
             machine_listing(own)
             + [{"id": m["id"] + "/" + r["id"], "label": r["label"]}
-               for m in own for r in RELAYED.get((login, m["id"]), [])]
+               for m in own for r in self._relayed_copy(login, m["id"])]
             + [{"id": m["id"], "label": m["label"], "shared": True,
                 "host": m["shared_share"]["host_user"],
                 "providers": list(m["shared_share"]["providers"])}
@@ -421,13 +462,21 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
         return self.send_json(*bridge_request("/threads/" + tid + "/settings", payload,
                                              base=machine["base"], token_file=machine["token_file"]))
 
+    @staticmethod
+    def _relayed_copy(login, machine_id):
+        with RELAYED_LOCK:
+            return list(RELAYED.get((login, machine_id), []))
+
     def _check_shared_thread(self, machine, thread_id):
         share = machine.get("shared_share") if isinstance(machine, dict) else None
         if not share:
             return None
         login = self.workspace()[0]
-        if not self.team_store.owns_thread(login, share["id"], thread_id):
+        provider = self.team_store.thread_provider(login, share["id"], thread_id)
+        if not provider:
             return (403, {"error": "无权访问此会话"})
+        if provider not in share["providers"]:
+            return (403, {"error": "该会话对应的工具已不在共享授权范围内"})
         return None
 
     def _check_shared_job(self, machine, job_id):
@@ -437,6 +486,9 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
         login = self.workspace()[0]
         if not self.team_store.owns_job(login, share["id"], job_id):
             return (403, {"error": "无权访问此任务"})
+        provider = self.team_store.job_provider(login, share["id"], job_id)
+        if provider and provider not in share["providers"]:
+            return (403, {"error": "该任务对应的工具已不在共享授权范围内"})
         return None
 
     def _filter_host_projects(self, login, machine_id, data):
@@ -479,19 +531,22 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             sandbox_provs = {
                 (p.get("provider") or (orig_prov0 if orig_prov0 != "multi" else "codex"))
                 for p in existing
-                if isinstance(p, dict) and is_guest_sandbox_project(p.get("name", ""), sandbox)
+                if isinstance(p, dict) and is_exclusive_guest_sandbox_project(p.get("name", ""), sandbox, login, share["host_user"])
             }
             can_create = data.get("can_manage_projects") is True
-            cached_no_create = (not can_create) and (time.monotonic() - NO_CREATE_PROJECTS.get(host_key, 0.0) < 300)
+            with NO_CREATE_LOCK:
+                cached_no_create = (not can_create) and (time.monotonic() - NO_CREATE_PROJECTS.get(host_key, 0.0) < 300)
             if provision and (ready_allowed0 - sandbox_provs) and not cached_no_create:
                 c_code, _ = bridge_request(
                     "/projects", {"action": "create", "name": sandbox},
                     base=machine["base"], token_file=machine["token_file"],
                 )
-                if c_code == 404:
-                    NO_CREATE_PROJECTS[host_key] = time.monotonic()
-                else:
-                    NO_CREATE_PROJECTS.pop(host_key, None)
+                with NO_CREATE_LOCK:
+                    if c_code == 404:
+                        NO_CREATE_PROJECTS[host_key] = time.monotonic()
+                    else:
+                        NO_CREATE_PROJECTS.pop(host_key, None)
+                if c_code != 404:
                     if c_code == 409:
                         c_code, _ = bridge_request(
                             "/projects", {"action": "add", "path": sandbox},
@@ -533,7 +588,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             # Only the owner can resume in a terminal or submit under local Codex settings.
             my_threads = [{k: v for k, v in t.items() if k not in ("cli_resume", "can_queue_codex", "codex_terminal", "codex_local_state", "can_check_codex_settings")}
                           for t in raw_threads if isinstance(t, dict) and t.get("id") in owned]
-            if is_guest_sandbox_project(proj.get("name", ""), sandbox):
+            if is_exclusive_guest_sandbox_project(proj.get("name", ""), sandbox, login, share["host_user"]):
                 entry = {
                     **proj,
                     "name": display_guest_project_name(proj.get("name", ""), sandbox),
@@ -619,15 +674,18 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                 # It answered through its machine, so it exists there; after a restart RELAYED is empty until that
                 # machine lists again, and without this the page would not find the device it is on.
                 host_id, _, device = machine["id"].partition("/")
-                known = RELAYED.setdefault((self.workspace()[0], host_id), [])
-                if not any(r["id"] == device for r in known):
-                    known.append({"id": device, "label": device})
+                with RELAYED_LOCK:
+                    known = RELAYED.setdefault((self.workspace()[0], host_id), [])
+                    if not any(r["id"] == device for r in known):
+                        known.append({"id": device, "label": device})
             if code == 200 and not machine.get("relayed") and not machine.get("shared_share"):
                 listed = data.get("relays") if isinstance(data.get("relays"), list) else []
-                RELAYED[(self.workspace()[0], machine["id"])] = [
+                cleaned = [
                     {"id": r["id"], "label": r["label"]} for r in listed
                     if isinstance(r, dict) and isinstance(r.get("id"), str) and RELAY_ID.fullmatch(r["id"])
                     and isinstance(r.get("label"), str) and 0 < len(r["label"]) <= 20]
+                with RELAYED_LOCK:
+                    RELAYED[(self.workspace()[0], machine["id"])] = cleaned
             data = {**data, "machines": self.machine_list(machines), "machine": machine["id"]}
         return code, data
 
@@ -845,7 +903,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                     precompressed_gzip: bytes | None = None) -> None:
         accept = self.headers.get("Accept-Encoding", "")
         compressed = False
-        if "gzip" in accept.lower() and not content_type.startswith("application/zip"):
+        if "gzip" in accept.lower() and not content_type.startswith(("application/zip", "application/octet-stream")):
             if precompressed_gzip is not None:
                 body = precompressed_gzip
                 compressed = True
@@ -907,8 +965,24 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             try:
                 _, _, kind, name = path.split('/')
                 resource = release_file(os.environ.get('VOICEIDE_UPDATE_RELEASES', str(ROOT/'releases')), kind, name)
-                return self._write_body(200, 'application/json' if name=='stable.json' else 'application/octet-stream',
-                                        resource.read_bytes(), 'no-store', [])
+                if name == 'stable.json':
+                    return self._write_body(200, 'application/json', resource.read_bytes(), 'no-store', [('X-Content-Type-Options', 'nosniff')])
+                size = resource.stat().st_size
+                with resource.open('rb') as stream:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(size))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    while True:
+                        chunk = stream.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                return
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except (ValueError, OSError):
                 return self.send_json(404, {'error': '尚未发布此版本'})
         if path == '/sprout-resources':
@@ -960,26 +1034,26 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             share = machine.get("shared_share")
             login = self.workspace()[0]
             try:
-                token = machine["token_file"].read_text(encoding='ascii').strip()
+                token = _read_bridge_token(machine["token_file"])
                 request = urllib.request.Request(machine["base"] + '/events?' + urlencode({'thread': thread_id}),
                     headers={'X-Voiceide-Bridge-Token': token})
-                upstream = urllib.request.urlopen(request, timeout=25)
+                upstream = _urlopen(request, timeout=25)
                 if getattr(upstream, 'fp', None) and getattr(upstream.fp, 'raw', None) and getattr(upstream.fp.raw, '_sock', None):
                     upstream.fp.raw._sock.settimeout(45)
-            except (OSError, ValueError, urllib.error.URLError):
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
                 return self.send_json(503, {'error': '本机 Codex 未连接'})
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Cache-Control', 'no-cache')
-            self.send_header('X-Accel-Buffering', 'no')
-            self.end_headers()
             try:
-                self.wfile.write(b': connected\n\n')
-                self.wfile.flush()
                 with upstream:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('X-Accel-Buffering', 'no')
+                    self.end_headers()
+                    self.wfile.write(b': connected\n\n')
+                    self.wfile.flush()
                     if not share:
                         while True:
-                            line = upstream.readline()
+                            line = upstream.readline(65536)
                             if not line:
                                 break
                             if line.startswith(b': keepalive'):
@@ -989,19 +1063,40 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                             self.wfile.flush()
                     else:
                         buf = []
+                        buf_bytes = 0
+                        active_share = share
+                        share_checked_at = 0.0
+                        tprov_cache = {}
                         while True:
-                            line = upstream.readline()
+                            line = upstream.readline(65536)
                             if not line:
                                 break
                             if line.startswith(b': keepalive'):
+                                now_m = time.monotonic()
+                                if now_m - share_checked_at >= 2.0:
+                                    active_share = self.team_store.get_share_for_guest(login, share['id'])
+                                    share_checked_at = now_m
+                                    tprov_cache.clear()
+                                    if not active_share:
+                                        break
                                 self.wfile.write(b'event: ping\ndata: {}\n\n')
                                 self.wfile.flush()
+                                continue
+                            buf_bytes += len(line)
+                            if buf_bytes > 262144:
+                                buf.clear()
+                                buf_bytes = 0
                                 continue
                             buf.append(line)
                             if line in (b'\n', b'\r\n'):
                                 raw_ev = b''.join(buf)
                                 buf.clear()
-                                active_share = self.team_store.get_share_for_guest(login, share['id'])
+                                buf_bytes = 0
+                                now_m = time.monotonic()
+                                if now_m - share_checked_at >= 2.0:
+                                    active_share = self.team_store.get_share_for_guest(login, share['id'])
+                                    share_checked_at = now_m
+                                    tprov_cache.clear()
                                 if not active_share:
                                     break
                                 if b'event: stream' in raw_ev:
@@ -1012,15 +1107,21 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                                                 ev_obj = json.loads(ln[5:].decode('utf-8'))
                                                 ev_tid = ev_obj.get('thread_id') or ev_obj.get('threadId') or ''
                                                 ev_prov = ev_obj.get('provider') or ''
-                                                if ev_tid and self.team_store.owns_thread(login, share['id'], ev_tid) and (not ev_prov or ev_prov in active_share['providers']):
-                                                    allow_ev = True
+                                                if ev_tid:
+                                                    if ev_tid not in tprov_cache:
+                                                        if len(tprov_cache) > 128:
+                                                            tprov_cache.clear()
+                                                        tprov_cache[ev_tid] = self.team_store.thread_provider(login, share['id'], ev_tid)
+                                                    t_prov = tprov_cache[ev_tid]
+                                                    if t_prov and t_prov in active_share['providers'] and (not ev_prov or ev_prov in active_share['providers']):
+                                                        allow_ev = True
                                             except ValueError:
                                                 pass
                                     if not allow_ev:
                                         continue
                                 self.wfile.write(raw_ev)
                                 self.wfile.flush()
-            except (OSError, ConnectionError):
+            except (OSError, ConnectionError, http.client.HTTPException):
                 pass
             finally:
                 self.close_connection = True
@@ -1292,9 +1393,11 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             code, data = self.bridge_request("/jobs/" + match.group(1) + suffix)
             share = m_chk.get("shared_share")
             if share and code == 200 and isinstance(data, dict) and data.get("thread_id"):
-                try: provider = self.inbox_delivery_provider(match.group(1)) or share['providers'][0]
+                caller = self.workspace()[0]
+                try: provider = self.inbox_delivery_provider(match.group(1)) or self.team_store.job_provider(caller, share["id"], match.group(1)) or share['providers'][0]
                 except (OSError, sqlite3.Error): return self.send_json(503, {'error': '无法确认共享任务来源，未更改会话归属'})
-                self.team_store.record_thread(data["thread_id"], share, provider, guest_user=self.workspace()[0])
+                if provider in share["providers"]:
+                    self.team_store.record_thread(data["thread_id"], share, provider, guest_user=caller)
             return self.send_json(code, data)
         if path == "/assets/markdown-it.min.js":
             return self.send_file(ROOT / "apps" / "mobile" / "vendor" / "markdown-it.min.js",
@@ -1371,9 +1474,9 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                 try:
                     repo = read_project(REGISTRY, project_id)
                     branch = subprocess.run(["git", "-C", str(repo), "branch", "--show-current"],
-                                            capture_output=True, text=True, check=True).stdout.strip()
+                                            capture_output=True, text=True, check=True, timeout=15).stdout.strip()
                     projects.append({"id": project_id, "name": project_id, "branch": branch})
-                except (OSError, ValueError, subprocess.CalledProcessError):
+                except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
                     continue
             return self.send_json(200, {"projects": projects})
         match = re.fullmatch(r"/api/projects/([a-z0-9_-]{1,64})/files", path)
@@ -1381,9 +1484,9 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             try:
                 repo = read_project(REGISTRY, match.group(1))
                 output = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "HEAD"],
-                                        capture_output=True, text=True, check=True).stdout
+                                        capture_output=True, text=True, check=True, timeout=15).stdout
                 return self.send_json(200, {"files": output.splitlines()[:500]})
-            except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 return self.send_json(404, {"error": "Project unavailable"})
         if path == "/api/tasks":
             tasks = []
@@ -1426,10 +1529,13 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             worktree = Path(status["worktree"])
             if worktree.parent != RUNTIME / "workspaces" or not worktree.exists():
                 return self.send_json(409, {"error": "Workspace unavailable"})
-            files = subprocess.run(["git", "-C", str(worktree), "status", "--short"],
-                                   capture_output=True, text=True, check=True).stdout
-            diff = subprocess.run(["git", "-C", str(worktree), "diff", "--no-ext-diff", "--"],
-                                  capture_output=True, text=True, check=True).stdout
+            try:
+                files = subprocess.run(["git", "-C", str(worktree), "status", "--short"],
+                                       capture_output=True, text=True, check=True, timeout=15).stdout
+                diff = subprocess.run(["git", "-C", str(worktree), "diff", "--no-ext-diff", "--"],
+                                      capture_output=True, text=True, check=True, timeout=15).stdout
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                return self.send_json(503, {"error": "Workspace diff unavailable"})
             return self.send_json(200, {"files": files[:20000], "diff": diff[:200000]})
         return self.send_json(200, status)
 
@@ -1519,6 +1625,8 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                     prefixed = guest_subproject_name(sandbox, payload[key])
                 except ValueError as exc:
                     return self.send_json(400, {"error": str(exc)})
+                if not is_exclusive_guest_sandbox_project(prefixed, sandbox, self.workspace()[0], share["host_user"]):
+                    return self.send_json(409, {"error": "该项目名称与其他成员工作区冲突，请换一个名称"})
                 c_code, c_data = self.bridge_request("/projects", {"action": "create", "name": prefixed})
                 if c_code == 404:
                     return self.send_json(400, {"error": "对方电脑的桥接版本较旧，暂不支持新建独立项目；请直接在「团队工作区」中新建会话"})
@@ -1657,7 +1765,9 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             code, data = self.bridge_request('/threads/' + fork_match.group(1) + '/' + fork_match.group(2), {'title': title.strip()})
             share = m_chk.get("shared_share")
             if share and fork_match.group(2) == 'fork' and code == 200 and isinstance(data, dict) and data.get('thread_id'):
-                self.team_store.record_thread(data['thread_id'], share, share['providers'][0], guest_user=self.workspace()[0])
+                caller = self.workspace()[0]
+                parent_prov = self.team_store.thread_provider(caller, share['id'], fork_match.group(1)) or share['providers'][0]
+                self.team_store.record_thread(data['thread_id'], share, parent_prov, guest_user=caller)
             return self.send_json(code, data)
         queue_action = re.fullmatch(r"/api/codex/jobs/([0-9a-f]{32})/(cancel|run|edit)", path)
         if queue_action:
@@ -1821,7 +1931,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                                 (target_proj.get("provider") if target_proj else None)
                                 or (orig_prov if orig_prov != "multi" else "codex")
                             )
-                            if not target_proj or not is_guest_sandbox_project(target_proj.get("name", ""), sandbox) or p_prov not in share["providers"]:
+                            if not target_proj or not is_exclusive_guest_sandbox_project(target_proj.get("name", ""), sandbox, self.workspace()[0], share["host_user"]) or p_prov not in share["providers"]:
                                 return self.send_json(403, {"error": "只能在团队共享工作区内新建会话"})
                             chosen_provider = p_prov
                     elif quick_chat:
@@ -1830,16 +1940,20 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                             return self.send_json(403, {"error": "该工具未在共享授权范围内"})
                         payload = {**payload, "provider": req_prov}
                         chosen_provider = req_prov
+                    if match:
+                        existing_prov = self.team_store.thread_provider(self.workspace()[0], share["id"], match.group(1))
+                        if existing_prov:
+                            chosen_provider = existing_prov
                 code, data = self.bridge_request(bridge_path, payload)
                 if share and code == 404 and bridge_path == "/quick-chat":
                     return self.send_json(400, {"error": "对方电脑的桥接版本较旧，请提醒对方更新并重启桥接后再新建团队会话"})
-                if share and code in (200, 202) and isinstance(data, dict):
+                if share and code in (200, 201, 202) and isinstance(data, dict):
                     caller = self.workspace()[0]
                     tid = data.get("thread_id") or (match.group(1) if match else "")
                     if tid:
                         self.team_store.record_thread(tid, share, chosen_provider, guest_user=caller)
                     if data.get("job_id"):
-                        self.team_store.record_job(data["job_id"], share, tid, guest_user=caller)
+                        self.team_store.record_job(data["job_id"], share, tid, guest_user=caller, provider=chosen_provider)
                 return self.send_json(code, data)
             finally:
                 if upload_slot:

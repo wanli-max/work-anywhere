@@ -8,8 +8,10 @@ the cloud).
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -17,6 +19,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+RELAY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects blocked", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_STDLIB_URLOPEN = urllib.request.urlopen
 
 POLL_SECONDS = 20
 MAX_SUBSCRIPTIONS = 10
@@ -110,19 +123,27 @@ class Vapid:
                 raise
         self.public = b64url(public_bytes(self.private))
         self.tokens = {}  # audience -> (made at, header)
+        self._tokens_lock = threading.Lock()
 
     def header(self, endpoint, now=None):
         parts = urllib.parse.urlsplit(endpoint)
         audience, now = f"{parts.scheme}://{parts.netloc}", now or time.time()
-        made, header = self.tokens.get(audience, (None, None))
-        if made is not None and 0 <= now - made < TOKEN_SECONDS:
-            return header
+        with self._tokens_lock:
+            made, header = self.tokens.get(audience, (None, None))
+            if made is not None and 0 <= now - made < TOKEN_SECONDS:
+                return header
         claims = {"aud": audience, "exp": int(now + 12 * 3600), "sub": CONTACT}
         signing_input = (b64url(json.dumps({"typ": "JWT", "alg": "ES256"}).encode()) + "." +
                          b64url(json.dumps(claims).encode())).encode("ascii")
         token = signing_input.decode("ascii") + "." + b64url(sign(self.private, signing_input))
-        self.tokens[audience] = (now, f"vapid t={token}, k={self.public}")
-        return self.tokens[audience][1]
+        value = f"vapid t={token}, k={self.public}"
+        with self._tokens_lock:
+            if len(self.tokens) >= 128:
+                self.tokens = {k: v for k, v in self.tokens.items() if 0 <= now - v[0] < TOKEN_SECONDS}
+                if len(self.tokens) >= 128:
+                    self.tokens.clear()
+            self.tokens[audience] = (now, value)
+        return value
 
 
 def endpoint_key(endpoint):
@@ -208,9 +229,16 @@ class PushStore:
         with self.lock:
             data = self.read(login, for_update=True)
             kept = [s for s in data["subscriptions"] if s.get("endpoint") != subscription["endpoint"]]
-            data["subscriptions"] = (kept + [{**subscription, "added_at": time.time()}])[-MAX_SUBSCRIPTIONS:]
+            combined = kept + [{**subscription, "added_at": time.time()}]
+            evicted = combined[:-MAX_SUBSCRIPTIONS] if len(combined) > MAX_SUBSCRIPTIONS else []
+            data["subscriptions"] = combined[-MAX_SUBSCRIPTIONS:]
             data["login"] = login
             self.write(login, data)
+            for old in evicted:
+                ep = old.get("endpoint")
+                if isinstance(ep, str):
+                    self.notices.pop((login, endpoint_key(ep)), None)
+                    self.delivered.pop((login, endpoint_key(ep)), None)
 
     def remove(self, login, endpoint):
         with self.lock:
@@ -250,12 +278,14 @@ def send(vapid, subscription, urlopen=urllib.request.urlopen, deadline=SEND_SECO
     status = [0]
 
     def attempt():
+        opener = (_NO_REDIRECT_OPENER.open if urlopen is _STDLIB_URLOPEN and urllib.request.urlopen is _STDLIB_URLOPEN
+                  else urlopen)
         try:
-            with urlopen(request, timeout=10) as response:
+            with opener(request, timeout=10) as response:
                 status[0] = response.status
         except urllib.error.HTTPError as error:
             status[0] = error.code
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
 
     worker = threading.Thread(target=attempt, daemon=True)  # the socket timeout is per read; this bounds the whole send
@@ -350,7 +380,7 @@ class Notifier:
                 continue
             found[machine["id"]] = sessions(listing, machine["id"], names.get(machine["id"], machine["label"]))
             for relay in listing.get("relays") or []:
-                if isinstance(relay, dict) and isinstance(relay.get("id"), str):
+                if isinstance(relay, dict) and isinstance(relay.get("id"), str) and RELAY_ID.fullmatch(relay["id"]):
                     relayed = {**machine, "id": machine["id"] + "/" + relay["id"], "label": str(relay.get("label") or relay["id"]),
                                "base": machine["base"] + "/relay/" + relay["id"]}
                     code, inner = self.fetch(relayed, "/projects")
@@ -519,13 +549,17 @@ class PushMixin:
             self.send_json(400, {"error": "Invalid request"})
             return True
         login = self.workspace()[0]
-        if path == "/api/push/subscribe":
-            subscription = valid_subscription(body.get("subscription"))
-            if subscription is None:
-                self.send_json(400, {"error": "无效的通知订阅"})
-                return True
-            self.push_store.add(login, subscription)
-        elif isinstance(body.get("endpoint"), str):
-            self.push_store.remove(login, body["endpoint"])
+        try:
+            if path == "/api/push/subscribe":
+                subscription = valid_subscription(body.get("subscription"))
+                if subscription is None:
+                    self.send_json(400, {"error": "无效的通知订阅"})
+                    return True
+                self.push_store.add(login, subscription)
+            elif isinstance(body.get("endpoint"), str):
+                self.push_store.remove(login, body["endpoint"])
+        except (OSError, ValueError):
+            self.send_json(503, {"error": "通知订阅暂时无法保存，请稍后重试"})
+            return True
         self.send_json(200, {"ok": True})
         return True

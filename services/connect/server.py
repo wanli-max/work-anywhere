@@ -217,7 +217,7 @@ def create(origin, state, demo=False, base_path=''):
     async def manifest(req):
         return web.json_response(dict(name='Work Anywhere', start_url=base_path+'/', scope=base_path+'/', display='standalone'))
 
-    app = web.Application(client_max_size=MAX_ENVELOPE+1, middlewares=[guard])
+    app = web.Application(client_max_size=MAX_ENVELOPE, middlewares=[guard])
     app.on_response_prepare.append(headers)
     app.on_shutdown.append(relay.close)
     app.add_routes([
