@@ -269,6 +269,7 @@ class AttachmentStore:
         text_by_mid={}
         with closing(self._connect()) as db:
             has_metadata=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_metadata'").fetchone())
+            has_text=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_text'").fetchone())
             # Batch in chunks of 400 to stay well below SQLite's 999 variable limit
             for offset in range(0, len(all_candidates), 400):
                 batch=all_candidates[offset:offset+400]
@@ -279,8 +280,9 @@ class AttachmentStore:
                         meta_by_mid[row['message_id']]=json.loads(row['metadata'])
                 for row in db.execute(f'SELECT DISTINCT b.message_id, a.metadata, b.position FROM assets a JOIN bindings b ON a.id=b.asset_id WHERE b.thread_id=? AND b.message_id IN ({placeholders}) ORDER BY b.position', params):
                     assets_by_mid.setdefault(row['message_id'], []).append(json.loads(row['metadata']))
-                for row in db.execute(f'SELECT message_id, text FROM message_text WHERE thread_id=? AND message_id IN ({placeholders})', params):
-                    text_by_mid[row['message_id']]=row['text']
+                if has_text:
+                    for row in db.execute(f'SELECT message_id, text FROM message_text WHERE thread_id=? AND message_id IN ({placeholders})', params):
+                        text_by_mid[row['message_id']]=row['text']
         enriched=[]
         for original in messages:
             item=dict(original);message_id=item.get('id') or ''
