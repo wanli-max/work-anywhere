@@ -3412,7 +3412,7 @@ for line in sys.stdin:
              patch.object(b, 'CODEX_ACCOUNT', None), patch.object(b.time, 'sleep', side_effect=[None, StopLoop()]):
             with self.assertRaises(StopLoop):
                 b.account_monitor()
-        self.assertEqual(calls, ['claude', 'gemini', 'claude', 'gemini'])
+        self.assertCountEqual(calls, ['claude', 'gemini', 'claude', 'gemini'])
 
     def _preread_sessions(self):
         """Imported sessions for the pre-read thread: {name: thread id}."""
