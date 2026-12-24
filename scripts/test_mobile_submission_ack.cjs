@@ -19,6 +19,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.addInitScript(({confirm,provider})=>{localStorage.setItem('workanywhere-provider',provider);localStorage.setItem('workanywhere-send-mode',confirm?'confirm':'fast')},{confirm,provider});
    await page.goto(base+(provider==='codex'?'?codex=1':''));await openFixtureThread(page,'hello');
    await page.evaluate(confirm=>{if(accountPreferences)accountPreferences={...accountPreferences,sendMode:confirm?'confirm':'fast'};localStorage.setItem('workanywhere-send-mode',confirm?'confirm':'fast');refreshComposerMode()},confirm);assert.equal(await page.evaluate(()=>fastMode()),!confirm);
+   await page.waitForFunction(()=>imagePasteSupported===true);
    await page.evaluate(png=>{const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'ack.png',{type:'image/png'}));document.querySelector('#reply').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))},fixture.png);
    await page.waitForFunction(()=>composerImages()[0]?.data);
    await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored);const diskScope=await page.evaluate(()=>draftDiskScope(imageDraftKey()));
