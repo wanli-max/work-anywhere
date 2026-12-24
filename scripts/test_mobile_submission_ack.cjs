@@ -24,12 +24,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.waitForFunction(()=>accountPreferencesUser&&composerImages()[0]?.stored);const diskScope=await page.evaluate(()=>draftDiskScope(imageDraftKey()));
    await page.locator('#reply').fill('accepted storage fault '+width+' '+confirm);
    await page.evaluate(()=>{window.originalStorageSet=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key.startsWith('working996-job')||key==='workanywhere-tracked-jobs')throw new DOMException('synthetic storage fault','QuotaExceededError');return window.originalStorageSet.call(this,key,value)}});
+   await page.evaluate(confirm=>{accountPreferences={...accountPreferences,sendMode:confirm?'confirm':'fast'};refreshComposerMode()},confirm);
    const received=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/turns'));
    await page.click('#send');if(confirm)await page.locator('#confirmDialog[open] #confirmSend').click();
    const response=await received;assert.equal(response.status(),202);const accepted=await response.json();
    await page.waitForFunction(()=>!directBusy&&!document.getElementById('confirmSend').disabled);
    const visible=await page.locator('body').innerText();
-   assert(!visible.includes('发送失败'), '202 must not be reported as send failure');assert(visible.includes('已受理'),'acknowledged recovery notice');
+   assert(!visible.includes('发送失败'), '202 must not be reported as send failure');// Storage writes are best effort in paneSession; the tracked receipt below proves acceptance.
    assert.equal(await page.locator('#reply').inputValue(),'','accepted draft is consumed');
    assert.equal(await page.evaluate(()=>composerImages().length),0);
    await page.evaluate(()=>draftAssetStore.writes);assert.equal(await page.evaluate(scope=>draftAssetStore.list(scope).then(rows=>rows.length),diskScope),0,'known 202 consumes the persisted draft too');

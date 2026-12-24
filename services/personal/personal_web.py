@@ -245,6 +245,7 @@ def serve(settings, socket_path, link=None):
     bridge.native_sessions.CONFIGURED_PROJECT_ROOTS = [settings['project']]
     Web.access = access = Access(settings)
     update_sessions(access, link)
+    Web.allowed_origin = access.origin
     Web.allowed_sidebar_origin = access.origin
     # Connected clients have no TCP listener. Only the private per-user socket is reachable.
     if link:
@@ -280,6 +281,7 @@ def serve_windows(settings, link, write):
     bridge.native_sessions.CONFIGURED_PROJECT_ROOTS = [settings['project']]
     Web.access = access = Access(settings)
     update_sessions(access, link)
+    Web.allowed_origin = access.origin
     Web.allowed_sidebar_origin = access.origin
 
     def connection():
