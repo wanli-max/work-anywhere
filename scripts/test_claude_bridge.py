@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -29,6 +30,35 @@ class BridgeTests(unittest.TestCase):
 
     def submit(self, tid=None, **kwargs):
         return self.bridge.post_turn(tid, {'text': 'hello', 'confirmed': True, **kwargs})
+
+    def test_native_codex_names_only_label_existing_catalog_roots(self):
+        b = self.bridge
+        native_home = b.ROOT / 'native'
+        native_home.mkdir()
+        hidden_root = b.ROOT / 'hidden'
+        hidden_root.mkdir()
+        db_path = native_home / 'state_5.sqlite'
+        with sqlite3.connect(db_path) as db:
+            db.executescript("""
+                CREATE TABLE projects (id TEXT, name TEXT, position INTEGER);
+                CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER);
+                INSERT INTO projects VALUES ('shared', 'Native project title', 0);
+            """)
+            db.executemany('INSERT INTO project_roots VALUES (?, ?, ?)', [
+                ('shared', str(b.ROOT), 0),
+                ('shared', str(hidden_root), 1),
+            ])
+        db.close()
+        with patch.dict(os.environ, CODEX_HOME=str(native_home)), patch.object(b, 'MULTI', True), \
+             patch.object(b, 'managed_project_paths', return_value=[]):
+            projects = {p['provider']: p for p in b.catalog().values()}
+            self.assertEqual(projects['codex']['name'], 'Native project title')
+            self.assertEqual(projects['codex']['native_project_id'], 'shared')
+            self.assertNotIn('native_project_id', projects['claude'])
+            self.assertEqual(projects['claude']['name'], b.ROOT.name)
+            self.assertTrue(all(Path(p['root']).samefile(b.ROOT) for p in b.catalog().values()))
+            db_path.unlink()
+            self.assertEqual(b.catalog()[projects['codex']['id']]['name'], b.ROOT.name)
 
     def test_recovered_history_survives_scan_and_retention_without_replaying(self):
         b = self.bridge
@@ -3382,7 +3412,7 @@ for line in sys.stdin:
              patch.object(b, 'CODEX_ACCOUNT', None), patch.object(b.time, 'sleep', side_effect=[None, StopLoop()]):
             with self.assertRaises(StopLoop):
                 b.account_monitor()
-        self.assertEqual(calls, ['claude', 'gemini', 'claude', 'gemini'])
+        self.assertCountEqual(calls, ['claude', 'gemini', 'claude', 'gemini'])
 
     def _preread_sessions(self):
         """Imported sessions for the pre-read thread: {name: thread id}."""

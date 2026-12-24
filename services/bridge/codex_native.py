@@ -88,20 +88,50 @@ class CodexRpcError(RuntimeError):
         self.code = code
 
 
+class CodexStartupError(CodexRpcError):
+    """The executable could not be found or started."""
+
+
+def installed_store_binary():
+    """Read the current user's registered Codex package, without scanning directories."""
+    if os.name != 'nt':
+        return None
+    shell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    try:
+        result = subprocess.run(
+            [str(shell), '-NoProfile', '-NonInteractive', '-Command',
+             "Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -ExpandProperty InstallLocation"],
+            capture_output=True, text=True, timeout=8, creationflags=_creationflags(), check=True)
+        for location in result.stdout.splitlines():
+            package = Path(location.strip())
+            if not package.is_absolute() or not package.name.startswith('OpenAI.Codex_'):
+                continue
+            binary = package / 'app/resources/codex.exe'
+            if binary.is_file():
+                return str(binary)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def resolve_binary(configured: str) -> str:
-    """Follow PATH only for commands or removed Microsoft Store Codex versions."""
+    """Respect custom paths and recover a removed Store build from its registration."""
     from shutil import which
     value = str(configured or 'codex')
     if Path(value).is_file():
         return value
-    normalized = value.replace('\\', '/').lower()
-    if '/' not in normalized:
-        return which(value) or value
-    if '/windowsapps/openai.codex_' in normalized and normalized.endswith('/codex.exe'):
-        current = which('codex')
-        if current:
+    normalized = value.replace(chr(92), '/').lower()
+    command = '/' not in normalized
+    store_path = '/windowsapps/openai.codex_' in normalized and normalized.endswith('/codex.exe')
+    if command or store_path:
+        current = which(value if command else 'codex')
+        if current and Path(current).is_file():
             return current
-    raise CodexRpcError('Codex executable is unavailable; check the configured installation')
+        if store_path or value.lower() in ('codex', 'codex.exe'):
+            current = installed_store_binary()
+            if current:
+                return current
+    raise CodexStartupError('Codex executable is unavailable; check the configured installation')
 
 
 def _creationflags() -> int:
@@ -220,7 +250,7 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
     may inspect earlier replies and abort before a dependent write.
     """
     if not codex_bin:
-        err = CodexRpcError("未找到本机 Codex 可执行文件")
+        err = CodexStartupError("未找到本机 Codex 可执行文件")
         return [(None, err) for _ in calls]
     try:
         proc = subprocess.Popen(
@@ -234,7 +264,7 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
             creationflags=_creationflags(),
         )
     except (CodexRpcError, OSError) as exc:
-        err = exc if isinstance(exc, CodexRpcError) else CodexRpcError("Codex app-server could not start")
+        err = exc if isinstance(exc, CodexRpcError) else CodexStartupError("Codex app-server could not start")
         return [(None, err) for _ in calls]
     timer = threading.Timer(timeout, lambda: _kill_quiet(proc))
     timer.start()
@@ -286,8 +316,8 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
             resolved = params(results) if callable(params) else params
             results.append(call_one(method, resolved))
         return results
-    except OSError as exc:
-        err = CodexRpcError(f"无法启动 Codex app-server：{exc}")
+    except OSError:
+        err = CodexRpcError("Codex app-server protocol connection failed")
         return [(None, err) for _ in calls]
     finally:
         timer.cancel()

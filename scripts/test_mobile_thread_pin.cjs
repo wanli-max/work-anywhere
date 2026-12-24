@@ -161,6 +161,7 @@ const md = fs.readFileSync('apps/mobile/vendor/markdown-it.min.js', 'utf8');
       await toggle.click();
       await page.click('#sessionSearchToggle');
       await search.fill('alpha');
+      await page.waitForFunction(()=>document.querySelectorAll('#searchResults .thread-title').length===10);
       const matches = await page.locator('#searchResults .thread-title').allTextContents();
       assert.equal(matches.length, 10);
       assert.deepEqual(matches.slice(0, 3), ['Alpha session 5', 'Alpha session 10', 'Alpha session 1']);

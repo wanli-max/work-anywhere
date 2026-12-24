@@ -590,7 +590,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
                           for t in raw_threads if isinstance(t, dict) and t.get("id") in owned]
             if is_exclusive_guest_sandbox_project(proj.get("name", ""), sandbox, login, share["host_user"]):
                 entry = {
-                    **proj,
+                    **{key: value for key, value in proj.items() if key not in ("roots", "native_project_id")},
                     "name": display_guest_project_name(proj.get("name", ""), sandbox),
                     "provider": p_prov,
                     "threads": my_threads,
@@ -2037,7 +2037,7 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             keys = self.archive_store.set(self.workspace()[0], key, archived)
         except ArchiveFull:
             return self.send_json(409, {"error": "归档的项目太多"})
-        except OSError:
+        except (OSError, ValueError, KeyError, TypeError):
             return self.send_json(503, {"error": "归档暂时无法保存"})
         return self.send_json(200, {"archived_projects": keys})
 

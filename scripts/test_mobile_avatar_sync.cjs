@@ -11,6 +11,7 @@ t=MachineRoutingTests()
 t.setUp()
 try:
     t.use({name:t.machine('217') for name in ('webuser','other','legacy')})
+    t.app.Handler.allowed_origin=f"http://127.0.0.1:{t.api.server_port}"
     print(t.api.server_port,flush=True)
     sys.stdin.readline()
 finally:

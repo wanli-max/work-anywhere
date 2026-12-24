@@ -1,5 +1,6 @@
 """Scoped assistant raster reads over actual API, relay and bridge; no models."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -45,11 +46,12 @@ class LocalImageHTTPTests(unittest.TestCase):
     def test_grant_and_revocation_no_relative_escape(self):
         with tempfile.TemporaryDirectory() as other:
             image = Path(other) / 'outside.png';image.write_bytes(PNG)
-            with patch('file_preview.configured_preview_roots', return_value=[]):
+            with patch('file_preview._preview_config', return_value={'roots': [], 'project_files': []}):
                 self.assertEqual(self.read(image)[0], 403)
-            with patch('file_preview.configured_preview_roots', return_value=[other]):
+            with patch('file_preview._preview_config', return_value={'roots': [other], 'project_files': []}):
                 self.assertEqual(self.read(image)[0], 200)
-            with patch('file_preview.configured_preview_roots', return_value=[]):
+                self.assertEqual(self.read(os.path.relpath(image, self.root))[0], 403)
+            with patch('file_preview._preview_config', return_value={'roots': [], 'project_files': []}):
                 self.assertEqual(self.read(image)[0], 403)
 
     def test_text_channel_stays_text_only(self):

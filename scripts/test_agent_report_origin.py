@@ -1,5 +1,6 @@
 """Agent report authorship is durable and separate from the CLI's input role."""
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
@@ -78,7 +79,7 @@ class AgentReportTests(unittest.TestCase):
     def test_read_old_attachment_database_without_migration(self):
         with tempfile.TemporaryDirectory() as folder:
             store = AttachmentStore(folder)
-            with sqlite3.connect(store.database) as db:
+            with closing(sqlite3.connect(store.database)) as db:
                 db.executescript('CREATE TABLE assets(id TEXT,metadata TEXT);'
                                  'CREATE TABLE bindings(asset_id TEXT,thread_id TEXT,message_id TEXT,position INTEGER);')
             row = {'id': 'old', 'role': 'user', 'text': 'ordinary message'}

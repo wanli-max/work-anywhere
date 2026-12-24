@@ -36,6 +36,7 @@ function backend(browser,kind){
    const path=new URL(route.request().url()).pathname;
    if(path==='/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('apps/mobile/index.html','utf8')});
    if(path==='/assets/markdown-it.min.js')return route.fulfill({contentType:'application/javascript',body:fs.readFileSync('apps/mobile/vendor/markdown-it.min.js','utf8')});
+   if(path==='/api/preferences')return route.fulfill({json:{user:'alice',revision:1,settings:{theme:'gemini-light',sendMode:'fast',runningSend:'queued',fastDelivery:'queue'}}});
    if(path==='/api/codex/projects'){
     mock.listHits++;if(mock.holdList)await mock.holdList;
     return mock.offline?route.fulfill({status:503,json:{error:'本机 Codex 未连接',online:false,archived_projects:[...mock.cloud]}})

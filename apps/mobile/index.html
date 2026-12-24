@@ -5264,7 +5264,7 @@ const uiText = initLanguage({
     try{
       localStorage.setItem('workanywhere-workspace-provider',data.provider||'codex');
       localStorage.setItem('workanywhere-desktop-ui',data.desktop_ui?'1':'');
-      const payload=JSON.stringify({cacheUser:accountPreferencesUser,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
+      const payload=JSON.stringify({cacheUser:accountPreferencesUser,machine:data.machine,machines:data.machines,image_paste:data.image_paste,file_attachments:data.file_attachments,attachment_schema:data.attachment_schema,image_delivery:data.image_delivery,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
       if(payload.length<=131072)localStorage.setItem(machineKey('workanywhere-swr-projects'),payload);
     }catch{}
   }
@@ -7991,7 +7991,7 @@ const uiText = initLanguage({
       {label:uiText('创建分区'),run:()=>openSectionEditor('create')},
       {label:uiText('管理置顶项目'),run:openProjectPins}
     ])));fragment.append(toolbar);
-    const pinned=listed.filter(p=>pinnedProjects.includes(projectArchiveKey(p))),normal=listed.filter(p=>!pinnedProjects.includes(projectArchiveKey(p)));
+    const pinned=listed.filter(p=>projectPinIndex(p)>=0),normal=listed.filter(p=>projectPinIndex(p)<0);
     for(const p of pinned)fragment.append(projectGroup(p));
     for(const s of sidebarState?.sections||[]){
       const section=document.createElement('section');section.className='sidebar-section';section.dataset.sectionId=s.id;const head=document.createElement('div');head.className='sidebar-section-heading';
@@ -8033,16 +8033,16 @@ const uiText = initLanguage({
     const rows=new Map(Array.from(list.children,row=>[row.dataset.key,row]));
     let total=0;
     for(const project of [...listed,...archived]){
-      const key=projectArchiveKey(project),pinned=pinnedProjects.includes(key);
+      const key=projectArchiveKey(project),pinned=projectPinIndex(project)>=0;
       const source=sourceMachineId(project),device=knownSourceMachineLabel(source,project._machineLabel)||source;
-      const detail=[archivedProjects.has(key)?uiText('已归档'):'',device,project.root].filter(Boolean).join(' · ');
+      const detail=[projectIsArchived(project)?uiText('已归档'):'',device,project.root].filter(Boolean).join(' · ');
       let row=rows.get(key);
       if(!row){
         row=document.createElement('div');row.className='project-pin-row';row.dataset.key=key;
         row.innerHTML='<div class="project-pin-info"><strong></strong><small></small></div><button type="button" class="project-pin-btn"></button>';
-        row.querySelector('button').onclick=()=>void setProjectPinned(key,!pinnedProjects.includes(key));
         list.append(row);
       }
+      row.querySelector('button').onclick=()=>void setGroupedProjectPin(project,projectPinIndex(project)<0);
       rows.delete(key);
       const title=row.querySelector('strong'),description=row.querySelector('small'),button=row.querySelector('button');
       title.title=title.textContent=project.name;description.title=description.textContent=detail;
@@ -8197,14 +8197,32 @@ const uiText = initLanguage({
   function projectsByActivity(list){return [...list].sort((a,b)=>latestActivity(b)-latestActivity(a))}
   // Project ordering uses the full history, including sessions displayed above the groups.
   function projectArchiveKey(project){return archiveKey(project._rawId||project.id,project._machine??currentMachine)}
+  function projectStateKeys(project){
+    const machine=project._machine??currentMachine;
+    return [projectArchiveKey(project),...(project._legacyProjectKeys||[]).map(key=>archiveKey(key,machine))];
+  }
+  function projectPinIndex(project){
+    const keys=projectStateKeys(project);
+    return pinnedProjects.findIndex(key=>keys.includes(key));
+  }
+  function projectIsArchived(project){return projectStateKeys(project).some(key=>archivedProjects.has(key))}
+  async function setGroupedProjectPin(project,pinned){
+    const keys=projectStateKeys(project);
+    if(pinned)return setProjectPinned(keys[0],true);
+    for(const key of keys)if(pinnedProjects.includes(key))await setProjectPinned(key,false);
+  }
+  async function setGroupedArchive(keys,archived){
+    if(archived)return setArchived(keys[0],true);
+    for(const key of keys)if(archivedProjects.has(key))await setArchived(key,false);
+  }
   function splitProjects(list){
     const groups=projectsByActivity(list);
-    groups.sort((a,b)=>{const ai=pinnedProjects.indexOf(projectArchiveKey(a)),bi=pinnedProjects.indexOf(projectArchiveKey(b));return ai<0?(bi<0?0:1):bi<0?-1:ai-bi});
-    return {listed:groups.filter(p=>!archivedProjects.has(projectArchiveKey(p))),archived:groups.filter(p=>archivedProjects.has(projectArchiveKey(p)))};
+    groups.sort((a,b)=>{const ai=projectPinIndex(a),bi=projectPinIndex(b);return ai<0?(bi<0?0:1):bi<0?-1:ai-bi});
+    return {listed:groups.filter(p=>!projectIsArchived(p)),archived:groups.filter(projectIsArchived)};
   }
   function projectGroup(project){
     const group=document.createElement('details'),head=document.createElement('summary'),label=document.createElement('span');
-    group.className='project';group.dataset.projectId=project.id;group.dataset.archiveKey=projectArchiveKey(project);
+    group.className='project';group.dataset.projectId=project.id;group.dataset.archiveKey=projectArchiveKey(project);group.dataset.archiveKeys=JSON.stringify(projectStateKeys(project));
     group.open=sidebarState&&sidebarUser===accountPreferencesUser?sidebarState.open_projects.includes(sectionProjectKey(project)):openProjects.has(project.id);
     label.className='project-name';label.textContent=project.name;label.title=[project.name,threadMachineLabel(project),project.root].filter(Boolean).join(' · ');head.append(label);
     const device=activeMachineIds().length>1?threadMachineLabel(project):'';
@@ -8214,7 +8232,7 @@ const uiText = initLanguage({
     const title=uiText('项目设置：')+project.name+(device?' · '+device:'');
     const key=group.dataset.archiveKey;
     head.append(sidebarMenuButton(title,button=>openProjectMenu(project,button),[
-      sectionProjectKey(project),pinnedProjects.includes(key),archivedProjects.has(key)
+      sectionProjectKey(project),projectPinIndex(project)>=0,projectIsArchived(project)
     ]));
     head.oncontextmenu=event=>{event.preventDefault();openProjectMenu(project,head,event)};
     group.append(head);
@@ -8236,10 +8254,14 @@ const uiText = initLanguage({
   function folderProjects(source=projects){
     const folders=new Map();
     for(const project of source){
-      const mId=project._machine??currentMachine,rawKey=project.root||project.id,key=mId+'::'+rawKey;
+      const mId=project._machine??currentMachine,rawKey=project.provider==='codex'&&project.native_project_id?'codex:'+project.native_project_id:project.root||project.id,key=mId+'::'+rawKey;
       let folder=folders.get(key);
       if(!folder){folder={id:(mId&&!cliBridge()?mId+':':'')+'folder:'+rawKey,_rawId:'folder:'+rawKey,_machine:mId,_machineLabel:project._machineLabel||'',name:project.name||project.root?.split(/[\\/]/).filter(Boolean).at(-1)||project.id,root:project.root,threads:[],owners:new Map()};folders.set(key,folder)}
-      if(project.provider==='codex'&&project.name)folder.name=project.name;
+      if(project.provider==='codex'&&project.name&&!project.native_project_id)folder.name=project.name;
+      if(project.provider==='codex'&&project.native_project_id){
+        const legacy=folder._legacyProjectKeys||=[];
+        for(const root of project.roots||[project.root])if(root&&!legacy.includes('folder:'+root))legacy.push('folder:'+root);
+      }
       const seen=new Set(folder.threads.map(thread=>sessionKey({project:folder.owners.get(thread),thread})));
       for(const thread of project.threads){
         const identity=sessionKey({project,thread});
@@ -8411,17 +8433,17 @@ const uiText = initLanguage({
     menu.style.top=Math.max(8,y)+'px';
   }
   function openProjectMenu(project,anchor,event){
-    const key=projectArchiveKey(project),archive=!archivedProjects.has(key),pin=!pinnedProjects.includes(key);
+    const archive=!projectIsArchived(project),pin=projectPinIndex(project)<0;
     const section=sidebarState?.sections.find(s=>s.id===sidebarState.projects[sectionProjectKey(project)]);
     const latest=latestActivity(project),device=activeMachineIds().length>1?threadMachineLabel(project):'';
     const info=document.createElement('div'),name=document.createElement('strong');
     info.className='project-menu-info';name.textContent=project.name;
     info.append(name,[device,section?.name,project.threads.length+uiText(' 个会话'),latest?relativeTime(latest):''].filter(Boolean).join(' · '));
     openSidebarMenu(anchor,uiText('项目设置：')+project.name,[
-      {label:pin?uiText('置顶项目'):uiText('取消项目置顶'),run:()=>void setProjectPinned(key,pin)},
+      {label:pin?uiText('置顶项目'):uiText('取消项目置顶'),run:()=>void setGroupedProjectPin(project,pin)},
       {label:uiText('移动到分区'),run:()=>openSectionEditor('move',project)},
       {id:'projectMenuItem',label:archive?uiText('归档项目'):uiText('取消归档'),run:()=>{
-        void setArchived(key,archive);
+        void setGroupedArchive(projectStateKeys(project),archive);
         const head=projectHead(project.id);
         (head?.getClientRects().length?head:$('archivedProjects')?.querySelector('summary'))?.focus({preventScroll:true});
       }}
@@ -8490,9 +8512,10 @@ const uiText = initLanguage({
         }
         target.append(actions);
       }else{
-        const key=container.dataset.archiveKey||archiveKey(container.dataset.projectId),archive=!archivedProjects.has(key);
+        const key=container.dataset.archiveKey||archiveKey(container.dataset.projectId);
+        const keys=container.dataset.archiveKeys?JSON.parse(container.dataset.archiveKeys):[key],archive=!keys.some(k=>archivedProjects.has(k));
         button.className='project-swipe';button.textContent=archive?uiText('归档'):uiText('取消归档');
-        button.onclick=event=>{event.preventDefault();swipeEndedAt=0;closeSwipe();void setArchived(key,archive)};target.append(button);
+        button.onclick=event=>{event.preventDefault();swipeEndedAt=0;closeSwipe();void setGroupedArchive(keys,archive)};target.append(button);
       }
     }
     if(!isThread){mover.style.transition=animate?'':'none';mover.style.transform=offset?'translateX(-'+offset+'px)':''}
@@ -9140,7 +9163,7 @@ const uiText = initLanguage({
             const st=activityStateFor(id);
             machineNotes.set(id,{running:tagged.reduce((c,p)=>c+p.threads.filter(isRunning).length,0),unread:Object.keys(st.unread).length});
             try{
-              const payload=JSON.stringify({cacheUser:accountPreferencesUser,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
+              const payload=JSON.stringify({cacheUser:accountPreferencesUser,machine:data.machine,machines:data.machines,image_paste:data.image_paste,file_attachments:data.file_attachments,attachment_schema:data.attachment_schema,image_delivery:data.image_delivery,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
               if(payload.length<=131072)localStorage.setItem(machineKey('workanywhere-swr-projects',id),payload);
             }catch{}
             if(id===currentMachine||!primaryData)primaryData=data;

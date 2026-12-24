@@ -38,6 +38,30 @@ class DummyHandler(team_share.TeamShareMixin):
 
 
 class TeamShareTests(unittest.TestCase):
+    def test_guest_listing_hides_native_project_roots_and_identity(self):
+        import app as api_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = team_share.TeamShareStore(Path(tmp) / "team.sqlite3")
+            share = store.upsert_share("wanli", "default", "yuhao", ["codex"], "Shared Codex")
+            handler = DummyHandler("yuhao", store)
+            data = {"provider": "codex", "projects": [{
+                "id": "bridge-project",
+                "name": share["project_name"],
+                "root": "/private/primary",
+                "roots": ["/private/primary", "/private/secondary"],
+                "native_project_id": "private-native-id",
+                "threads": [],
+            }]}
+            code, result = api_app.Handler._prepare_guest_projects(
+                handler, "yuhao", {"shared_share": share}, 200, data, provision=False)
+            self.assertEqual(code, 200)
+            self.assertEqual(len(result["projects"]), 1)
+            project = result["projects"][0]
+            self.assertEqual(project["root"], "")
+            self.assertNotIn("roots", project)
+            self.assertNotIn("native_project_id", project)
+
     def test_store_lifecycle_and_host_invisibility(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = team_share.TeamShareStore(Path(tmp) / "team.sqlite3")

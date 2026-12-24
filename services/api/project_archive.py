@@ -32,7 +32,11 @@ class ArchiveStore:
             if for_update:
                 raise
             return []
-        return keys if isinstance(keys, list) and all(isinstance(key, str) for key in keys) else []
+        if isinstance(keys, list) and all(isinstance(key, str) for key in keys):
+            return keys
+        if for_update:
+            raise ValueError("Invalid archived projects list")
+        return []
 
     def set(self, user, key, archived):
         with self.lock:

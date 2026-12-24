@@ -389,7 +389,7 @@ def rpc(method: str, params: dict) -> dict:
     try:
         return codex_native.rpc_call(CODEX, method, params, timeout=20.0)
     except OSError as error:
-        raise codex_native.CodexRpcError("Codex app-server could not start") from error
+        raise codex_native.CodexStartupError("Codex app-server could not start") from error
 
 
 def model_catalog() -> dict:
@@ -531,8 +531,11 @@ def project_roots() -> list[dict]:
     try:
         rows = connection.execute("SELECT p.id,p.name,r.path FROM projects p "
                                   "JOIN project_roots r ON r.project_id=p.id ORDER BY p.position,r.position")
-        items = [{"id": row[0], "name": row[1], "root": str(Path(row[2]).resolve())}
-                 for row in rows]
+        items = []
+        for project_id, name, raw_root in rows:
+            root = Path(raw_root).resolve()
+            label = name if isinstance(name, str) and name.strip() else root.name
+            items.append({"id": project_id, "native_project_id": project_id, "name": label, "root": str(root)})
         seen = {p["root"].lower() for p in items}
         for custom in _load_custom_projects():
             if custom["root"].lower() not in seen:
@@ -641,15 +644,17 @@ def _codex_thread_metadata():
     # The CLI and desktop app can both report source=vscode. Merge the creator
     # information first so a second index cannot add a filtered record back.
     index = {}
+    indexed = False
     try:
         with closing(sqlite3.connect((CODEX_HOME / 'state_5.sqlite').resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
             columns = {col[1] for col in db.execute("PRAGMA table_info(threads)")}
-            optional = ''.join(',' + key for key in ('rollout_path', 'originator') if key in columns)
+            optional = ''.join(',' + key for key in ('rollout_path', 'originator', 'project_id') if key in columns)
             rows = db.execute(f"SELECT id,name,title,cwd,updated_at,model,source{optional} FROM threads "
                               "WHERE archived=0 AND source IN ('cli','vscode','exec','appServer') "
                               "ORDER BY updated_at DESC")
             index = {row['id']: dict(row) for row in rows}
+            indexed = True
     except sqlite3.OperationalError:
         pass  # Older profiles can rely on thread/list alone.
     cursor = None
@@ -659,11 +664,17 @@ def _codex_thread_metadata():
                   "sortKey": "updated_at", "sortDirection": "desc"}
         if cursor:
             params["cursor"] = cursor
-        result = rpc("thread/list", params)
+        try:
+            result = rpc("thread/list", params)
+        except codex_native.CodexRpcError:
+            if not indexed:
+                raise
+            break  # Preserve already read pages and the scoped local catalog.
         for thread in result.get("data", []):
             meta = index.pop(thread['id'], {})
             yield {**thread, 'path': thread.get('path') or meta.get('rollout_path'),
                    'originator': thread.get('originator') or meta.get('originator'),
+                   'native_project_id': meta.get('project_id'),
                    'source': thread.get('source') or meta.get('source')}
         cursor = result.get("nextCursor")
         if not cursor:
@@ -672,7 +683,8 @@ def _codex_thread_metadata():
     for row in index.values():
         yield {'id': row['id'], 'name': row['name'], 'preview': row['title'], 'cwd': row['cwd'],
                'updatedAt': row['updated_at'], 'model': row['model'], 'status': {'type': 'notLoaded'},
-               'source': row['source'], 'path': row.get('rollout_path'), 'originator': row.get('originator')}
+               'source': row['source'], 'path': row.get('rollout_path'), 'originator': row.get('originator'),
+               'native_project_id': row.get('project_id')}
 
 
 def threads_snapshot(include_cwd: bool = False) -> dict:
@@ -680,16 +692,34 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
     with PROJECTS_SNAPSHOT_LOCK:
         generation = PROJECTS_SNAPSHOT_GENERATION
     projects = project_roots()
-    public = list({p["root"]: {"id": p["id"], "name": p["name"], "root": p["root"], "provider": "codex", "threads": []} for p in projects}.values())
-    by_root = {p["root"]: p for p in public}
+    grouped = {}
+    registered_roots = {}
+    for project in projects:
+        root = project["root"]
+        native_id = project.get("native_project_id")
+        key = ("native", native_id) if native_id else ("directory", root)
+        group = grouped.setdefault(key, {"id": project["id"], "name": project["name"],
+                                         "root": root, "provider": "codex", "threads": [], "roots": []})
+        if native_id:
+            group["native_project_id"] = native_id
+        if root not in group["roots"]:
+            group["roots"].append(root)
+        if native_id:
+            registered_roots.setdefault(native_id, []).append(project)
+    public = list(grouped.values())
     private_threads = {}
-    cwd_cache: dict[str, dict | None] = {}
+    cwd_cache: dict[tuple[str, str | None], dict | None] = {}
     for thread in _codex_thread_metadata():
         cwd = thread.get("cwd") or ""
-        if cwd not in cwd_cache:
-            cwd_cache[cwd] = match_project(cwd, projects)
-        project = cwd_cache[cwd]
-        if not project:
+        native_id = thread.get("native_project_id")
+        key = (cwd, native_id)
+        if key not in cwd_cache:
+            # Membership selects among visible roots and grants no path access.
+            registered = registered_roots.get(native_id)
+            project = match_project(cwd, registered) if registered else None
+            cwd_cache[key] = project or match_project(cwd, projects)
+        project = cwd_cache[key]
+        if not project or thread["id"] in private_threads:
             continue
         title = thread.get("name") or thread.get("preview") or "未命名任务"
         if not thread.get("name") and "## My request:" in title:
@@ -705,7 +735,9 @@ def threads_snapshot(include_cwd: bool = False) -> dict:
         entry['session_origin'] = origin or 'unknown'
         if include_cwd:
             entry["cwd"] = thread.get("cwd")
-        by_root[project["root"]]["threads"].append(entry)
+        native_id = project.get("native_project_id")
+        key = ("native", native_id) if native_id else ("directory", project["root"])
+        grouped[key]["threads"].append(entry)
         private_threads[thread["id"]] = {**entry, "cwd": thread.get("cwd")}
     # A separate app-server sees every desktop thread as notLoaded. Ask the owning
     # desktop for runtime state so active work is not mistaken for completion.
@@ -1511,7 +1543,8 @@ class Handler(BaseHTTPRequestHandler):
                 roots = project_roots()
                 project = match_project(cwd, roots)
                 if not project: raise PreviewError(403, '会话目录不可用')
-                siblings = [row['root'] for row in roots if project.get('id') and row.get('id') == project['id']]
+                native_id = project.get('native_project_id')
+                siblings = [row['root'] for row in roots if native_id and row.get('native_project_id') == native_id]
                 return {'cwd': cwd, 'root': project['root'],
                         'allowed_roots': lambda: [*file_access.configured_preview_roots(), *siblings]}
             if serve_image(self, url, image_context): return
@@ -1528,18 +1561,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(200, data)
                     except PreviewError as error:
                         return self.send_json(error.status, {'error': str(error)})
-                thread = visible_thread(file_match.group(1))
-                if not thread:
-                    return self.send_json(404, {'error': '会话不存在'})
-                cwd = thread.get('cwd') or ''
-                if not cwd or not Path(cwd).is_dir():
-                    return self.send_json(409, {'error': '会话缺少有效的项目工作目录'})
-                project = match_project(cwd, project_roots())
-                if not project:
-                    return self.send_json(403, {'error': '会话目录不可用'})
                 try:
                     scope = image_context(file_match.group(1))
-                    data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd, project['root'], allowed_roots=scope['allowed_roots'])
+                    if not scope:
+                        return self.send_json(404, {'error': '会话不存在'})
+                    data = preview_file(parse_qs(url.query).get('path', [''])[0], scope['cwd'], scope['root'],
+                                        allowed_roots=scope['allowed_roots'])
                     return self.send_json(200, data)
                 except PreviewError as error:
                     return self.send_json(error.status, {'error': str(error)})
@@ -1573,6 +1600,8 @@ class Handler(BaseHTTPRequestHandler):
                         data = history(match.group(1), cursor, int(requested))
                     except HistoryIdentityError:
                         return self.send_json(503, {"error": "消息关联索引暂不可用，请稍后重试", "code": "history_identity_unavailable"})
+                    except codex_native.CodexStartupError:
+                        return self.send_json(503, {"error": "本机 Codex 无法启动，请检查设备端 Codex 安装", "code": "codex_startup_unavailable"})
                     except codex_native.CodexRpcError:
                         return self.send_json(502, {"error": "Codex history service unavailable; please retry", "code": "codex_history_unavailable"})
                     except (OSError,sqlite3.Error,AttachmentError):

@@ -151,14 +151,21 @@ class CodexIncrementalTests(unittest.TestCase):
         state = next(iter(native.CODEX_STATES.values()))
         handle = state.handle
         native.forget(self.path)
-        self.assertTrue(handle.closed)
+        if native.os.name == 'nt':
+            self.assertIsNone(handle)
+        else:
+            self.assertTrue(handle.closed)
         self.assertEqual(self.check()[0]['text'], 'first')
+        state = next(iter(native.CODEX_STATES.values()))
         handle = state.handle
         with patch.object(native, 'HISTORY_CACHE_BYTES', 0):
             native.history(self.item)
         del state
         gc.collect()
-        self.assertTrue(handle.closed)
+        if native.os.name == 'nt':
+            self.assertIsNone(handle)
+        else:
+            self.assertTrue(handle.closed)
         self.assertTrue(self.path.is_file())
 
     def test_large_tool_results_are_not_retained(self):

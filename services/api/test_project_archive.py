@@ -41,12 +41,14 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.directory.iterdir()),
                          sorted([name, hashlib.sha256(b"alice").hexdigest()[:32] + ".json"]))
 
-    def test_damaged_files_read_as_empty(self):
+    def test_damaged_files_read_as_empty_and_are_not_overwritten(self):
         self.directory.mkdir()
         for content in ("{", "[]", '{"archived_projects": "p1"}', '{"archived_projects": ["p1", 2]}', "\xff"):
             self.store.path("alice").write_text(content, encoding="utf-8")
             self.assertEqual(self.store.get("alice"), [])
-        self.assertEqual(self.store.set("alice", "p1", True), ["p1"])
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                self.store.set("alice", "p1", True)
+            self.assertEqual(self.store.path("alice").read_text(encoding="utf-8"), content)
 
     def test_limit_counts_new_keys_only(self):
         keys = [f"p{n}" for n in range(MAX_ARCHIVED)]
@@ -184,6 +186,23 @@ class ApiTests(unittest.TestCase):
                                       path="/api/codex/archive?machine=219"),
                          (404, {"error": "没有这台机器", "machines": machines}))
         self.assertEqual(app.Handler.archive_store.get("gina"), ["218:folder:/home/g/x", "folder:/home/g/y"])
+
+    def test_damaged_archive_returns_retryable_error_without_overwriting(self):
+        store = app.Handler.archive_store
+        store.directory.mkdir(parents=True, exist_ok=True)
+        path = store.path("alice")
+        before = path.read_bytes() if path.exists() else None
+        damaged = b'{"archived_projects": ["legacy", 2]}'
+        path.write_bytes(damaged)
+        try:
+            status, _ = self.archive({"project": "new", "archived": True})
+            self.assertEqual(status, 503)
+            self.assertEqual(path.read_bytes(), damaged)
+        finally:
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
 
     def test_too_many_archived_projects(self):
         store = app.Handler.archive_store

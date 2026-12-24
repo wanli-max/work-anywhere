@@ -310,7 +310,8 @@ for line in sys.stdin:
             until = time.monotonic() + 4
             while not predicate() and time.monotonic() < until: time.sleep(.01)
             self.assertTrue(predicate())
-        with patch.object(self.b.subprocess, 'Popen', return_value=proc) as launch:
+        with (patch.object(self.b.codex_native, 'resolve_binary', return_value=sys.executable),
+              patch.object(self.b.subprocess, 'Popen', return_value=proc) as launch):
             self.assertTrue(self.b.start_goal_runner(desktop_fixture.THREAD, str(self.case.root), 'synthetic turn'))
             wait_for(lambda: self.b.GOAL_RUNNERS[desktop_fixture.THREAD].get('ready'))
             runner = self.b.GOAL_RUNNERS[desktop_fixture.THREAD]
