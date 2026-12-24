@@ -18,12 +18,12 @@ class BinaryTests(unittest.TestCase):
 
     def test_removed_store_version_uses_current_path(self):
         old = 'C:/Program Files/WindowsApps/OpenAI.Codex_old/app/resources/codex.exe'
-        with patch('shutil.which', return_value='current-codex.exe'):
+        with patch('shutil.which', return_value=None), patch.object(codex_native, 'installed_store_binary', return_value='current-codex.exe'):
             self.assertEqual(codex_native.resolve_binary(old), 'current-codex.exe')
 
     def test_version_probe_uses_recovered_store_binary(self):
         old = r'C:\Program Files\WindowsApps\OpenAI.Codex_old\app\resources\codex.exe'
-        with patch('shutil.which', return_value='current-codex.exe'), \
+        with patch('shutil.which', return_value=None), patch.object(codex_native, 'installed_store_binary', return_value='current-codex.exe'), \
                 patch.object(codex_native.subprocess, 'run') as run:
             run.return_value.stdout = 'codex-cli test-version'
             run.return_value.stderr = ''
@@ -45,6 +45,14 @@ class BinaryTests(unittest.TestCase):
             result, error = codex_native.rpc_batch('codex', [('thread/loaded/list', {})])[0]
         self.assertIsNone(result)
         self.assertIsInstance(error, codex_native.CodexStartupError)
+
+    def test_stale_path_entry_uses_package_registration_on_each_call(self):
+        old = 'C:/Program Files/WindowsApps/OpenAI.Codex_old/app/resources/codex.exe'
+        with patch('shutil.which', return_value='/missing/codex.exe'), patch.object(
+                codex_native, 'installed_store_binary', side_effect=['new-one', 'new-two']) as discover:
+            self.assertEqual(codex_native.resolve_binary(old), 'new-one')
+            self.assertEqual(codex_native.resolve_binary(old), 'new-two')
+            self.assertEqual(discover.call_count, 2)
 
     def test_missing_custom_path_is_not_silently_replaced(self):
         with patch('shutil.which', return_value='other'):
