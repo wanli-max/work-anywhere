@@ -7,9 +7,10 @@ from pathlib import Path
 import re
 import stat
 import sqlite3
+import sys
 from urllib.parse import unquote, urlsplit
 from attachment_store import AttachmentError
-from file_preview import PreviewError, normalize_path, resolve_scoped_path, PRIVATE_PARTS
+from file_preview import PreviewError, normalize_path, resolve_scoped_path, PRIVATE_PARTS, _is_sensitive_name
 from image_attachments import MAX_FILE_BYTES, MAX_IMAGE_BYTES
 
 ID = re.compile(r'^[0-9a-f]{32}$')
@@ -156,6 +157,12 @@ def _descriptor_path(stream):
         length = function(wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno())), buffer, len(buffer), 0)
         if not length or length >= len(buffer): raise PreviewError(503, '无法核对文件授权，请稍后重试')
         return Path(normalize_path(buffer.value)).resolve(strict=True)
+    if sys.platform == 'darwin':
+        import fcntl
+        raw_path = fcntl.fcntl(stream.fileno(), fcntl.F_GETPATH, bytes(1024))
+        text = os.fsdecode(raw_path.split(b'\x00', 1)[0])
+        if not text: raise PreviewError(503, '无法核对文件授权，请稍后重试')
+        return Path(text).resolve(strict=True)
     descriptors = Path('/proc/self/fd')
     if not descriptors.is_dir(): raise PreviewError(503, '此平台暂不支持安全的链接文件转发')
     return (descriptors / str(stream.fileno())).resolve(strict=True)
@@ -167,8 +174,7 @@ def read_link(href, cwd, root, remaining, allowed_roots=None, frozen_root=None, 
     if frozen_root is not None and grant != Path(frozen_root):
         raise PreviewError(403, '共享项目边界已变化，请重新准备')
     if path.is_dir(): return None
-    name = path.name.lower()
-    if name == '.env' or name.startswith('.env.') or name in {'.netrc', '.npmrc', '.pypirc', '.git-credentials', 'id_rsa', 'id_ed25519'}:
+    if _is_sensitive_name(path.name):
         raise PreviewError(403, '此文件不允许通过链接自动转发')
     before = path.stat()
     if len(path.name) > 255 or any(ord(char) < 32 for char in path.name): raise PreviewError(400, '附件文件名包含不支持的字符')

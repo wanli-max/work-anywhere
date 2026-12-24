@@ -257,7 +257,7 @@ def rpc_batch(codex_bin: str, calls: list[tuple[str, dict | Callable[[list], dic
             [resolve_binary(codex_bin), "app-server", "--stdio"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -340,8 +340,14 @@ def _kill_quiet(proc: subprocess.Popen) -> None:
     except (OSError, subprocess.TimeoutExpired):
         try:
             proc.kill()
-        except OSError:
+            proc.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
             pass
+    try:
+        if proc.stdout:
+            proc.stdout.close()
+    except OSError:
+        pass
 
 
 def rpc_call(codex_bin: str, method: str, params: dict, timeout: float = 15.0) -> dict:

@@ -65,8 +65,23 @@ class Auth:
         self.hash_slots = asyncio.Semaphore(3)
         self.attempts = defaultdict(deque)
         self.flows = {}
+        self._revoked_tokens = {}  # token -> monotonic expiry for immediate SSE cutoff
+        self._session_epoch = 0
         self.providers = {p: (os.getenv(f'WA_{p.upper()}_ID'), os.getenv(f'WA_{p.upper()}_SECRET'))
                           for p in HOSTS if os.getenv(f'WA_{p.upper()}_ID') and os.getenv(f'WA_{p.upper()}_SECRET')}
+
+    def is_token_revoked(self, token):
+        if not token:
+            return True
+        return token in self._revoked_tokens
+
+    def _mark_token_revoked(self, token):
+        if not token:
+            return
+        now = time.monotonic()
+        if len(self._revoked_tokens) > 2048:
+            self._revoked_tokens = {k: v for k, v in self._revoked_tokens.items() if v > now}
+        self._revoked_tokens[token] = now + 60.0
 
     def token(self, req):
         return req.cookies.get(self.cookie, '')
@@ -104,7 +119,9 @@ class Auth:
         if op in ('verification-code', 'verify-email'):
             return await self.verify_existing(req, op, data)
         if op == 'logout':
-            self.db.logout(self.token(req))
+            tok = self.token(req)
+            self.db.logout(tok)
+            self._mark_token_revoked(tok)
             response = web.json_response({'ok': True})
             self.set_cookie(response, self.cookie, '', 0)
             # Clear-Site-Data affects every application sharing this origin.
@@ -147,6 +164,8 @@ class Auth:
                     self.db.verify(email, op, data.get('code', '').strip().upper())
                 hashed = await asyncio.to_thread(self.hasher.hash, password)
                 self.db.password(email, hashed, reset=op == 'reset', verified=self.require_email_code)
+                if op == 'reset':
+                    self._session_epoch += 1
             elif op == 'login':
                 row = self.db.user(email)
                 hashed = row and row['password']

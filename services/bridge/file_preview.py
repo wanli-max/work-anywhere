@@ -10,8 +10,9 @@ MAX_BYTES = 1024 * 1024
 TEXT_SUFFIXES = {'.md', '.markdown', '.txt', '.rst', '.json', '.yaml', '.yml',
                  '.toml', '.ini', '.cfg', '.csv', '.tsv', '.py', '.js', '.ts',
                  '.tsx', '.jsx', '.css', '.html', '.sh', '.ps1', '.log'}
-PRIVATE_PARTS = {'.git', '.ssh', '.codex', '.aws', '.config', '.azure', '.gnupg'}
-SENSITIVE_FILES = {'.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials', 'id_rsa', 'id_ed25519'}
+PRIVATE_PARTS = {'.git', '.ssh', '.codex', '.claude', '.gemini', '.local', '.kube', '.docker', '.aws', '.config', '.azure', '.gnupg'}
+SENSITIVE_FILES = {'.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.credentials.json',
+                   'oauth_creds.json', 'google_accounts.json', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa'}
 
 
 def _is_sensitive_name(name):
@@ -19,19 +20,29 @@ def _is_sensitive_name(name):
     return low in SENSITIVE_FILES or low.startswith('.env.') or low.endswith('.private.json')
 
 
+_LINK_SUFFIXES = '|'.join(re.escape(suffix[1:]) for suffix in sorted(TEXT_SUFFIXES, key=len, reverse=True))
+_MARKDOWN_LINK_RE = re.compile(
+    r'(\[[^\]\r\n]*\])\(((?:(?!\]\()[^<\r\n])*?\.(?:png|jpe?g|gif|webp|' + _LINK_SUFFIXES + r')(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?)\)',
+    re.I,
+)
+_CODE_SPAN_RE = re.compile(r'(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)')
+_SCHEME_RE = re.compile(r'^[a-z][a-z0-9+.-]*:', re.I)
+_LOCAL_SCHEME_RE = re.compile(r'^(?:[a-z]:[\\/]|file:)', re.I)
+
+
 def normalize_markdown_links(text):
     """Repair local Markdown links with spaces/backslashes; preserve code and web URLs."""
-    suffixes = '|'.join(re.escape(suffix[1:]) for suffix in sorted(TEXT_SUFFIXES, key=len, reverse=True))
-    pattern = re.compile(r'(\[[^\]\r\n]*\])\(((?:(?!\]\()[^<\r\n])*?\.(?:png|jpe?g|gif|webp|' + suffixes + r')(?::\d+(?::\d+)?)?(?:#L\d+(?:C\d+)?)?)\)', re.I)
+    if not text or '](' not in text:
+        return text
 
     def replace(match):
         path = match[2].strip()
-        if re.match(r'^[a-z][a-z0-9+.-]*:', path, re.I) and not re.match(r'^(?:[a-z]:[\\/]|file:)', path, re.I):
+        if _SCHEME_RE.match(path) and not _LOCAL_SCHEME_RE.match(path):
             return match[0]
         return match[1] + '(' + quote(path.replace('\\', '/'), safe='/:#%._~-') + ')'
 
-    parts = re.split(r'(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)', text)
-    return ''.join(part if index % 2 else pattern.sub(replace, part) for index, part in enumerate(parts))
+    parts = _CODE_SPAN_RE.split(text)
+    return ''.join(part if index % 2 else _MARKDOWN_LINK_RE.sub(replace, part) for index, part in enumerate(parts))
 
 
 def normalize_message_links(value):
@@ -133,8 +144,7 @@ def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None,
         requested = Path(normalize_path(raw_path))
         path = (requested if requested.is_absolute() else base / requested).resolve(strict=True)
         if not path.is_relative_to(root):
-            config = _preview_config() if allowed_roots is None else None
-            grants = config['roots'] if config is not None else allowed_roots
+            grants = configured_preview_roots() if allowed_roots is None else allowed_roots
             if callable(grants):
                 grants = grants()
             granted = None
@@ -149,7 +159,7 @@ def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None,
                         granted = candidate
                         break
             if (granted is None and preview_request and allowed_roots is None and root == base
-                    and _project_file_allowed(Path(normalize_path(str(cwd))), base, root, requested, path, config)):
+                    and _project_file_allowed(Path(normalize_path(str(cwd))), base, root, requested, path)):
                 granted = path.parent
             if granted is None:
                 raise PreviewError(403, '此文件不在当前会话项目或已授权的预览目录内')
@@ -173,9 +183,16 @@ def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None):
         path = resolve_scoped_path(raw_path, cwd, project_root, allowed_roots=allowed_roots, preview_request=True)
         if path.suffix.lower() not in TEXT_SUFFIXES:
             raise PreviewError(415, '暂不支持此文件类型的文本预览')
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise PreviewError(415, '仅支持普通文本文件')
-        with path.open('rb') as handle:
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            if getattr(exc, 'errno', None) in (getattr(os, 'ELOOP', 40),):
+                raise PreviewError(403, '此文件不允许通过预览读取') from None
+            raise
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise PreviewError(415, '仅支持普通文本文件')
             data = handle.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise PreviewError(413, '文件超过 1 MiB，请在电脑端打开')

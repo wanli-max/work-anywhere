@@ -1,5 +1,6 @@
 """Cross-user message forwarding and inbox storage for Work Anywhere."""
 import base64
+import hashlib
 import json
 import os
 import re
@@ -25,9 +26,16 @@ MAX_NOTE_LEN = 500
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
+def _legacy_ascii_user_file(user: str) -> Path | None:
+    if not isinstance(user, str) or not user or user in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", user):
+        return None
+    path = INBOX_DIR / f"{user}.json"
+    return path if path.parent == INBOX_DIR else None
+
+
 def _safe_user_file(user: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", user)[:64] or "user"
-    path = INBOX_DIR / f"{safe}.json"
+    digest = hashlib.sha256(user.encode("utf-8")).hexdigest()[:32]
+    path = INBOX_DIR / f"{digest}.json"
     if path.parent != INBOX_DIR:
         raise ValueError("invalid user path")
     return path
@@ -36,13 +44,37 @@ def _safe_user_file(user: str) -> Path:
 def _load_legacy_inbox(user: str) -> list[dict]:
     path = _safe_user_file(user)
     if not path.is_file():
-        return []
+        legacy_path = _legacy_ascii_user_file(user)
+        if legacy_path is None or not legacy_path.is_file():
+            return []
+        path = legacy_path
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         msgs = data.get("messages", [])
         return msgs if isinstance(msgs, list) else []
     except (OSError, ValueError):
         return []
+
+
+def _save_legacy_inbox(user: str, legacy: list[dict]) -> None:
+    INBOX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = _safe_user_file(user)
+    trimmed = sorted(legacy, key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    raw = json.dumps({"messages": trimmed}, ensure_ascii=False).encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    old_path = _legacy_ascii_user_file(user)
+    if old_path is not None and old_path != path:
+        old_path.unlink(missing_ok=True)
 
 
 def _forward_store():
@@ -65,22 +97,18 @@ def start_forward_cleanup(stop=None, interval=3600):
 
 def _load_inbox(user: str) -> list[dict]:
     store = _forward_store()
-    store.cleanup()
     messages = _load_legacy_inbox(user) + store.list_messages(user)
     return sorted(messages, key=lambda message: message.get('created_at', 0), reverse=True)[:MAX_INBOX_MESSAGES]
 
 
 def _save_inbox(user: str, messages: list[dict]) -> None:
-    INBOX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = _safe_user_file(user)
     legacy = [message for message in messages if not message.get("_forward_store")]
-    trimmed = sorted(legacy, key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps({"messages": trimmed}, ensure_ascii=False), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    forward_msgs = [message for message in messages if message.get("_forward_store")]
+    if legacy or _safe_user_file(user).is_file() or ((_legacy_ascii_user_file(user) or Path("/nonexistent")).is_file()):
+        _save_legacy_inbox(user, legacy)
     # Updating a stale agent snapshot must never delete a newer forward package.
-    _forward_store().update_messages(user, [message for message in messages if message.get("_forward_store")])
+    if forward_msgs:
+        _forward_store().update_messages(user, forward_msgs)
 
 
 def _known_users() -> dict[str, dict]:
@@ -135,9 +163,9 @@ def deliver_inbox_message(
     if return_machine_id:
         msg["return_machine_id"] = return_machine_id
     with STORE_LOCK:
-        msgs = _load_inbox(to_user)
-        msgs.insert(0, msg)
-        _save_inbox(to_user, msgs)
+        legacy_msgs = _load_legacy_inbox(to_user)
+        legacy_msgs.insert(0, msg)
+        _save_legacy_inbox(to_user, legacy_msgs)
     return msg
 
 
@@ -320,7 +348,8 @@ class InboxMixin:
                     # Until the matching dispatch adapter is available, never
                     # feed only the text half into the legacy automatic agent.
                     message['agent'] = {'status': 'need_human', 'reason': '自动分派尚未支持完整附件；请在收件箱手动选择目标交付'}
-                    store.update_messages(to_user, [message])
+                    with STORE_LOCK:
+                        store.update_messages(to_user, [message])
                 else:
                     hook = getattr(self, 'on_inbox_received', None)
                     if callable(hook):
@@ -341,27 +370,39 @@ class InboxMixin:
                 return True
             me = self.workspace()[0]
             with STORE_LOCK:
-                msgs = _load_inbox(me)
+                legacy_msgs = _load_legacy_inbox(me)
+                store = _forward_store()
                 if action == "delete":
-                    removed_forward = _forward_store().delete(me, msg_id)
-                    kept = [m for m in msgs if m.get("id") != msg_id]
-                    if len(kept) == len(msgs) and not removed_forward:
+                    removed_forward = store.delete(me, msg_id)
+                    kept_legacy = [m for m in legacy_msgs if m.get("id") != msg_id]
+                    removed_legacy = len(kept_legacy) != len(legacy_msgs)
+                    if not removed_legacy and not removed_forward:
                         self.send_json(404, {"error": "消息不存在"})
                         return True
-                    _save_inbox(me, kept)
-                    unread = sum(1 for m in kept if not m.get("read"))
+                    if removed_legacy:
+                        _save_legacy_inbox(me, kept_legacy)
+                    all_msgs = sorted(kept_legacy + store.list_messages(me), key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
+                    unread = sum(1 for m in all_msgs if not m.get("read"))
                 else:
-                    found = False
-                    for m in msgs:
+                    found_legacy = False
+                    for m in legacy_msgs:
                         if m.get("id") == msg_id:
                             m["read"] = True
-                            found = True
+                            found_legacy = True
                             break
-                    if not found:
-                        self.send_json(404, {"error": "消息不存在"})
-                        return True
-                    _save_inbox(me, msgs)
-                    unread = sum(1 for m in msgs if not m.get("read"))
+                    if found_legacy:
+                        _save_legacy_inbox(me, legacy_msgs)
+                        all_msgs = sorted(legacy_msgs + store.list_messages(me), key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
+                    else:
+                        fwd_msgs = store.list_messages(me)
+                        target_fwd = next((m for m in fwd_msgs if m.get("id") == msg_id), None)
+                        if target_fwd is None:
+                            self.send_json(404, {"error": "消息不存在"})
+                            return True
+                        target_fwd["read"] = True
+                        store.update_messages(me, [target_fwd])
+                        all_msgs = sorted(legacy_msgs + fwd_msgs, key=lambda m: m.get("created_at", 0), reverse=True)[:MAX_INBOX_MESSAGES]
+                    unread = sum(1 for m in all_msgs if not m.get("read"))
             self.send_json(200, {"ok": True, "unread": unread})
             return True
 

@@ -813,11 +813,28 @@ def claude_metadata(path):
     state = CLAUDE_META.get(str(path))
     if not state or state['file'] != (stat.st_dev, stat.st_ino) or stat.st_size < state['offset']:
         state = {'file': (stat.st_dev, stat.st_ino), 'offset': 0, 'cwd': None, 'title': None, 'custom': None, 'relocated': None}
-    with path.open('rb') as handle:
-        handle.seek(state['offset'])
-        data = handle.read()
-    end = data.rfind(b'\n') + 1  # an unfinished last line waits for the next call
-    for raw in data[:end].splitlines():
+    def _iter_complete_lines(file_path, start_offset):
+        consumed = 0
+        carry = b''
+        with file_path.open('rb') as handle:
+            handle.seek(start_offset)
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                buf = carry + chunk
+                cut = buf.rfind(b'\n')
+                if cut < 0:
+                    carry = buf
+                    continue
+                complete = buf[:cut + 1]
+                carry = buf[cut + 1:]
+                consumed += len(complete)
+                for raw in complete.splitlines():
+                    yield raw, consumed
+        state['offset'] += consumed
+
+    for raw, _ in _iter_complete_lines(path, state['offset']):
         if state['cwd'] and state['title'] and b'"custom-title"' not in raw and b'"relocated"' not in raw:
             continue
         try:
@@ -840,7 +857,6 @@ def claude_metadata(path):
             if text and claude_notice(row, text) is None:
                 title = PASTED.sub('', text).strip()
                 state['title'] = title.splitlines()[0][:100] if title else None
-    state['offset'] += end
     CLAUDE_META[str(path)] = state
     relocated = state['relocated'] if state['relocated'] and Path(state['relocated']).is_dir() else None
     cwd, title = relocated or state['cwd'], state['custom'] or state['title']
@@ -919,6 +935,9 @@ def discover():
     for stale in list(CACHE):
         if stale not in seen_claude:
             CACHE.pop(stale, None)
+    for stale in list(CLAUDE_META):
+        if stale not in seen_claude:
+            CLAUDE_META.pop(stale, None)
     state = HOME / '.codex/state_5.sqlite'
     if state.exists():
         index = state.with_name('session_index.jsonl')
@@ -1841,9 +1860,9 @@ def refresh_codex_models():
             if page.get('nextCursor') or len(result) == 1:
                 raise ValueError('incomplete model/list')
         except (OSError, TypeError, ValueError, RuntimeError, AttributeError, codex_native.CodexRpcError):
-            _MODEL_SNAPSHOT = (key, time.monotonic() + 10, None)
+            _MODEL_SNAPSHOT = (key, time.monotonic() + 60, None)
             return
-        _MODEL_SNAPSHOT = (key, time.monotonic() + 30, result)
+        _MODEL_SNAPSHOT = (key, time.monotonic() + 1800, result)
 
 
 def models():
@@ -1888,8 +1907,22 @@ MESSAGE_HISTORY_REV = 100  # Message times and sender metadata change the cached
 GEMINI_HISTORY_REV = 6
 
 
+_GEMINI_FIRST_PROMPT_CACHE = {}  # str(path) -> ((ino, size, mtime_ns), title_or_none)
+
+
 def _gemini_first_prompt(transcript):
     """First line of a conversation's first prompt, the way Claude sessions are titled."""
+    key = str(transcript)
+    try:
+        st = transcript.stat()
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        _GEMINI_FIRST_PROMPT_CACHE.pop(key, None)
+        return None
+    cached = _GEMINI_FIRST_PROMPT_CACHE.get(key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    result = None
     try:
         with transcript.open(encoding='utf-8', errors='replace') as handle:
             for line in handle:
@@ -1899,10 +1932,14 @@ def _gemini_first_prompt(transcript):
                     continue
                 if isinstance(row, dict) and row.get('type') == 'USER_INPUT':
                     text = extract_antigravity_user_text(row.get('content'))
-                    return text.splitlines()[0][:100] if text else None
+                    result = text.splitlines()[0][:100] if text else None
+                    break
     except OSError:
-        pass
-    return None
+        return None
+    if len(_GEMINI_FIRST_PROMPT_CACHE) > 2048:
+        _GEMINI_FIRST_PROMPT_CACHE.clear()
+    _GEMINI_FIRST_PROMPT_CACHE[key] = (sig, result)
+    return result
 
 
 def gemini_discover(home=None):
@@ -2493,7 +2530,11 @@ def tail_native(item, state):
                 return [], True
             if not lines:
                 return [], False
-            records = _parse_antigravity_lines(lines, item['id'], transcript, state.setdefault('tasks', {}))
+            tasks_map = state.setdefault('tasks', {})
+            records = _parse_antigravity_lines(lines, item['id'], transcript, tasks_map)
+            if len(tasks_map) > 256:
+                for old_k in list(tasks_map)[:-256]:
+                    tasks_map.pop(old_k, None)
             return [{k: v for k, v in rec.items() if not k.startswith('_')} for rec in records], False
         native_path = item.get('native_path')
         if not native_path:

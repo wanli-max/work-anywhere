@@ -1,15 +1,16 @@
 """Recipient-authorized, stable forwarding from owned copies to a bound target bridge."""
 import base64
 import hashlib
+import http.client
 import json
 import re
 import time
 import urllib.error
 import urllib.request
 import zlib
-from forward_prepare import _read
+from forward_prepare import _read, _urlopen
 from forward_store import ForwardError, MAX_BYTES, fingerprint, identifier
-from team_share import effective_project_name, is_guest_sandbox_project, virtual_team_project_id
+from team_share import effective_project_name, is_exclusive_guest_sandbox_project, is_guest_sandbox_project, virtual_team_project_id
 
 UUID = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
 
@@ -53,12 +54,12 @@ class Route:
         if packet is not None: headers['Content-Type'] = 'application/json'
         request = urllib.request.Request(self.base + path, data=packet, headers=headers)
         try:
-            try: response = urllib.request.urlopen(request, timeout=25)
+            try: response = _urlopen(request, timeout=25)
             except urllib.error.HTTPError as error: response = error
             with response: return response.status, _read(response, limit)
         except (ForwardError, ValueError, zlib.error):
             raise DispatchError(502, '目标桥接响应格式或大小无效，尚未确认交付', uncertain=packet is not None) from None
-        except (OSError, urllib.error.URLError):
+        except (OSError, urllib.error.URLError, http.client.HTTPException):
             raise DispatchError(503, '目标机器暂未连接，尚未确认交付', uncertain=packet is not None) from None
 
     def capabilities(self):
@@ -102,7 +103,10 @@ def authorized_target(handler, machine, target, route):
     if target['kind'] == 'thread':
         denied = handler._check_shared_thread(machine, target['thread_id'])
         if denied: raise DispatchError(denied[0], denied[1].get('error', '无权访问目标会话'))
-        return dict(target), None
+        provider = handler.team_store.thread_provider(user, share['id'], target['thread_id'])
+        if provider not in share['providers']:
+            raise DispatchError(403, '目标会话工具已不在共享授权范围内')
+        return dict(target), provider
     if target['kind'] == 'quick':
         if target['provider'] not in share['providers']: raise DispatchError(403, '该工具未在共享授权范围内')
         return dict(target), target['provider']
@@ -119,7 +123,7 @@ def authorized_target(handler, machine, target, route):
                 else {'kind': 'quick', 'provider': virtual}), virtual
     found = next((project for project in projects if isinstance(project, dict) and project.get('id') == target['project_id']), None)
     provider = (found or {}).get('provider') or default
-    if not found or provider not in share['providers'] or not is_guest_sandbox_project(found.get('name', ''), sandbox):
+    if not found or provider not in share['providers'] or not is_exclusive_guest_sandbox_project(found.get('name', ''), sandbox, user, share['host_user']):
         raise DispatchError(403, '只能向团队共享工作区内的新会话交付附件')
     return dict(target), provider
 

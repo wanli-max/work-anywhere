@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 import uuid
 
@@ -12,6 +14,8 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_TEXT = 32000
 ID = re.compile(r'^[0-9a-f]{32}$')
 IMAGE_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
 
 
 class ForwardError(ValueError):
@@ -39,8 +43,54 @@ class ForwardStore:
     def _db(self, write=False):
         if write:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not self.database.exists():
+                fd = os.open(self.database, os.O_CREAT | os.O_RDWR, 0o600)
+                os.close(fd)
             db = sqlite3.connect(self.database, timeout=10)
-            self.database.chmod(0o600)
+            db_key = str(self.database.resolve())
+            if db_key not in _INITIALIZED_DBS:
+                with _SCHEMA_LOCK:
+                    if db_key not in _INITIALIZED_DBS:
+                        try:
+                            os.chmod(self.database, 0o600)
+                        except OSError:
+                            pass
+                        try:
+                            db.execute('PRAGMA journal_mode=WAL')
+                        except sqlite3.Error:
+                            pass
+                        db.executescript('''CREATE TABLE IF NOT EXISTS drafts(
+                            id TEXT PRIMARY KEY,sender TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,
+                            payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL,UNIQUE(sender,request_id));
+                            CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,recipient TEXT NOT NULL,
+                            sender TEXT NOT NULL,payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL);
+                            CREATE TABLE IF NOT EXISTS assets(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,
+                            id TEXT NOT NULL,metadata TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(owner_kind,owner_id,id));
+                            CREATE TABLE IF NOT EXISTS receipts(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                            fingerprint TEXT NOT NULL,message_id TEXT NOT NULL,recipient TEXT NOT NULL,created REAL NOT NULL,
+                            PRIMARY KEY(sender,request_id));
+                            CREATE TABLE IF NOT EXISTS recipient_stats(sender TEXT NOT NULL,recipient TEXT NOT NULL,
+                            successes INTEGER NOT NULL,last_success REAL NOT NULL,PRIMARY KEY(sender,recipient));
+                            CREATE TABLE IF NOT EXISTS dispatches(recipient TEXT NOT NULL,request_id TEXT NOT NULL,
+                            message_id TEXT NOT NULL,fingerprint TEXT NOT NULL,delivery_id TEXT NOT NULL UNIQUE,
+                            target TEXT NOT NULL,route_binding TEXT NOT NULL,expected TEXT NOT NULL,packet BLOB,
+                            state TEXT NOT NULL,result TEXT,error TEXT,code INTEGER,created REAL NOT NULL,expires REAL NOT NULL,
+                            PRIMARY KEY(recipient,request_id));
+                            CREATE INDEX IF NOT EXISTS dispatch_message ON dispatches(recipient,message_id);
+                            CREATE INDEX IF NOT EXISTS dispatch_expires ON dispatches(expires);
+                            CREATE TABLE IF NOT EXISTS reply_plans(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                            context TEXT NOT NULL,selection TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(sender,request_id));
+                            CREATE TABLE IF NOT EXISTS reply_actions(sender TEXT NOT NULL,request_id TEXT NOT NULL,
+                            message_id TEXT NOT NULL,watch TEXT NOT NULL,repeat_of TEXT,operation_id TEXT NOT NULL,
+                            created REAL NOT NULL,PRIMARY KEY(sender,request_id));
+                            CREATE INDEX IF NOT EXISTS reply_action_message ON reply_actions(sender,message_id);
+                            CREATE TABLE IF NOT EXISTS inbox_routes(recipient TEXT NOT NULL,message_id TEXT NOT NULL,
+                            lease_until REAL NOT NULL DEFAULT 0,lease_id TEXT,PRIMARY KEY(recipient,message_id));
+                            CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
+                            CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);
+                            CREATE INDEX IF NOT EXISTS draft_expires ON drafts(expires);
+                            CREATE INDEX IF NOT EXISTS message_expires ON messages(expires);''')
+                        _INITIALIZED_DBS.add(db_key)
         else:
             if not self.database.is_file(): raise ForwardError(404, '转发记录不存在')
             db = sqlite3.connect(self.database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
@@ -49,34 +99,6 @@ class ForwardStore:
             db.execute('PRAGMA foreign_keys=ON')
             if write:
                 db.execute('PRAGMA secure_delete=ON')
-                db.executescript('''CREATE TABLE IF NOT EXISTS drafts(
-                    id TEXT PRIMARY KEY,sender TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,
-                    payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL,UNIQUE(sender,request_id));
-                    CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,recipient TEXT NOT NULL,
-                    sender TEXT NOT NULL,payload TEXT NOT NULL,created REAL NOT NULL,expires REAL NOT NULL);
-                    CREATE TABLE IF NOT EXISTS assets(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,
-                    id TEXT NOT NULL,metadata TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(owner_kind,owner_id,id));
-                    CREATE TABLE IF NOT EXISTS receipts(sender TEXT NOT NULL,request_id TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL,message_id TEXT NOT NULL,recipient TEXT NOT NULL,created REAL NOT NULL,
-                    PRIMARY KEY(sender,request_id));
-                    CREATE TABLE IF NOT EXISTS recipient_stats(sender TEXT NOT NULL,recipient TEXT NOT NULL,
-                    successes INTEGER NOT NULL,last_success REAL NOT NULL,PRIMARY KEY(sender,recipient));
-                    CREATE TABLE IF NOT EXISTS dispatches(recipient TEXT NOT NULL,request_id TEXT NOT NULL,
-                    message_id TEXT NOT NULL,fingerprint TEXT NOT NULL,delivery_id TEXT NOT NULL UNIQUE,
-                    target TEXT NOT NULL,route_binding TEXT NOT NULL,expected TEXT NOT NULL,packet BLOB,
-                    state TEXT NOT NULL,result TEXT,error TEXT,code INTEGER,created REAL NOT NULL,expires REAL NOT NULL,
-                    PRIMARY KEY(recipient,request_id));
-                    CREATE INDEX IF NOT EXISTS dispatch_message ON dispatches(recipient,message_id);
-                    CREATE TABLE IF NOT EXISTS reply_plans(sender TEXT NOT NULL,request_id TEXT NOT NULL,
-                    context TEXT NOT NULL,selection TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(sender,request_id));
-                    CREATE TABLE IF NOT EXISTS reply_actions(sender TEXT NOT NULL,request_id TEXT NOT NULL,
-                    message_id TEXT NOT NULL,watch TEXT NOT NULL,repeat_of TEXT,operation_id TEXT NOT NULL,
-                    created REAL NOT NULL,PRIMARY KEY(sender,request_id));
-                    CREATE INDEX IF NOT EXISTS reply_action_message ON reply_actions(sender,message_id);
-                    CREATE TABLE IF NOT EXISTS inbox_routes(recipient TEXT NOT NULL,message_id TEXT NOT NULL,
-                    lease_until REAL NOT NULL DEFAULT 0,lease_id TEXT,PRIMARY KEY(recipient,message_id));
-                    CREATE INDEX IF NOT EXISTS receipt_rate ON receipts(sender,created);
-                    CREATE INDEX IF NOT EXISTS recipient_messages ON messages(recipient,created);''')
                 db.execute('BEGIN IMMEDIATE')
             yield db
             if write: db.commit()
@@ -90,8 +112,8 @@ class ForwardStore:
         db.execute("DELETE FROM assets WHERE owner_kind='draft' AND owner_id IN (SELECT id FROM drafts WHERE expires<=?)", (now,))
         db.execute("DELETE FROM assets WHERE owner_kind='message' AND owner_id IN (SELECT id FROM messages WHERE expires<=?)", (now,))
         db.execute('DELETE FROM drafts WHERE expires<=?', (now,))
-        db.execute('UPDATE dispatches SET packet=NULL WHERE expires<=? OR NOT EXISTS '
-                   '(SELECT 1 FROM messages WHERE messages.id=dispatches.message_id AND messages.recipient=dispatches.recipient)', (now,))
+        db.execute('UPDATE dispatches SET packet=NULL WHERE packet IS NOT NULL AND (expires<=? OR NOT EXISTS '
+                   '(SELECT 1 FROM messages WHERE messages.id=dispatches.message_id AND messages.recipient=dispatches.recipient))', (now,))
         # Attachment retention must not silently shorten the existing text inbox.
 
     def cleanup(self, now=None):

@@ -516,6 +516,10 @@
     @keyframes view-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:translateX(0)}}
     @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
     @keyframes stream-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+    @keyframes wa-spin{to{transform:rotate(360deg)}}
+    #shell:not(.chat-open) #refreshThread{display:none}
+    .refresh-thread.spinning svg,#refresh.spinning svg{animation:wa-spin .7s linear infinite}
+    @media(prefers-reduced-motion:reduce){.refresh-thread.spinning svg,#refresh.spinning svg{animation:none;opacity:.65}}
     .provider-switch{display:flex;gap:4px;margin:0 16px 10px;padding:3px;background:var(--seg-track);border-radius:999px}
     .machine-row{display:flex;align-items:center;gap:6px;margin:0 16px 10px}
     .machine-row .machine-switch{flex:1;min-width:0;margin:0}
@@ -2028,13 +2032,27 @@ html.chat-window #filePreviewSplit{display:inline-flex}
 :is(.shell.split-open,html.chat-window) #primaryPane .chat-title-line button svg{display:block;width:17px;height:17px;margin:auto}
 :is(.shell.split-open,html.chat-window) #primaryPane .chat-head-right{gap:4px}
 #shell.split-open #primaryPane #runningSummary{min-width:32px;min-height:32px;padding:6px 8px}
+:is(.shell.split-open,html.chat-window) #primaryPane #refreshThread{width:32px;height:32px;min-height:32px}
 #shell.split-open #primaryPaneClose{order:1;width:32px;height:32px;min-height:32px}
-@container split-head (max-width:420px){
+@container split-head (max-width:460px){
   #primaryPane #threadTitle{grid-column:1/-1}
   #shell #primaryPane .chat-title-line button:is(.fork-thread,#cliResumeButton){
     grid-row:2;width:26px;min-width:26px;height:26px;min-height:26px;padding:4px
   }
+  #primaryPane #refreshThread{width:28px;min-width:28px;height:28px;min-height:28px}
   #primaryPane #runningLabel{display:none}
+}
+@container split-head (max-width:360px){
+  #shell #primaryPane .chat-title-line button:is(.fork-thread,#cliResumeButton){
+    width:22px;min-width:22px;height:22px;min-height:22px;padding:3px
+  }
+  #shell #primaryPane .chat-title-line button svg{width:15px;height:15px}
+  #primaryPane .chat-head-right{gap:2px}
+  #primaryPane #refreshThread{width:26px;min-width:26px;height:26px;min-height:26px}
+  #primaryPane #refreshThread svg{width:15px;height:15px}
+  #primaryPane .split-toggle{min-width:56px;padding-inline:6px}
+  #primaryPane #runningSummary{min-width:28px;padding:4px 6px}
+  #primaryPane #primaryPaneClose,#primaryPane #splitClose{width:28px;min-width:28px;height:28px;min-height:28px}
 }
 /* On phones the title and rename action share the first row. The device,
    project and remaining session controls share the second. */
@@ -2063,6 +2081,7 @@ html.chat-window #filePreviewSplit{display:inline-flex}
   html:not(.chat-window) #primaryPane .chat-title-line .fork-thread{width:44px;min-width:44px;height:44px;padding:12px}
   html:not(.chat-window) #primaryPane .chat-title-line button svg,#runningSummary .recent-icon{width:19px;height:19px}
   #primaryPane #runningSummary{width:44px;min-width:44px;min-height:44px;justify-content:center;padding:8px}
+  #primaryPane #refreshThread{width:40px;min-width:40px;height:40px;min-height:40px}
   #primaryPane #runningSummary:not(.has-unread){background:transparent;color:var(--accent)}
   #primaryPane #runningLabel{display:none}
   #primaryPane .notification-count{top:0;right:0}
@@ -2468,7 +2487,7 @@ SOFTWARE.
     <div id="sidebarResizer" class="pane-resizer sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" title="拖拽调整侧边栏宽度（双击恢复默认）" tabindex="0"></div>
   </aside>
   <main class="chat" id="primaryPane">
-    <header class="chat-head"><button id="back" class="secondary back" type="button" aria-label="返回会话列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="pinThread" class="fork-thread pin-thread" type="button" hidden aria-pressed="false" title="置顶会话" aria-label="置顶会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><div class="chat-head-right"><button id="splitToggle" class="pane-icon-btn split-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="splitMenu" aria-label="分屏" title="选择分屏布局"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>分屏</span></button><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel"></span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></div></header>
+    <header class="chat-head"><button id="back" class="secondary back" type="button" aria-label="返回会话列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><div class="chat-heading"><div class="chat-title-line"><div id="threadTitle" class="chat-title">选择一条会话</div><button id="cliResumeButton" type="button" hidden title="在终端继续当前会话" aria-label="在终端继续当前会话" aria-haspopup="dialog" aria-controls="cliResumeDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m7 0h5"/></svg></button><button id="renameThread" class="fork-thread" type="button" title="重命名会话" aria-label="重命名会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button id="pinThread" class="fork-thread pin-thread" type="button" hidden aria-pressed="false" title="置顶会话" aria-label="置顶会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button><button id="forkThread" type="button" class="fork-thread" title="从当前会话分叉" aria-label="从当前会话分叉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10M6 15c0-7 12-2 12-8"/></svg></button><button id="deleteThread" type="button" class="fork-thread delete-thread" title="删除会话" aria-label="删除会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div><div class="chat-meta"><div id="threadProject" class="chat-subtitle">从左侧打开 Codex 任务</div><span id="threadActivity" class="thread-activity hidden"></span></div></div><div class="chat-head-right"><button id="refreshThread" class="pane-icon-btn refresh-thread" type="button" title="刷新当前会话" aria-label="刷新当前会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M4.8 9a7.5 7.5 0 0 1 12.4-3L20 10M4 14l2.8 4A7.5 7.5 0 0 0 19.2 15"/></svg></button><button id="splitToggle" class="pane-icon-btn split-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="splitMenu" aria-label="分屏" title="选择分屏布局"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg><span>分屏</span></button><button id="runningSummary" aria-haspopup="dialog" class="running-summary notifications" type="button" aria-live="polite" aria-label="最近会话"><svg class="recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span id="runningLabel"></span><span id="notificationCount" class="notification-count hidden" aria-hidden="true"></span></button></div></header>
 
     <div id="forwardSelectionBar" class="hidden" role="region" aria-label="选择要转发的消息"><span id="forwardSelectionCount" aria-live="polite"></span><button id="forwardSelectionCancel" class="secondary" type="button">取消多选</button><button id="forwardSelectionNext" class="primary" type="button">下一步</button></div>
     <div id="history" class="history"><div id="empty" class="empty"><strong>继续你的 Codex 工作</strong>打开一条会话，继续你的下一步。</div><button id="older" class="secondary older hidden" type="button" aria-live="polite">加载更早的消息</button><div id="messages"></div><div id="live"></div></div>
@@ -3076,6 +3095,8 @@ const uiText = initLanguage({
   "设备": ["Devices","デバイス"],
   "团队共享（Team）": ["Team sharing","チーム共有"],
   "刷新会话": ["Refresh sessions","セッションを更新"],
+  "刷新当前会话": ["Refresh conversation","現在の会話を更新"],
+  "正在刷新…": ["Refreshing…","更新中…"],
   "AI 工具": ["AI tools","AI ツール"],
   "搜索会话或项目": ["Search sessions or projects","セッションやプロジェクトを検索"],
   "新建会话": ["New session","新規セッション"],
@@ -4733,10 +4754,14 @@ const uiText = initLanguage({
   // Frames share origin storage. Keep the secondary navigation and job keys
   // private without forking preferences or attachment ownership.
   const paneSession=paneHost?{
-    getItem:k=>sessionStorage.getItem('workanywhere-pane:'+paneHost.id+':'+k),
-    setItem:(k,v)=>sessionStorage.setItem('workanywhere-pane:'+paneHost.id+':'+k,v),
-    removeItem:k=>sessionStorage.removeItem('workanywhere-pane:'+paneHost.id+':'+k)
-  }:sessionStorage;
+    getItem:k=>{try{return sessionStorage.getItem('workanywhere-pane:'+paneHost.id+':'+k)}catch{return null}},
+    setItem:(k,v)=>{try{sessionStorage.setItem('workanywhere-pane:'+paneHost.id+':'+k,v)}catch{}},
+    removeItem:k=>{try{sessionStorage.removeItem('workanywhere-pane:'+paneHost.id+':'+k)}catch{}}
+  }:{
+    getItem:k=>{try{return sessionStorage.getItem(k)}catch{return null}},
+    setItem:(k,v)=>{try{sessionStorage.setItem(k,v)}catch{}},
+    removeItem:k=>{try{sessionStorage.removeItem(k)}catch{}}
+  };
   const navStorage=paneHost?paneSession:localStorage;
   const mathEscape=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const mathGreek={alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ϵ',varepsilon:'ε',zeta:'ζ',eta:'η',theta:'θ',vartheta:'ϑ',iota:'ι',kappa:'κ',lambda:'λ',mu:'μ',nu:'ν',xi:'ξ',pi:'π',varpi:'ϖ',rho:'ρ',varrho:'ϱ',sigma:'σ',varsigma:'ς',tau:'τ',upsilon:'υ',phi:'ϕ',varphi:'φ',chi:'χ',psi:'ψ',omega:'ω',Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Xi:'Ξ',Pi:'Π',Sigma:'Σ',Upsilon:'Υ',Phi:'Φ',Psi:'Ψ',Omega:'Ω'};
@@ -5198,7 +5223,7 @@ const uiText = initLanguage({
   fileResizer.onpointerup=fileResizer.onpointercancel=event=>{if(fileResize===event.pointerId){fileResize=null;document.documentElement.classList.remove('file-preview-resizing')}};
   fileResizer.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home'].includes(event.key))return;event.preventDefault();setFilePreviewWidth(event.key==='Home'?innerWidth*.38:$('filePreviewPane').getBoundingClientRect().width+(event.key==='ArrowLeft'?20:-20))};
   document.addEventListener('click',event=>{
-    const link=event.target.closest('a[data-preview-path]');if(!link)return;event.preventDefault();
+    const link=event.target.closest('a[data-preview-path]');if(!link||!link.closest('#messages,#live'))return;event.preventDefault();
     const node=link.closest('.bubble'),thread=node?._assetThread||selectedThread?.id,machine=node?._assetMachine||threadMachineOf(thread)||currentMachine;
     if(!thread||thread!==selectedThread?.id){composeError(uiText('请先打开文件所在会话'));return}
     filePreviewFocus=link;
@@ -5262,7 +5287,7 @@ const uiText = initLanguage({
   }
   function syncFormNotice(id,entry){
     if(!id||!entry)return;
-    const messages=entry.messages||[],answered=readActivity('workanywhere-answered-questions');
+    const messages=entry.messages||[],answered=(typeof answeredQuestions!=='undefined'&&answeredQuestions)||readActivity('workanywhere-answered-questions');
     const lastUser=lastFormBoundary(messages);
     const ids=messages.filter((item,index)=>index>=lastUser&&item.questions?.length&&!answered[item.id]).map(item=>item.id).sort();
     const key=machineKey('form:'+id,threadMachineOf(id)),next=ids.join('|');
@@ -5958,9 +5983,9 @@ const uiText = initLanguage({
     }
     const distance=(viewport.scrollHeight||0)-(viewport.scrollTop||0)-(viewport.clientHeight||0);
     const hasOverflow=(viewport.scrollHeight||0)-(viewport.clientHeight||0)>120;
-    const show=hasOverflow&&distance>90;
-    if(show)placeJumpButton();
-    button.classList.toggle('hidden',!show);
+    const show=hasOverflow&&distance>90,wasHidden=button.classList.contains('hidden');
+    if(show&&wasHidden)placeJumpButton();
+    if(wasHidden===show)button.classList.toggle('hidden',!show);
   }
   // CLI workspace: 12px above the history's bottom edge, i.e. above the composer with any note over it, at whatever height a
   // long draft gives it (the fixed 140px covered a tall draft). The desktop workspace keeps its fixed place.
@@ -6390,6 +6415,7 @@ const uiText = initLanguage({
   function bubbleMetadata(node){return {...(node._timestamp?{timestamp:node._timestamp}:{}),...(node._messageSource?{message_source:node._messageSource}:{})}}
   function bubbleRole(role){return role==='user'?'user':role==='system'?'system':role==='command'?'command':role==='approval'?'approval':'assistant'}
   function updateBubble(item,role,text,phase,streaming=false,displayText=null){
+    const prevRole=item.dataset.role||'',prevPhase=item.dataset.phase||'',prevStreaming=item.classList.contains('streaming');
     const wasUser=item.classList.contains('user'),source=reportSource(item,role,text),shownRole=source?'assistant':role;
     item.className='bubble '+shownRole+(phase?.startsWith('turn_')?' turn-end '+phase:'')+(streaming?' streaming':'');
     item.dataset.role=role;
@@ -6417,7 +6443,7 @@ const uiText = initLanguage({
     }
     hydrateLocalImages(item);
     if(role==='command'){if(streaming)item.scrollTop=item.scrollHeight;scheduleFoldCommands()}
-    scheduleMessageGroups();
+    if(prevRole!==role||prevPhase!==(phase||'')||prevStreaming!==Boolean(streaming)||role==='system'||role==='command')scheduleMessageGroups();
     return item;
   }
   function bubble(role,text,parent,id,phase,streaming=false,animate=false,attachments=[],message=null){
@@ -7736,16 +7762,24 @@ const uiText = initLanguage({
   // last they go. A name too long to be whole even then is cut either way, so the rings stay. The full reading stays in the rings'
   // accessible name and tooltip.
   const composerFits=['','labels','labels tool','labels tool values','labels tool values caret','labels tool values caret tight','labels tool values caret tight snug','labels tool values caret tight snug stack','labels tool values caret tight snug stack quota'];
+  let lastComposerFitKey='';
   function fitComposerRow(){
     const row=$('reply').nextElementSibling,label=$('modelButtonLabel');
-    for(const controls of [row,document.querySelector('.quick-compose-actions')]){
-      const width=controls.getBoundingClientRect().width;controls.toggleAttribute('data-compact',cliBridge()&&width>0&&width<=480);
+    const quickControls=paneHost?null:document.querySelector('.quick-compose-actions');
+    const rowWidth=Math.round(row.getBoundingClientRect().width);
+    row.toggleAttribute('data-compact',cliBridge()&&rowWidth>0&&rowWidth<=480);
+    if(quickControls){
+      const qw=Math.round(quickControls.getBoundingClientRect().width);
+      quickControls.toggleAttribute('data-compact',cliBridge()&&qw>0&&qw<=480);
     }
-    if(row.hasAttribute('data-compact')){delete row.dataset.fit;return}
+    if(row.hasAttribute('data-compact')){lastComposerFitKey='';delete row.dataset.fit;return}
     if($('draftActionsDialog').open)$('draftActionsDialog').close();
     // Wide desktop controls keep their existing inline layout.
 
-    if(!cliBridge()){delete row.dataset.fit;return}
+    if(!cliBridge()){lastComposerFitKey='';delete row.dataset.fit;return}
+    const fitKey=rowWidth+'|'+($('quota')?.dataset.state||'')+'|'+($('usage')?.querySelectorAll('.weekly-ring').length||0)+'|'+[...row.children].map(el=>el.hidden||el.classList.contains('hidden')?'':el.textContent).join('\x1f');
+    if(fitKey===lastComposerFitKey)return;
+    lastComposerFitKey=fitKey;
     for(const fit of composerFits){row.dataset.fit=fit;if($('composeSpacer').getBoundingClientRect().width>=1||label.scrollWidth<=label.clientWidth)return}
     row.dataset.fit=composerFits[composerFits.length-2];
   }
@@ -7849,7 +7883,7 @@ const uiText = initLanguage({
       year:date.getFullYear()===today.getFullYear()?undefined:'numeric',month:'short',day:'numeric'
     });
   }
-  setInterval(()=>{for(const node of document.querySelectorAll('[data-time]'))node.textContent=relativeTime(Number(node.dataset.time))},60000);
+  if(!paneHost)setInterval(()=>{if(document.hidden)return;for(const node of document.querySelectorAll('[data-time]')){const next=relativeTime(Number(node.dataset.time));if(node.textContent!==next)node.textContent=next}},60000);
   function byRecent(a,b){return activityTime(b)-activityTime(a)}
   function latestActivity(project){return project.threads.reduce((latest,thread)=>Math.max(latest,activityTime(thread)),0)}
   let allSessionsOpen=false;
@@ -8310,7 +8344,8 @@ const uiText = initLanguage({
     if($('activityDialog').open)renderActivityPopup();
     renderToolBadges();
   }
-  $('sessionSearch').addEventListener('input',()=>{renderSidebar();$('projects').scrollTop=0});
+  let sessionSearchTimer=0;
+  $('sessionSearch').addEventListener('input',()=>{clearTimeout(sessionSearchTimer);sessionSearchTimer=setTimeout(()=>{renderSidebar();$('projects').scrollTop=0},120)});
   // Archiving changes the page first and then tells the cloud; a failed request puts the group back.
   // Only the user's last change to a group settles it: an earlier answer still brings the cloud's other groups.
   let archiveTurn=0,archiveFailureTimer=null;const archiveTurns=new Map();
@@ -8541,13 +8576,23 @@ const uiText = initLanguage({
     // Past its reset time the window was refilled: its old percent would mislead until the next read.
     const reading=win=>{const refilled=!!(win.resetsAt&&win.resetsAt*1000<=Date.now());return {refilled,used:refilled?0:win.usedPercent}};
     const pair=(windows,prefix='')=>[[300,uiText('5 小时额度')],[10080,uiText('周额度')]].flatMap(([minutes,name])=>{
-      const win=windows.find(window=>window.windowDurationMins===minutes),label=prefix+name;
+      const win=windows.find(window=>window.windowDurationMins===minutes),label=String(prefix||'')+String(name||'');
+      const mk=(cls,txt)=>{const s=document.createElement('span');s.className=cls;s.textContent=txt;return s};
       // A tool that reports one window but not the other (Codex has no 5-hour limit) still gets both rows.
-      if(!win){if(!windows.length)return [];const row=document.createElement('div');row.className='usage-row unlimited';row.innerHTML='<span class="usage-label">'+label+('</span> <span class="usage-used">'+uiText("无此限制")+'</span> <span class="usage-reset"></span>');return [row]}
+      if(!win){
+        if(!windows.length)return [];
+        const row=document.createElement('div');row.className='usage-row unlimited';
+        row.append(mk('usage-label',label),document.createTextNode(' '),mk('usage-used',uiText('无此限制')),document.createTextNode(' '),mk('usage-reset',''));
+        return [row];
+      }
       const {refilled,used}=reading(win);
       const row=document.createElement('div'),value=Math.max(0,Math.min(100,used));row.className='usage-row'+(used>=80?' warning':'');
-      row.innerHTML='<span class="usage-label">'+label+'</span> <span class="usage-used">'+(refilled?uiText('待更新'):uiText('已用 ')+used+'%')+'</span> <span class="usage-reset">'+(win.resetsAt&&!refilled?resetText(win.resetsAt):'')+'</span><div class="usage-bar" role="progressbar" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+value+'"><span></span></div>';
-      row.querySelector('.usage-bar span').style.width=value+'%';return [row];
+      const bar=document.createElement('div'),fill=document.createElement('span');
+      bar.className='usage-bar';bar.setAttribute('role','progressbar');bar.setAttribute('aria-label',label);
+      bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',String(value));
+      fill.style.width=value+'%';bar.append(fill);
+      row.append(mk('usage-label',label),document.createTextNode(' '),mk('usage-used',refilled?uiText('待更新'):uiText('已用 ')+used+'%'),document.createTextNode(' '),mk('usage-reset',win.resetsAt&&!refilled?resetText(win.resetsAt):''),bar);
+      return [row];
     });
     const rows=[...pair(numbered(limits.filter(limit=>!limit.extra))),...limits.filter(limit=>limit.extra).flatMap(limit=>pair(numbered([limit]),limit.limitName+' '))];
     // Gemini says a failed or signed-out read in a visible line, even before any number was read; old numbers get a short hint.
@@ -9045,11 +9090,12 @@ const uiText = initLanguage({
       }
     }
   }
-  setInterval(()=>void pollOtherMachines(),60000);
+  if(!paneHost)setInterval(()=>void pollOtherMachines(),60000);
   async function loadProjects(background=false){
-    if(authRedirecting||projectBusy||(background&&document.hidden))return;
+    if(authRedirecting||(background&&document.hidden))return;
+    if(projectBusy){if(!background)queueSync({projects:true});return}
     if(!paneHost){void loadUsage(!background);void syncSidebar()}
-    else if(!usageData&&!(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
+    else if(!usageData&&!(paneBootstrap?.usage&&!paneBootReads.has('usage')&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
     projectBusy=true;
     const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch;
     const pinRevision=pinTurn,projectPinRevision=projectPinTurn;
@@ -9337,8 +9383,8 @@ const uiText = initLanguage({
       $('messages').append(fragment);renderQuestions();scrollToBottom(false);
       if(deferred.length){
         const id=selectedThread.id,epoch=messagesRenderEpoch,context=eventContextIdentity(),box=$('messages'),viewport=$('history');
-        const guard=()=>epoch===messagesRenderEpoch&&selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting;
-        prependDeferredBubbles(deferred,box,viewport,guard);
+        const anchorNode=box.firstElementChild;
+        prependDeferredBubbles(deferred,box,viewport,epoch,()=>selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting,anchorNode);
       }
       // A copy read after the session's last activity already shows the finished turn.
       if(cacheFresh(selectedThread.id)){markViewed(selectedThread.id);queueSync({history:true})}
@@ -9347,12 +9393,13 @@ const uiText = initLanguage({
     }else{$('messages').replaceChildren(renderHistorySkeleton());await loadHistory(false)}
   }
   let messagesRenderEpoch=0;const pendingDeferredIds=new Set();
-  function prependDeferredBubbles(items,box,viewport,guard){
+  function prependDeferredBubbles(items,box,viewport,epoch,guard,anchorNode=null){
     pendingDeferredIds.clear();
     for(const item of items)if(item.id)pendingDeferredIds.add(item.id);
-    let cursor=items.length;
+    let cursor=items.length,insertBeforeNode=anchorNode;
     const chunkSize=24;
     function step(){
+      if(epoch!==messagesRenderEpoch)return;
       if(!guard()||cursor<=0){pendingDeferredIds.clear();return}
       const start=Math.max(0,cursor-chunkSize);
       const slice=items.slice(start,cursor);
@@ -9366,11 +9413,15 @@ const uiText = initLanguage({
         bubble(bubbleRole(item.role),item.text,headFrag,item.id,item.phase,!!item.streaming,false,item.attachments,item);
       }
       if(headFrag.childNodes.length){
-        box.prepend(headFrag);
+        const firstNew=headFrag.firstElementChild;
+        if(insertBeforeNode&&insertBeforeNode.parentElement===box)box.insertBefore(headFrag,insertBeforeNode);
+        else box.prepend(headFrag);
+        if(firstNew)insertBeforeNode=firstNew;
         if(stickToBottom)scrollToBottom(false);
         else{viewport.scrollTop=beforeTop+viewport.scrollHeight-beforeH;lastScrollTop=viewport.scrollTop}
       }
       if(cursor>0)requestAnimationFrame(step);
+      else{pendingDeferredIds.clear();renderQuestions()}
     }
     requestAnimationFrame(step);
   }
@@ -9519,7 +9570,9 @@ const uiText = initLanguage({
         // the cache, so reopening the session cannot show it again; on screen only an answer given here stays.
         const latest=new Set(data.messages.map(item=>item.id)),gone=cached.messages.filter(item=>item.role==='approval'&&!latest.has(item.id));
         if(gone.length){cached.messages=cached.messages.filter(item=>!gone.includes(item));for(const item of gone){const node=existing.get(item.id);if(node&&!node.querySelector('.approval-card.answered'))node.remove()}changed=true}
-        cached.updatedAt=listed;cacheThread(id,cached);storeThread(id);renderQuestions();markViewed(id);
+        const metaChanged=cached.updatedAt!==listed;cached.updatedAt=listed;
+        if(changed||metaChanged){cacheThread(id,cached);if(changed)storeThread(id);renderQuestions()}
+        markViewed(id);
         if(changed&&data.messages.some(item=>item.phase==='turn_completed'||item.phase==='turn_failed'||item.phase==='final_answer'))queueSync({projects:true});
         if(changed&&stickToBottom)scrollToBottom(false);
         else{
@@ -9566,7 +9619,10 @@ const uiText = initLanguage({
       }else{
         const epoch=++messagesRenderEpoch;
         box.replaceChildren(fragment);scrollToBottom(false);
-        if(deferredItems.length)prependDeferredBubbles(deferredItems,box,viewport,()=>epoch===messagesRenderEpoch&&current());
+        if(deferredItems.length){
+          const anchorNode=box.firstElementChild;
+          prependDeferredBubbles(deferredItems,box,viewport,epoch,()=>selectedThread?.id===id&&context===eventContextIdentity()&&!authRedirecting,anchorNode);
+        }
       }
       const previous=older?cachedThreadEntry(id)?.messages||[]:[];
       const seen=new Set(data.messages.map(item=>item.id));
@@ -9578,6 +9634,7 @@ const uiText = initLanguage({
       retrySync({history:true});
     }finally{
       historyBusy--;
+      if(older&&!historyBusy&&$('older')?.dataset.state==='loading')renderOlderButton('ready');
       if(!historyBusy&&queuedOlder){const resume=queuedOlder;queuedOlder=null;resume()}
       scheduleSync();
     }
@@ -11165,7 +11222,46 @@ const uiText = initLanguage({
   $('activityDialog').addEventListener('click',event=>{if(event.target!==$('activityDialog'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)event.target.close()});
   $('older').onpointerdown=()=>{stickToBottom=false};
   $('older').onclick=()=>requestOlderHistory(true);
-  $('refresh').onclick=()=>loadProjects(false);$('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
+  let manualRefreshBusy=false;
+  async function refreshCurrentThread(triggerButton=$('refreshThread')){
+    if(manualRefreshBusy||authRedirecting)return;
+    manualRefreshBusy=true;
+    const started=Date.now();
+    const buttons=[triggerButton,$('refreshThread')].filter((b,i,a)=>b&&a.indexOf(b)===i);
+    for(const b of buttons){b.classList.add('spinning');b.setAttribute('aria-busy','true')}
+    try{
+      const openThreadActive=Boolean(selectedThread&&$('shell').classList.contains('chat-open'));
+      if(openThreadActive){
+        const tid=selectedThread.id;
+        renderThreadSubtitle(uiText('正在刷新…'));
+        prefetchCache.delete(tid);
+        dirtyStreamNodes.clear();
+        clearLiveStatus();
+        streamNeedCatchup=false;
+        startEvents(true);
+        await Promise.allSettled([
+          loadHistory(false,false),
+          loadProjects(true),
+          loadUsage(true),
+          jobId?pollJob():Promise.resolve(),
+          pollTrackedJobs(),
+          refreshThreadGoal(tid)
+        ]);
+        if(selectedThread?.id===tid)renderThreadSubtitle();
+      }else{
+        await Promise.allSettled([loadProjects(false),loadUsage(true)]);
+      }
+    }finally{
+      const wait=Math.max(0,400-(Date.now()-started));
+      setTimeout(()=>{
+        for(const b of buttons){b.classList.remove('spinning');b.removeAttribute('aria-busy')}
+        manualRefreshBusy=false;
+      },wait);
+    }
+  }
+  $('refreshThread').onclick=()=>void refreshCurrentThread($('refreshThread'));
+  $('refresh').onclick=()=>void refreshCurrentThread($('refresh'));
+  $('back').onclick=()=>{pendingNewJobId=null;pendingNewThreadId=null;$('shell').classList.remove('chat-open');leaveThread();updateJumpButton()};
   // Going back to the list closes the conversation, so a later refresh or page reload stays on the list.
   function leaveThread(){invalidateFilePreview();clearForwardSelection();closeAttachmentMenu();cancelRewrite();if(selectedThread)closedThreadDrafts.set(accountPreferencesUser+'|'+currentMachine+'|'+selectedThread.id,$('reply').value);selectedThread=null;tabProjectName='';updateBrowserTitle();releaseInactiveAttachmentBuffers(null);$('imageAttachments').replaceChildren();renderGoalCard(null);composeError('');paneSession.removeItem(machineKey('working996-thread'));const nav=$('projects');if(typeof nav.querySelectorAll==='function')for(const button of nav.querySelectorAll('.thread.active'))button.classList.remove('active');renderActivity()}
   $('newButton').onclick=()=>{delete $('newModel').dataset.manual;if(cliMode()){newTool=workspaceTools.includes(activeProvider)?activeProvider:(workspaceTools[0]||null);newRoot=selectedThread?selectedProject?.root||null:null;$('newModel').value='';newError(projects.length||!$('manageProjects').classList.contains('hidden')?'':uiText('电脑尚未连接'));fillNewDialog();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal();return}if(!visibleProjects().length){alert(uiText('电脑尚未连接'));return}refreshNewProjects();const list=visibleProjects().filter(p=>!p.plain_chat);if(list.length)$('newProject').value=list.some(p=>projectOptionKey(p)===projectOptionKey(selectedProject))?projectOptionKey(selectedProject):projectOptionKey(list[0]);configureProvider({provider:workspaceProvider==='multi'?activeProvider:workspaceProvider});fillNewModels();void loadModels().then(()=>{if($('newDialog').open)fillNewModels()});$('newDialog').showModal()};
@@ -12531,11 +12627,11 @@ const uiText = initLanguage({
   }
   function syncQuickUsage(){
     const src=$('usage'),dst=$('quickUsage');if(!src||!dst)return;
-    dst.innerHTML=src.innerHTML;dst.title=src.title||'';dst.setAttribute('aria-label',src.getAttribute('aria-label')||uiText('剩余额度'));
+    dst.replaceChildren(...[...src.childNodes].map(n=>n.cloneNode(true)));dst.title=src.title||'';dst.setAttribute('aria-label',src.getAttribute('aria-label')||uiText('剩余额度'));
   }
   function syncQuickUsageDetail(){
     const src=$('usageDetail'),dst=$('quickUsageDetail');if(!src||!dst)return;
-    dst.innerHTML=src.innerHTML;dst.title=src.title||'';
+    dst.replaceChildren(...[...src.childNodes].map(n=>n.cloneNode(true)));dst.title=src.title||'';
   }
   async function sendQuickChat(){
     const text=$('quickReply').value.trim();
@@ -13269,7 +13365,7 @@ const uiText = initLanguage({
     $('inboxDetailNote').classList.toggle('hidden',!msg.note);
     const body=$('inboxDetailBody');
     if(msg.forward_package?.version===1&&Array.isArray(msg.forward_package.messages))renderReceivedPackage(body,msg);
-    else if(markdown){body.className='inbox-detail-body markdown';body.innerHTML=markdown.render(msg.text)}
+    else if(documentMarkdown||markdown){body.className='inbox-detail-body markdown';body.innerHTML=(documentMarkdown||markdown).render(msg.text)}
     else{body.className='inbox-detail-body';body.textContent=msg.text}
     renderInboxAgentBanner(msg);
     $('inboxError').textContent='';
@@ -13491,7 +13587,8 @@ const uiText = initLanguage({
       machineModels.set(m,paneBootstrap.models);machineModelsReadAt.set(m,Date.now());
       if(normalizeSourceMachine(currentMachine)===m){modelList=paneBootstrap.models;modelsReadAt=Date.now()}
     }
-    if(paneBootstrap?.usage&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+    if(paneBootstrap?.usage&&!paneBootReads.has('usage')&&paneHost.owns(paneBootstrap.user)&&accountPreferencesUser===paneBootstrap.user){
+      paneBootReads.add('usage');
       const m=paneBootstrap.target.machine,slot=usageSlot(m);
       usageByMachine.set(slot,{data:paneBootstrap.usage,failure:null});
       if(normalizeSourceMachine(currentMachine)===m||slot===usageSlot(currentMachine)){
@@ -14314,8 +14411,9 @@ const uiText = initLanguage({
     el.classList.remove('hidden');
     const p=document.createElement('p');p.className='feishu-note';p.textContent=job.message||label;el.append(p);
     if(job.status==='running'||job.status==='starting'){
-      if(job.url){
-        const a=document.createElement('a');a.className='feishu-auth-link';a.href=job.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;el.append(a);
+      const safeJobUrl=(()=>{try{const u=new URL(job.url);return (u.protocol==='https:'||u.protocol==='http:')?u.href:''}catch{return ''}})();
+      if(safeJobUrl){
+        const a=document.createElement('a');a.className='feishu-auth-link';a.href=safeJobUrl;a.target='_blank';a.rel='noopener noreferrer';a.textContent=label;el.append(a);
       }
       if(job.user_code){
         const row=document.createElement('div');row.className='feishu-row';
@@ -14454,8 +14552,9 @@ const uiText = initLanguage({
           readBtn.onclick=()=>void fetchFeishuDoc(url||token,title);
           acts.append(readBtn);
         }
-        if(url){
-          const openA=document.createElement('a');openA.className='secondary';openA.href=url;openA.target='_blank';openA.rel='noopener noreferrer';openA.textContent=uiText('飞书打开');
+        const safeDocUrl=(()=>{try{const u=new URL(url);return (u.protocol==='https:'||u.protocol==='http:')?u.href:''}catch{return ''}})();
+        if(safeDocUrl){
+          const openA=document.createElement('a');openA.className='secondary';openA.href=safeDocUrl;openA.target='_blank';openA.rel='noopener noreferrer';openA.textContent=uiText('飞书打开');
           acts.append(openA);
         }
         head.append(t,acts);card.append(head);
@@ -14475,7 +14574,7 @@ const uiText = initLanguage({
       feishuCurrentDoc={title:titleHint||target,content:res.content||''};
       $('feishuDocViewTitle').textContent=feishuCurrentDoc.title;
       const bodyEl=$('feishuDocViewBody');
-      if(markdown){bodyEl.innerHTML=markdown.render(feishuCurrentDoc.content||uiText('(空文档)'))}
+      if(documentMarkdown||markdown){bodyEl.innerHTML=(documentMarkdown||markdown).render(feishuCurrentDoc.content||uiText('(空文档)'))}
       else{bodyEl.textContent=feishuCurrentDoc.content||uiText('(空文档)')}
       $('feishuDocView').classList.remove('hidden');
     }catch(err){feishuNotice('');feishuErr(err.message||uiText('读取文档失败'),err)}
@@ -14622,7 +14721,7 @@ const uiText = initLanguage({
   }
   async function openSproutPanel(){if(!await sproutIdentityReady)return;if(sproutCliOnly){sproutFrame.hidden=true;sproutTasks.style.maxHeight='70vh'}else if(!sproutFrame.getAttribute('src'))sproutFrame.src='https://research.oridock.com/workanywhere-verify';else sproutFrame.contentWindow.postMessage({type:'sprout-refresh'},'https://research.oridock.com');if(!sproutDialog.open)sproutDialog.showModal();void refreshSproutTasks()}
   $('sproutButton').onclick=openSproutPanel;$('sproutClose').onclick=()=>sproutDialog.close();
-  setInterval(()=>{if((sproutOwner||sproutCliOnly)&&!document.hidden)void refreshSproutTasks()},15000);
+  if(!paneHost)setInterval(()=>{if((sproutOwner||sproutCliOnly)&&!document.hidden)void refreshSproutTasks()},15000);
   function renderSproutConfiguration(){
     const provider=$('sproutCli').value;
     $('sproutProject').replaceChildren();
@@ -15282,7 +15381,9 @@ const uiText = initLanguage({
   }
   function disposePane(id){
     const record=paneRecords.get(id);if(!record||id==='primary')return;
+    closeSplitMenu();
     record.version++;clearTimeout(record.timer);record.client?.stashReply();record.frame?.remove();
+    try{const prefix='workanywhere-pane:'+id+':';for(const k of Object.keys(sessionStorage))if(k.startsWith(prefix))sessionStorage.removeItem(k)}catch{}
     if(id==='split'){record.el.replaceChildren();record.el.classList.remove('connected');record.el.hidden=true}else record.el.remove();
     paneRecords.delete(id);syncPaneAliases();
   }
@@ -15632,7 +15733,7 @@ const uiText = initLanguage({
     }
   })();
   void loadCapabilities(false);
-  startEvents();
+  if(!paneHost)startEvents();
   window.waBootRecovery?.ready();
 </script>
 

@@ -71,7 +71,7 @@ class Control:
                      'waiting': sorted(k for k,j in self.state['jobs'].items() if j.get('status') == 'waiting')}
         if value['phase'] == 'hold' and not value['running'] and not value['writers'] and self.before_hold:
             self.before_hold()
-        write_json(self.directory/'worker.json', value)
+        write_json(self.directory/'worker.json', value, durable=False)
         if value['phase'] == 'exit' and not value['running'] and not value['writers']:
             # Only the same-user supervisor can request this, after draining.
             # Existing task state and all acknowledged requests are durable.

@@ -10,7 +10,9 @@ let waTransport;
     if(panel.dataset.device)el('waPairTitle').textContent=uiText('解锁设备')+' '+panel.dataset.device;
   }
   const forget='wa:forget:'+id,forgetAll='wa:forget:all';
-  const revision=()=>[localStorage.getItem(forget),localStorage.getItem(forgetAll)].join('/');
+  const safeGet=k=>{try{return localStorage.getItem(k)}catch{return null}};
+  const safeSet=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+  const revision=()=>[safeGet(forget),safeGet(forgetAll)].join('/');
   let localRevision=revision();
   let locked=false;
   function lock(){
@@ -86,7 +88,7 @@ let waTransport;
     status.textContent=uiText('当前中继尚未支持此版本的工作台，请先更新中继服务。');
     return;
   }
-  if(mode==='legacy'&&!localStorage.getItem(pin)){
+  if(mode==='legacy'&&!safeGet(pin)){
     window.addEventListener('storage',event=>{
       if(event.key===pin&&event.newValue)location.reload();
     });
@@ -94,7 +96,7 @@ let waTransport;
     return;
   }
   window.waBootRecovery?.ready();
-  localStorage.setItem(pin,'1');
+  safeSet(pin,'1');
   const parentPane=window.frameElement?.waPane&&window.parent.waPrivatePane;
   if(parentPane?.id===id){launch(parentPane.transport);return}
   document.title='Work Anywhere';

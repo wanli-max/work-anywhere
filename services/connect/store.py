@@ -46,8 +46,17 @@ class Store:
                 db.execute('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1')
 
     @contextmanager
+    def _read(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+        finally:
+            db.close()
+
+    @contextmanager
     def transaction(self):
-        db = sqlite3.connect(self.path, isolation_level=None)
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -57,7 +66,7 @@ class Store:
             db.close()
 
     def user(self, email):
-        with self.transaction() as db:
+        with self._read() as db:
             return db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
 
     def verified(self, email):
@@ -134,7 +143,7 @@ class Store:
     def browser(self, token):
         if not token:
             return None
-        with self.transaction() as db:
+        with self._read() as db:
             return db.execute("""SELECT id,email,email_verified FROM users JOIN sessions ON uid=id
                               WHERE sha=? AND expires>?""", (digest(token), time.time())).fetchone()
 
@@ -181,7 +190,7 @@ class Store:
         raise web.HTTPBadRequest(text='绑定码不正确，请核对设备终端显示的数字')
 
     def state(self, uid):
-        with self.transaction() as db:
+        with self._read() as db:
             devices = db.execute("""SELECT id,label,agents,seen,
                                  id IN (SELECT device FROM encrypted_devices) AS encrypted
                                  FROM devices WHERE uid=? ORDER BY rowid""", (uid,))
@@ -192,7 +201,7 @@ class Store:
         return listing, dict(dict(pending), agents=json.loads(pending['agents'] or '[]')) if pending else None
 
     def authorize(self, key):
-        with self.transaction() as db:
+        with self._read() as db:
             row = db.execute("SELECT id,uid FROM devices WHERE sha=?", (digest(key),)).fetchone()
             if row:
                 return dict(row)
@@ -203,10 +212,12 @@ class Store:
 
     def encrypted(self, device, enable=False):
         # Sticky across disconnects, portal restarts and accidental client downgrades.
+        if not enable:
+            with self._read() as db:
+                return bool(db.execute("SELECT 1 FROM encrypted_devices WHERE device=?", (device,)).fetchone())
         with self.transaction() as db:
-            if enable:
-                db.execute("INSERT OR IGNORE INTO encrypted_devices VALUES(?)", (device,))
-            return bool(db.execute("SELECT 1 FROM encrypted_devices WHERE device=?", (device,)).fetchone())
+            db.execute("INSERT OR IGNORE INTO encrypted_devices VALUES(?)", (device,))
+            return True
 
     def touch(self, device, agents=None):
         with self.transaction() as db:
@@ -214,7 +225,7 @@ class Store:
                        (int(time.time()), json.dumps(agents) if agents else None, device))
 
     def owned(self, uid, device):
-        with self.transaction() as db:
+        with self._read() as db:
             row = db.execute("SELECT label FROM devices WHERE uid=? AND id=?", (uid, device)).fetchone()
             if not row:
                 raise web.HTTPNotFound(text='设备不存在或已解绑')

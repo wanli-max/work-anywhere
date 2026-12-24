@@ -8,6 +8,7 @@ strictly tracked in SQLite:
   - Hosts NEVER see guest-created threads or guest sandbox folders in their own list
     or push notifications.
 """
+import hashlib
 import json
 import os
 import re
@@ -24,8 +25,13 @@ SHARED_MACHINE_PREFIX = "team-"
 
 
 def _safe_slug(name: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (name or "").strip()).strip("-._")
-    return (slug[:32] or "guest").lower()
+    raw = (name or "").strip()
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-._").lower()
+    if raw and raw.isascii() and slug:
+        return slug[:32]
+    suffix = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    base = (slug[:23] or "guest").strip("-._") or "guest"
+    return f"{base}-{suffix}"
 
 
 def sandbox_project_name(guest_user: str) -> str:
@@ -46,6 +52,33 @@ def is_guest_sandbox_project(project_name: str, sandbox: str) -> bool:
     if not project_name or not sandbox:
         return False
     return project_name == sandbox or project_name.startswith(sandbox + "-")
+
+
+def is_exclusive_guest_sandbox_project(
+    project_name: str,
+    sandbox: str,
+    guest_user: str,
+    host_user: str,
+    known_users: dict | set | list | None = None,
+) -> bool:
+    """Prevent prefix collisions (e.g. `chen` matching `wa-team-chen-feng` belonging to user `chen-feng`)."""
+    if not is_guest_sandbox_project(project_name, sandbox):
+        return False
+    if project_name == sandbox:
+        return True
+    if known_users is None:
+        from inbox import _known_users
+        known_users = _known_users()
+    low_name = project_name.casefold()
+    low_sandbox = sandbox.casefold()
+    for other in known_users:
+        if other in (guest_user, host_user):
+            continue
+        other_sandbox = sandbox_project_name(other).casefold()
+        if other_sandbox != low_sandbox and is_guest_sandbox_project(low_name, other_sandbox):
+            if len(other_sandbox) >= len(low_sandbox):
+                return False
+    return True
 
 
 def display_guest_project_name(project_name: str, sandbox: str) -> str:
@@ -82,6 +115,10 @@ class TeamShareStore:
         conn.row_factory = sqlite3.Row
         try:
             if not self._ready:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.Error:
+                    pass
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS team_shares (
@@ -113,12 +150,16 @@ class TeamShareStore:
                         share_id TEXT NOT NULL,
                         guest_user TEXT NOT NULL,
                         thread_id TEXT NOT NULL DEFAULT '',
-                        created_at INTEGER NOT NULL
+                        created_at INTEGER NOT NULL,
+                        provider TEXT NOT NULL DEFAULT ''
                     );
                     CREATE INDEX IF NOT EXISTS idx_team_jobs_guest
                         ON team_jobs(guest_user, share_id);
                     """
                 )
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(team_jobs)").fetchall()}
+                if "provider" not in cols:
+                    conn.execute("ALTER TABLE team_jobs ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
                 try:
                     os.chmod(self.path, 0o600)
                 except OSError:
@@ -318,16 +359,24 @@ class TeamShareStore:
                 return True
         return False
 
-    def record_job(self, job_id: str, share: dict, thread_id: str = "", guest_user: str | None = None) -> None:
+    def record_job(
+        self,
+        job_id: str,
+        share: dict,
+        thread_id: str = "",
+        guest_user: str | None = None,
+        provider: str = "",
+    ) -> None:
         if not job_id or not isinstance(job_id, str):
             return
         actual_guest = guest_user or share["guest_user"]
+        clean_provider = provider if provider in VALID_PROVIDERS else ""
         now = int(time.time())
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO team_jobs (job_id, share_id, guest_user, thread_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (job_id, share["id"], actual_guest, thread_id or "", now),
+                "INSERT OR REPLACE INTO team_jobs (job_id, share_id, guest_user, thread_id, created_at, provider) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (job_id, share["id"], actual_guest, thread_id or "", now, clean_provider),
             )
             # Prune old job records (>7 days)
             conn.execute("DELETE FROM team_jobs WHERE created_at < ?", (now - 7 * 86400,))
@@ -367,15 +416,30 @@ class TeamShareStore:
                 conn.execute('INSERT INTO team_threads VALUES(?,?,?,?,?,?,?)',
                     (thread_id, share['id'], share['host_user'], share['host_machine'], guest_user, actual_provider, now))
             if job:
-                conn.execute('UPDATE team_jobs SET thread_id=? WHERE job_id=?', (thread_id or '', job_id))
+                conn.execute('UPDATE team_jobs SET thread_id=?, provider=? WHERE job_id=?', (thread_id or '', actual_provider or '', job_id))
             else:
-                conn.execute('INSERT INTO team_jobs VALUES(?,?,?,?,?)', (job_id, share['id'], guest_user, thread_id or '', now))
+                conn.execute('INSERT INTO team_jobs (job_id, share_id, guest_user, thread_id, created_at, provider) VALUES(?,?,?,?,?,?)',
+                             (job_id, share['id'], guest_user, thread_id or '', now, actual_provider or ''))
 
     def thread_provider(self, guest_user, share_id, thread_id):
         with self._lock, self._connect() as conn:
             row = conn.execute('SELECT provider FROM team_threads WHERE thread_id=? AND share_id=? AND guest_user=?',
                                (thread_id, share_id, guest_user)).fetchone()
         return row['provider'] if row else None
+
+    def job_provider(self, guest_user, share_id, job_id):
+        with self._lock, self._connect() as conn:
+            row = conn.execute('SELECT provider, thread_id FROM team_jobs WHERE job_id=? AND share_id=? AND guest_user=?',
+                               (job_id, share_id, guest_user)).fetchone()
+            if not row:
+                return None
+            if row['provider']:
+                return row['provider']
+            if row['thread_id']:
+                trow = conn.execute('SELECT provider FROM team_threads WHERE thread_id=? AND share_id=? AND guest_user=?',
+                                    (row['thread_id'], share_id, guest_user)).fetchone()
+                return trow['provider'] if trow else None
+        return None
 
     def job_thread(self, guest_user, share_id, job_id):
         with self._lock, self._connect() as conn:

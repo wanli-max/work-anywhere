@@ -192,6 +192,15 @@ class Runtime:
             if _line(stream) != 'commit':
                 raise ValueError('Update cancelled')
             self.hashes = target
+            try:
+                old_ns = previous.get('native_sessions')
+                new_ns = self.current.get('native_sessions')
+                if old_ns is not None and old_ns is not new_ns:
+                    cache = getattr(old_ns, 'HISTORY_CACHE', None)
+                    if cache is not None and hasattr(cache, 'clear'):
+                        cache.clear()
+            except Exception:
+                pass
         except BaseException:
             with lock:
                 self.current = previous

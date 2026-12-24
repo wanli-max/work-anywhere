@@ -52,18 +52,19 @@ def private_directory(path):
         raise UpdateError('更新目录必须由当前用户独占，未修改现有程序')
 
 
-def write(path, data, mode=0o600):
+def write(path, data, mode=0o600, durable=True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         tmp = Path(stream.name)
         stream.write(data)
         stream.flush()
-        os.fsync(stream.fileno())
+        if durable:
+            os.fsync(stream.fileno())
     try:
         tmp.chmod(mode)
         os.replace(tmp, path)
-        if os.name != 'nt':
+        if durable and os.name != 'nt':
             fd = os.open(path.parent, os.O_RDONLY)
             try: os.fsync(fd)
             finally: os.close(fd)
@@ -71,8 +72,8 @@ def write(path, data, mode=0o600):
         tmp.unlink(missing_ok=True)
 
 
-def write_json(path, data):
-    write(path, json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
+def write_json(path, data, durable=True):
+    write(path, json.dumps(data, ensure_ascii=False, sort_keys=True).encode(), durable=durable)
 
 
 @contextmanager
