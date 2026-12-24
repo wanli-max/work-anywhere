@@ -5264,7 +5264,7 @@ const uiText = initLanguage({
     try{
       localStorage.setItem('workanywhere-workspace-provider',data.provider||'codex');
       localStorage.setItem('workanywhere-desktop-ui',data.desktop_ui?'1':'');
-      const payload=JSON.stringify({cacheUser:accountPreferencesUser,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
+      const payload=JSON.stringify({cacheUser:accountPreferencesUser,machine:data.machine,machines:data.machines,image_paste:data.image_paste,file_attachments:data.file_attachments,attachment_schema:data.attachment_schema,image_delivery:data.image_delivery,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
       if(payload.length<=131072)localStorage.setItem(machineKey('workanywhere-swr-projects'),payload);
     }catch{}
   }
@@ -9163,7 +9163,7 @@ const uiText = initLanguage({
             const st=activityStateFor(id);
             machineNotes.set(id,{running:tagged.reduce((c,p)=>c+p.threads.filter(isRunning).length,0),unread:Object.keys(st.unread).length});
             try{
-              const payload=JSON.stringify({cacheUser:accountPreferencesUser,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
+              const payload=JSON.stringify({cacheUser:accountPreferencesUser,machine:data.machine,machines:data.machines,image_paste:data.image_paste,file_attachments:data.file_attachments,attachment_schema:data.attachment_schema,image_delivery:data.image_delivery,provider:data.provider,desktop_ui:data.desktop_ui,can_manage_projects:data.can_manage_projects,can_create_team_project:data.can_create_team_project,shared:data.shared,device:data.device,providers:data.providers,projects:data.projects,archived_projects:[...archivedProjects],pinned_threads:[...pinnedThreads],pinned_projects:[...pinnedProjects]});
               if(payload.length<=131072)localStorage.setItem(machineKey('workanywhere-swr-projects',id),payload);
             }catch{}
             if(id===currentMachine||!primaryData)primaryData=data;
