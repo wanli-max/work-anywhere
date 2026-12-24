@@ -2987,9 +2987,13 @@ function initLanguage(labels) {
   const key = 'wa-ui-language';
   let language;
   try { language = localStorage.getItem(key) } catch {}
-  const index = ['en', 'ja'].indexOf(language);
+  let index = ['en', 'ja'].indexOf(language);
   if (index < 0) language = 'zh-CN';
   document.documentElement.lang = language;
+  const origText = new WeakMap();
+  const origAttrs = new WeakMap();
+  const attrNames = ['aria-label','aria-description','placeholder','title','label','alt'];
+  const userContentSelector = '#messages,#live,.bubble,.markdown,#threadTitle,#threadProject,.project-name,.thread-title,.thread-project,.thread-device,.file-preview-body,.inbox-detail-body,.inbox-item-preview,.feishu-doc-body,.feishu-item-title,.feishu-item-body,.goal-objective,[translate=no]';
   function translate(text) {
     if (index < 0 || typeof text !== 'string') return text;
     const source = text.trim();
@@ -3001,23 +3005,44 @@ function initLanguage(labels) {
     return (before && label.startsWith(' ') ? before.trimEnd() : before) + label +
       (after && label.endsWith(' ') ? after.trimStart() : after);
   }
-  function apply(root) {
+  function apply(root, live = false) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const node = walker.currentNode;
       if (node.nodeType === Node.TEXT_NODE) {
-        if (node.parentElement?.matches('style,script,code,pre,textarea,[translate=no]')) continue;
-        const text = translate(node.data);
+        const parent = node.parentElement;
+        if (parent?.matches('style,script,code,pre,textarea,[translate=no]')) continue;
+        if (live && parent?.closest?.(userContentSelector)) continue;
+        let base = origText.get(node);
+        if (base === undefined) {
+          if (live || !Object.hasOwn(labels, node.data.trim())) continue;
+          base = node.data;
+          origText.set(node, base);
+        }
+        const text = translate(base);
         if (node.data !== text) node.data = text;
       } else {
-        for (const attr of ['aria-label','aria-description','placeholder','title','label','alt']) {
-          if (node.hasAttribute(attr)) node.setAttribute(attr, translate(node.getAttribute(attr)));
+        if (live && node.closest?.(userContentSelector)) continue;
+        let saved = origAttrs.get(node);
+        for (const attr of attrNames) {
+          if (!node.hasAttribute(attr)) continue;
+          let base = saved?.get(attr);
+          if (base === undefined) {
+            if (live) continue;
+            const current = node.getAttribute(attr);
+            if (!Object.hasOwn(labels, current.trim())) continue;
+            base = current;
+            if (!saved) { saved = new Map(); origAttrs.set(node, saved); }
+            saved.set(attr, base);
+          }
+          const next = translate(base);
+          if (node.getAttribute(attr) !== next) node.setAttribute(attr, next);
         }
-        if (node.tagName === 'TEMPLATE') apply(node.content);
+        if (node.tagName === 'TEMPLATE') apply(node.content, live);
       }
     }
   }
-  if (index >= 0) apply(document);
+  apply(document);
   const select = document.getElementById('uiLanguage');
   if (select) {
     select.value = language;
@@ -3040,6 +3065,16 @@ function initLanguage(labels) {
       location.reload();
     };
   }
+  translate.setLanguage = next => {
+    const normalized = ['en', 'ja'].includes(next) ? next : 'zh-CN';
+    if (select) select.value = normalized;
+    if (normalized === language) return false;
+    language = normalized;
+    index = ['en', 'ja'].indexOf(language);
+    document.documentElement.lang = language;
+    apply(document, true);
+    return true;
+  };
   translate.format = (source, values) => translate(source).replace(/[{](\w+)[}]/g,
     (token, name) => Object.hasOwn(values, name) ? String(values[name]) : token);
   translate.applyLabels = apply;
@@ -5780,7 +5815,7 @@ const uiText = initLanguage({
     for(const button of bar.children)button.setAttribute('aria-pressed',String(selectedProviders.has(button.dataset.provider)));
     configureProvider({provider:selectedThread?selectedThread.provider:(workspaceProvider==='multi'?activeProvider:workspaceProvider)});
   }
-  function applyProviderChoices(choices){
+  function applyProviderChoices(choices,sync=true){
     const filter=providerFilter();
     providerFallback=null;
     activeProvider=choices[0];
@@ -5793,17 +5828,45 @@ const uiText = initLanguage({
     projectFingerprint='';
     syncProviderFilter();
     renderSidebar();refreshNewProjects();refreshModelPicker();
+    if(sync&&filter.mode==='multi'&&filter.choices.length){
+      queuePreference('selectedAgents',filter.choices.join(','));
+      if(filter.choices.length>1&&accountPreferences?.providerMode!=='multi')queuePreference('providerMode','multi');
+    }
   }
-  function applyProviderMode(mode,sync=true){
+  function applyProviderMode(mode,sync=true,syncedChoices=null){
     if(mode!=='single'&&mode!=='multi')return;
     const filter=providerFilter(),changed=mode!==filter.mode;
     if(mode==='single'&&!filter.choices.length)filter.choices=[...selectedProviders];
     cliFilter.mode=mode;desktopFilter.mode=mode;
     try{navStorage.setItem(cliFilter.key+'-mode',mode);navStorage.setItem(desktopFilter.key+'-mode',mode)}catch{}
-    if(changed){
+    if(mode==='multi'&&Array.isArray(syncedChoices)&&syncedChoices.length){
+      const next=[...new Set(syncedChoices)];
+      const same=next.length===filter.choices.length&&next.every((id,i)=>id===filter.choices[i]);
+      cliFilter.choices=[...next];desktopFilter.choices=[...next];
+      try{navStorage.setItem(cliFilter.key,JSON.stringify(next));navStorage.setItem(desktopFilter.key,JSON.stringify(next))}catch{}
+      if(changed||!same){
+        providerFallback=null;
+        activeProvider=next[0];
+        try{navStorage.setItem('workanywhere-provider',activeProvider)}catch{}
+        projectFingerprint='';
+        syncProviderFilter();
+        renderSidebar();refreshNewProjects();refreshModelPicker();
+      }else{
+        for(const input of $('providerModeOptions').querySelectorAll('input'))input.checked=input.value===mode;
+      }
+    }else if(changed){
       // Keep the open conversation and its draft even when it was the second tool picked.
       const current=selectedThread?.provider||selectedProject?.provider||activeProvider;
-      applyProviderChoices(mode==='multi'?[current,...filter.choices]:[current]);
+      if(mode==='multi'&&!sync&&filter.choices.length<=1){
+        // Remote multi-mode without explicit selectedAgents: never lock this device to one agent.
+        cliFilter.choices=[];desktopFilter.choices=[];
+        try{navStorage.removeItem(cliFilter.key);navStorage.removeItem(desktopFilter.key)}catch{}
+        projectFingerprint='';
+        syncProviderFilter();
+        renderSidebar();refreshNewProjects();refreshModelPicker();
+      }else{
+        applyProviderChoices(mode==='multi'?[current,...filter.choices]:[current],sync);
+      }
     }else{
       for(const input of $('providerModeOptions').querySelectorAll('input'))input.checked=input.value===mode;
     }
@@ -5837,10 +5900,16 @@ const uiText = initLanguage({
     }catch{}
     const revealedList=Array.isArray(revealed)?revealed:(revealed?[revealed]:[]);
     const filter=providerFilter();
-    if(revealedList.length&&filter.mode==='multi'&&filter.choices.length){
-      const added=revealedList.filter(id=>!filter.choices.includes(id));
-      if(added.length){
-        filter.choices=[...new Set([...filter.choices,...added])];
+    let choicesUpdated=false;
+    if(filter.mode==='multi'&&filter.choices.length){
+      let nextChoices=filter.choices.filter(id=>!hiddenProviders.has(id));
+      if(revealedList.length){
+        const added=revealedList.filter(id=>!nextChoices.includes(id));
+        if(added.length)nextChoices=[...new Set([...nextChoices,...added])];
+      }
+      if(nextChoices.length&&nextChoices.join(',')!==filter.choices.join(',')){
+        filter.choices=nextChoices;
+        choicesUpdated=true;
         try{navStorage.setItem(filter.key,JSON.stringify(filter.choices))}catch{}
       }
     }
@@ -5856,6 +5925,7 @@ const uiText = initLanguage({
     if(sync){
       const enabled=allProviders.filter(id=>!hiddenProviders.has(id));
       queuePreference('visibleAgents',enabled.length===allProviders.length?'':enabled.join(','));
+      if(choicesUpdated)queuePreference('selectedAgents',filter.choices.join(','));
     }
   }
   $('visibleAgentsOptions').onchange=event=>{
@@ -5898,6 +5968,7 @@ const uiText = initLanguage({
     if(multiMachine()&&!oneMachineAtATime()&&!machinesSelectionInitialized&&!selectedMachines.size){
       selectedMachines=new Set(machines.map(m=>m.id));
     }
+    if(multiMachine()&&!oneMachineAtATime()&&syncedSelectedMachines?.length)applySyncedMachines();
     projectDeviceLabel=single?primary.device||'':primary.device||projectDeviceLabel||'';
     syncNewManageProjects();
     const bar=$('providerSwitch');bar.classList.remove('hidden');
@@ -6794,7 +6865,7 @@ const uiText = initLanguage({
   let machines=[],currentMachine='',machineEpoch=0;const machineRequests=new Set(),machineNotes=new Map(),machinePayloads=new Map(),machineActivities=new Map();
   const machineIdentityLabels=new Map(),machineDeviceLabels=new Map();
   const offlineThreshold=3,machineFailures=new Map();
-  let selectedMachines=new Set(),machinesSelectionInitialized=false;
+  let selectedMachines=new Set(),machinesSelectionInitialized=false,syncedSelectedMachines=null;
   // A guest device may require a desktop task payload even in a single-machine CLI workspace.
   // Only the user's own catalog determines how the device buttons and Agent filters behave.
   let singleDeviceMode=null;
@@ -6847,6 +6918,31 @@ const uiText = initLanguage({
   function machineShown(id){return oneMachineAtATime()?id===currentMachine:selectedMachines.has(id)}
   function saveSelectedMachines(){
     try{if(multiMachine()&&selectedMachines.size)navStorage.setItem('workanywhere-selected-machines',JSON.stringify([...selectedMachines]))}catch{}
+  }
+  function applySyncedMachines(){
+    if(paneHost||!syncedSelectedMachines?.length||!multiMachine()||oneMachineAtATime())return false;
+    const valid=syncedSelectedMachines.filter(id=>machines.some(m=>m.id===id));
+    if(!valid.length)return false;
+    const same=valid.length===selectedMachines.size&&valid.every(id=>selectedMachines.has(id));
+    if(same)return false;
+    const added=valid.filter(id=>!selectedMachines.has(id));
+    selectedMachines=new Set(valid);
+    machinesSelectionInitialized=true;
+    saveSelectedMachines();
+    for(const id of added){
+      if(!machinePayloads.has(id)){
+        try{
+          const saved=readWorkspaceCache(id);
+          if(Array.isArray(saved?.projects))machinePayloads.set(id,{data:saved,projects:tagMachineProjects(id,saved),offline:false,cached:true});
+        }catch{}
+      }
+    }
+    if(!selectedMachines.has(currentMachine))activateThreadMachine(valid[0]);
+    rebuildMergedProjects();projectFingerprint='';workspaceFingerprint='';
+    configureWorkspace(machinePayloads.get(currentMachine)?.data||{});
+    renderMachineSwitch();renderSidebar();refreshNewProjects();refreshModelPicker();
+    if(added.some(id=>!machinePayloads.has(id)||machinePayloads.get(id).cached))queueSync({projects:true});
+    return true;
   }
   function normalizeSourceMachine(id){return id||(machines.length===1?machines[0].id:'')}
   function sourceMachineId(project,thread){return normalizeSourceMachine(thread?._sourceMachine??project?._sourceMachine??thread?._machine??project?._machine??currentMachine)}
@@ -7473,12 +7569,36 @@ const uiText = initLanguage({
   }
   const effortChoices=readActivity('workanywhere-thinking');
   function effortKey(){return machineKey('thinking:'+selectedThread?.id+':'+$('modelSelect').value)}
+  function thinkingPrefKey(provider,modelId){
+    if(!provider||!modelId||modelId==='default')return '';
+    const key='thinking:'+provider+':'+modelId;
+    return validPreference(key,'low')?key:'';
+  }
+  function syncedThinking(provider,modelId){
+    const key=thinkingPrefKey(provider,modelId);
+    return key&&typeof accountPreferences?.[key]==='string'?accountPreferences[key]:'';
+  }
+  function clearChangedThinkingOverrides(previous,next){
+    let dirty=false;
+    for(const key of Object.keys({...previous,...next})){
+      if(!key.startsWith('thinking:')||previous?.[key]===next?.[key])continue;
+      const rest=key.slice('thinking:'.length),sep=rest.indexOf(':');
+      if(sep<1)continue;
+      const suffix=':'+rest.slice(sep+1);
+      for(const localKey of Object.keys(effortChoices)){
+        if(localKey.endsWith(suffix)){delete effortChoices[localKey];dirty=true}
+      }
+    }
+    if(dirty)try{localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices))}catch{}
+  }
   function renderEfforts(){
+    const provider=selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider);
     const model=(modelList||[]).find(m=>m.id===$('modelSelect').value&&(!m.provider||m.provider===selectedThread?.provider)),efforts=model?.reasoning_efforts||[],select=$('effortSelect');
     $('effortControls').hidden=!efforts.length;select.replaceChildren();
     const names={none:uiText('无'),minimal:uiText('最低'),low:uiText('低'),medium:uiText('中'),high:uiText('高'),xhigh:uiText('很高'),max:uiText('最高'),ultra:'Ultra'};
     for(const effort of efforts)select.add(new Option(names[effort]||effort,effort));
-    select.value=efforts.includes(effortChoices[effortKey()])?effortChoices[effortKey()]:(efforts.includes(model?.default_effort)?model.default_effort:efforts[0]||'');
+    const saved=effortChoices[effortKey()]||syncedThinking(provider,$('modelSelect').value);
+    select.value=efforts.includes(saved)?saved:(efforts.includes(model?.default_effort)?model.default_effort:efforts[0]||'');
     const buttons=$('effortButtons');buttons.replaceChildren();
     for(const effort of efforts){
       const button=document.createElement('button');button.type='button';button.textContent=effort?({xhigh:'XHigh',ultra:'Ultra'}[effort]||effort[0].toUpperCase()+effort.slice(1)):'';
@@ -7491,13 +7611,18 @@ const uiText = initLanguage({
       buttons.append(button);
     }
   }
-  $('effortSelect').onchange=()=>{effortChoices[effortKey()]=$('effortSelect').value;try{localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices))}catch{}};
+  $('effortSelect').onchange=()=>{
+    effortChoices[effortKey()]=$('effortSelect').value;
+    try{localStorage.setItem('workanywhere-thinking',JSON.stringify(effortChoices))}catch{}
+    const provider=selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider),tKey=thinkingPrefKey(provider,$('modelSelect').value);
+    if(tKey&&$('effortSelect').value)queuePreference(tKey,$('effortSelect').value);
+  };
   function thinkingPayload(request){
     const machine=request.source?.machine??currentMachine;
     const target=request.kind==='new'?projects.find(p=>p.id===request.projectId&&(p._machine??currentMachine)===machine)||projects.find(p=>p.id===request.projectId):findThread(request.threadId,machine)?.thread;
     const provider=request.provider||target?.provider;
     const model=modelsForTool(provider,machine).find(m=>m.id===(request.model||target?.model));
-    const saved=effortChoices[machineKey('thinking:'+request.threadId+':'+model?.id,machine)];
+    const saved=effortChoices[machineKey('thinking:'+request.threadId+':'+model?.id,machine)]||syncedThinking(provider,model?.id);
     const value=model?.reasoning_efforts?.includes(saved)?saved:(model?.default_effort||model?.reasoning_efforts?.[0]);
     return model?.reasoning_efforts?.includes(value)?{thinking:value}:{};
   }
@@ -7551,7 +7676,7 @@ const uiText = initLanguage({
   // 权限 (CLI workspaces): how freely a web turn may act. An existing session: this browser's choice for it, else the mode
   // it last ran with, else full access (what the computer assumes); the last choice made is the default for new sessions
   // only. Gemini cannot ask the web, so its sessions always run with full access.
-  const permissionModes=[['full',uiText('完全放权'),uiText('直接执行，不问')],['auto',uiText('自动审核'),uiText('常规操作自动放行，有风险的问你')],['edits',uiText('自动接受改文件'),uiText('改文件不问，跑命令要问')],['ask',uiText('每步需批准'),uiText('写文件、跑命令都先问你')]];
+  const permissionModes=[['full','完全放权','直接执行，不问'],['auto','自动审核','常规操作自动放行，有风险的问你'],['edits','自动接受改文件','改文件不问，跑命令要问'],['ask','每步需批准','写文件、跑命令都先问你']];
   const permissionChoices=readActivity('workanywhere-permissions');
   function permissionTool(){return selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider)}
   function currentPermission(thread=selectedThread){
@@ -7564,7 +7689,7 @@ const uiText = initLanguage({
     return currentPermission(thread)!==(thread.permission||'full');
   }
   function syncPermissionIcon(){
-    const mode=currentPermission(),name=permissionModes.find(([id])=>id===mode)[1];
+    const mode=currentPermission(),name=uiText(permissionModes.find(([id])=>id===mode)[1]);
     $('permissionIcon').classList.toggle('hidden',!cliBridge()||localCodex()||mode==='full');
     $('permissionIcon').setAttribute('aria-label',uiText('权限：')+name);
   }
@@ -7579,7 +7704,7 @@ const uiText = initLanguage({
     options.append(...permissionModes.map(([id,label,hint])=>{
       const item=document.createElement('button');item.type='button';item.tabIndex=-1;item.setAttribute('role','menuitemradio');item.dataset.permission=id;
       item.setAttribute('aria-checked',String(id===mode));item.disabled=gemini&&id!=='full';
-      const text=document.createElement('span'),small=document.createElement('small');text.className='permission-name';text.textContent=label;small.textContent=hint;item.append(text,small);return item;
+      const text=document.createElement('span'),small=document.createElement('small');text.className='permission-name';text.textContent=uiText(label);small.textContent=uiText(hint);item.append(text,small);return item;
     }));
     container.replaceChildren(title,options);
     if(gemini){const note=document.createElement('div');note.id=noteId;note.className='permission-note';note.textContent=uiText('Gemini 不支持批准，始终完全放权');container.append(note)}
@@ -7589,18 +7714,20 @@ const uiText = initLanguage({
     permissionChoices.default=mode;
     try{localStorage.setItem('workanywhere-permissions',JSON.stringify(permissionChoices))}catch{}
     renderPermission();renderQuickPermission();
+    queuePreference('defaultPermission',mode);
   }
   function chooseDefaultPermission(mode){
     permissionChoices.default=mode;
     try{localStorage.setItem('workanywhere-permissions',JSON.stringify(permissionChoices))}catch{}
     renderPermission();renderQuickPermission();
+    queuePreference('defaultPermission',mode);
   }
   function renderPermission(){
     syncPermissionIcon();
     fillPermissionMenu($('permissionMenu'),'',permissionTool()==='gemini',currentPermission());
   }
   function renderQuickPermission(){
-    const provider=quickProvider(),gemini=provider==='gemini',mode=currentPermission({provider}),name=permissionModes.find(([id])=>id===mode)[1];
+    const provider=quickProvider(),gemini=provider==='gemini',mode=currentPermission({provider}),name=uiText(permissionModes.find(([id])=>id===mode)[1]);
     const icon=$('quickPermissionIcon');
     if(icon){icon.classList.toggle('hidden',!cliBridge()||mode==='full');icon.setAttribute('aria-label',uiText('权限：')+name)}
     fillPermissionMenu($('quickPermissionMenu'),'quick',gemini,mode);
@@ -7610,7 +7737,7 @@ const uiText = initLanguage({
   $('modelOptions').addEventListener('click',event=>{
     const item=event.target.closest('[role="menuitemradio"]');if(!item||hasSharedSettings())return;
     if(localCodex()&&!item.dataset.value){
-      sessionStorage.removeItem(nextWebKey());refreshModelPicker();closeModelMenu(true);return;
+      try{sessionStorage.removeItem(nextWebKey())}catch{}refreshModelPicker();closeModelMenu(true);return;
     }
     const select=$('modelSelect');if(localCodex()||select.value!==item.dataset.value){select.value=item.dataset.value;select.dispatchEvent(new Event('change'))}
     closeModelMenu(true);
@@ -8345,7 +8472,7 @@ const uiText = initLanguage({
     renderToolBadges();
   }
   let sessionSearchTimer=0;
-  $('sessionSearch').addEventListener('input',()=>{clearTimeout(sessionSearchTimer);sessionSearchTimer=setTimeout(()=>{renderSidebar();$('projects').scrollTop=0},120)});
+  $('sessionSearch').addEventListener('input',()=>{clearTimeout(sessionSearchTimer);if(!$('sessionSearch').value||projects.reduce((n,p)=>n+(p.threads?.length||0),0)<=150){renderSidebar();$('projects').scrollTop=0}else sessionSearchTimer=setTimeout(()=>{renderSidebar();$('projects').scrollTop=0},120)});
   // Archiving changes the page first and then tells the cloud; a failed request puts the group back.
   // Only the user's last change to a group settles it: an earlier answer still brings the cloud's other groups.
   let archiveTurn=0,archiveFailureTimer=null;const archiveTurns=new Map();
@@ -8840,6 +8967,7 @@ const uiText = initLanguage({
         currentMachine=selectedMachines.has(active)?active:[...selectedMachines][0];
         saveMachineChoice();syncCurrentActivityRef();
       }
+      if(syncedSelectedMachines?.length)applySyncedMachines();
     }
     renderMachineSwitch();
   }
@@ -8901,6 +9029,7 @@ const uiText = initLanguage({
       }
       selectedMachines.delete(id);
       saveSelectedMachines();
+      if(!paneHost&&multiMachine()&&!oneMachineAtATime())queuePreference('selectedMachines',[...selectedMachines].sort().join(','));
       if(selectedThread&&(selectedThread._machine??currentMachine)===id){
         const nextId=[...selectedMachines][0];
         useMachine(nextId);clearAttachedMentions();hideSlashMenu();renderGoalCard(null);resetChatPane();
@@ -8914,6 +9043,7 @@ const uiText = initLanguage({
     }
     selectedMachines.add(id);
     saveSelectedMachines();
+    if(!paneHost&&multiMachine()&&!oneMachineAtATime())queuePreference('selectedMachines',[...selectedMachines].sort().join(','));
     if(!machinePayloads.has(id)){
       try{
         const saved=readWorkspaceCache(id);
@@ -8923,7 +9053,9 @@ const uiText = initLanguage({
     rebuildMergedProjects();projectFingerprint='';workspaceFingerprint='';
     configureWorkspace(machinePayloads.get(currentMachine)?.data||{});
     renderMachineSwitch();renderSidebar();refreshNewProjects();
+    const toggleEpoch=machineEpoch;
     for(let i=0;i<50&&projectBusy;i++)await new Promise(resolve=>setTimeout(resolve,20));
+    if(toggleEpoch!==machineEpoch)return;
     await loadProjects(false);void loadCapabilities(false);
   }
   // Pressing another machine: the CLI workspace switches to it, the desktop workspace adds it to (or drops it from) the list.
@@ -8933,10 +9065,12 @@ const uiText = initLanguage({
     cancelRewrite();
     if(id===currentMachine||!machines.some(m=>m.id===id)||directBusy)return;
     enterMachine(id);clearAttachedMentions();hideSlashMenu();renderGoalCard(null);
+    const targetEpoch=machineEpoch;
     if(!projects.length){renderSidebar();$('projects').textContent=uiText.format('正在读取 {device} 的会话…',{device:machineLabel()})}
     renderMachineSwitch();setConnection(uiText('正在连接 ')+machineLabel()+'…','pending');
     // Aborted reads of the old machine settle within a moment; wait so their busy flags do not skip this load.
     for(let i=0;i<50&&(projectBusy||usageBusy||modelRequest);i++)await new Promise(resolve=>setTimeout(resolve,20));
+    if(targetEpoch!==machineEpoch)return;
     await loadProjects(false);void loadModels();void loadCapabilities(false);void pollOtherMachines();
   }
   function renderMachineSwitch(){
@@ -9097,7 +9231,7 @@ const uiText = initLanguage({
     if(!paneHost){void loadUsage(!background);void syncSidebar()}
     else if(!usageData&&!(paneBootstrap?.usage&&!paneBootReads.has('usage')&&paneHost.owns(paneBootstrap.user)))void loadUsage(false);
     projectBusy=true;
-    const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch;
+    const editRevision=projectEditRevision,namesVersion=machineNamesVersion,epoch=machineEpoch,owner=accountPreferencesUser;
     const pinRevision=pinTurn,projectPinRevision=projectPinTurn;
     const mergePins=list=>pinRevision===pinTurn&&applyPinned(list);
     const mergeProjectPinsRead=list=>projectPinRevision===projectPinTurn&&mergeProjectPins(list);
@@ -9109,7 +9243,7 @@ const uiText = initLanguage({
       let pendingMulti=ids.length;
       const results=await Promise.allSettled(ids.map(id=>readMachineProjects(id,single?'current':'selected').then(res=>{
         pendingMulti--;
-        if(!background&&!projects.length&&!single&&ids.length>1&&pendingMulti>0&&editRevision===projectEditRevision&&epoch===machineEpoch&&res?.data){
+        if(!background&&!projects.length&&!single&&ids.length>1&&pendingMulti>0&&editRevision===projectEditRevision&&epoch===machineEpoch&&(!owner||owner===accountPreferencesUser)&&res?.data){
           const d=res.data;
           if(namesVersion===machineNamesVersion&&Array.isArray(d.machines))adoptMachines(d.machines,d.machine);
           applyArchived(d.archived_projects);mergePins(d.pinned_threads);mergeProjectPinsRead(d.pinned_projects);
@@ -9133,7 +9267,8 @@ const uiText = initLanguage({
         const owner=results.find(r=>r.status==='fulfilled'&&r.value.id===currentMachine);
         if(owner)rememberDeviceMode(owner.value.data,owner.value.id);
       }
-      if(editRevision!==projectEditRevision){queueSync({projects:true});return}
+      if(owner&&owner!==accountPreferencesUser)return;
+      if(editRevision!==projectEditRevision||epoch!==machineEpoch){queueSync({projects:true});return}
       let changed;
       if(ids.length===1&&results[0].status==='fulfilled'&&cliData(results[0].value.data)){
         const data=results[0].value.data,next=data.projects||[];
@@ -9180,6 +9315,8 @@ const uiText = initLanguage({
         const afterIds=paneHost?[]:activeMachineIds().filter(id=>!ids.includes(id));
         if(afterIds.length){
           const extra=await Promise.allSettled(afterIds.map(id=>readMachineProjects(id,'selected')));
+          if(owner&&owner!==accountPreferencesUser)return;
+          if(epoch!==machineEpoch){queueSync({projects:true});return}
           for(let i=0;i<afterIds.length;i++){
             const id=afterIds[i],res=extra[i];
             if(res.status==='fulfilled'){
@@ -10408,22 +10545,47 @@ const uiText = initLanguage({
   };
 
   const preferenceChoices={theme:themeSettings,sendMode:['fast','confirm'],runningSend:['queued','steer'],fastDelivery:['queue','immediate']};
-  const optionalPreferenceChoices={providerMode:['','single','multi'],uiLanguage:['','zh-CN','en','ja']};
+  const optionalPreferenceChoices={providerMode:['','single','multi'],uiLanguage:['','zh-CN','en','ja'],defaultPermission:['','full','auto','edits','ask']};
+  const thinkingPreferenceValues=['','none','minimal','low','medium','high','xhigh','max','ultra'];
   function validVisibleAgentsPreference(value){
     if(typeof value!=='string')return false;
     if(value==='')return true;
     const parts=value.split(',');
     return parts.length>0&&parts.length===new Set(parts).size&&parts.every(id=>allProviders.includes(id));
   }
+  function validMachineListPreference(value){
+    if(typeof value!=='string')return false;
+    if(value==='')return true;
+    if(value.length>1024)return false;
+    const parts=value.split(',');
+    return parts.length>0&&parts.length<=50&&parts.length===new Set(parts).size&&parts.every(id=>/^[a-zA-Z0-9._~%!*()':/@-]{1,128}$/.test(id));
+  }
   function validPreference(name,value){
     if(name.startsWith('model:'))return /^model:(codex|gemini|claude):[a-zA-Z0-9._~%!*()'-]{0,192}$/.test(name)&&typeof value==='string'&&value.length<=160&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
-    if(name==='visibleAgents')return validVisibleAgentsPreference(value);
+    if(name.startsWith('thinking:'))return /^thinking:(codex|gemini|claude):[a-zA-Z0-9._~%!*()'/:@-]{1,160}$/.test(name)&&typeof value==='string'&&thinkingPreferenceValues.includes(value);
+    if(name==='visibleAgents'||name==='selectedAgents')return validVisibleAgentsPreference(value);
+    if(name==='selectedMachines')return validMachineListPreference(value);
     if(Object.hasOwn(optionalPreferenceChoices,name))return optionalPreferenceChoices[name].includes(value);
     return Object.hasOwn(preferenceChoices,name)&&preferenceChoices[name].includes(value);
   }
   function localPreferences(){
     const base={theme:document.documentElement.dataset.themeSetting||'gemini-light',sendMode:sendMode(),runningSend:runningSend(),fastDelivery:fastDelivery()};
     if(hiddenProviders.size){const enabled=allProviders.filter(id=>!hiddenProviders.has(id));if(enabled.length&&enabled.length<allProviders.length)base.visibleAgents=enabled.join(',')}
+    try{
+      const savedMode=navStorage.getItem(providerFilter().key+'-mode')||navStorage.getItem(cliFilter.key+'-mode')||navStorage.getItem(desktopFilter.key+'-mode');
+      if(savedMode==='single'||savedMode==='multi')base.providerMode=savedMode;
+      if(providerFilter().mode==='multi'&&providerFilter().choices.length){
+        const savedChoices=providerFilter().choices.join(',');
+        if(validVisibleAgentsPreference(savedChoices))base.selectedAgents=savedChoices;
+      }
+      const savedLang=localStorage.getItem('wa-ui-language');
+      if(['zh-CN','en','ja'].includes(savedLang))base.uiLanguage=savedLang;
+      if(machinesSelectionInitialized&&multiMachine()&&!oneMachineAtATime()&&selectedMachines.size){
+        const savedMachines=[...selectedMachines].sort().join(',');
+        if(validMachineListPreference(savedMachines))base.selectedMachines=savedMachines;
+      }
+      if(['auto','edits','ask'].includes(permissionChoices.default))base.defaultPermission=permissionChoices.default;
+    }catch{}
     return base;
   }
   function validPreferences(data){return typeof data?.user==='string'&&data.user.length>0&&Number.isInteger(data.revision)&&data.revision>=0&&Object.entries(preferenceChoices).every(([key,choices])=>choices.includes(data.settings?.[key]))}
@@ -10446,10 +10608,26 @@ const uiText = initLanguage({
       clearChangedOverrides(previous,settings);refreshModelPicker();
       if($('newDialog').open)fillNewModels();
     }
+    const thinkingChanged=Object.keys({...previous,...settings}).some(k=>k.startsWith('thinking:')&&previous?.[k]!==settings[k]);
+    if(thinkingChanged){
+      clearChangedThinkingOverrides(previous,settings);
+      if(modelMenuOpen())renderEfforts();
+    }
     applyTheme(settings.theme,false);
     try{for(const [name,key] of Object.entries({theme:'workanywhere-theme',sendMode:sendModeKey,runningSend:runningSendKey,fastDelivery:fastDeliveryKey}))localStorage.setItem(key,settings[name]);localStorage.setItem('workanywhere-preferences-user',accountPreferencesUser)}catch{}
     for(const name of Object.keys(preferenceChoices))for(const input of $('settingsDialog').querySelectorAll('input[name="'+name+'"]'))input.checked=input.value===settings[name];
     $('fastDeliveryOptions').classList.toggle('hidden',settings.sendMode!=='fast');$('runningSendOptions').classList.toggle('hidden',settings.sendMode!=='fast');
+    const syncedAgents=typeof settings.selectedAgents==='string'&&settings.selectedAgents
+      ?settings.selectedAgents.split(',').filter(id=>allProviders.includes(id))
+      :null;
+    if(settings.providerMode==='single'||settings.providerMode==='multi'){
+      applyProviderMode(settings.providerMode,false,syncedAgents);
+    }else if(syncedAgents?.length&&(syncedAgents.length>1||providerFilter().mode==='multi')){
+      applyProviderMode('multi',false,syncedAgents);
+    }
+    if(settings.providerMode==='multi'&&!settings.selectedAgents&&!('selectedAgents' in pendingPreferences)&&!paneHost&&providerFilter().choices.length>1){
+      queuePreference('selectedAgents',providerFilter().choices.join(','));
+    }
     const desiredHidden=typeof settings.visibleAgents==='string'&&settings.visibleAgents
       ?new Set(allProviders.filter(id=>!settings.visibleAgents.split(',').includes(id)))
       :new Set();
@@ -10457,9 +10635,24 @@ const uiText = initLanguage({
       const revealed=allProviders.filter(id=>hiddenProviders.has(id)&&!desiredHidden.has(id));
       setHiddenProviders(desiredHidden,revealed,false);
     }
-    if(settings.providerMode==='single'||settings.providerMode==='multi')applyProviderMode(settings.providerMode,false);
+    if(typeof settings.selectedMachines==='string'&&settings.selectedMachines){
+      syncedSelectedMachines=settings.selectedMachines.split(',').filter(Boolean);
+      applySyncedMachines();
+    }else if(previous?.selectedMachines&&!settings.selectedMachines){
+      syncedSelectedMachines=null;
+    }
+    if(['full','auto','edits','ask'].includes(settings.defaultPermission)&&permissionChoices.default!==settings.defaultPermission){
+      permissionChoices.default=settings.defaultPermission;
+      try{localStorage.setItem('workanywhere-permissions',JSON.stringify(permissionChoices))}catch{}
+      renderPermission();renderQuickPermission();
+    }
     if(['zh-CN','en','ja'].includes(settings.uiLanguage)){
       try{localStorage.setItem('wa-ui-language',settings.uiLanguage)}catch{}
+      if(uiText.setLanguage?.(settings.uiLanguage)){
+        syncProviderFilter();renderSidebar();renderMachineSwitch();refreshModelPicker();renderPermission();renderQuickPermission();
+        if($('settingsDialog').open){renderModelDefaults();renderMachineNames(currentMachine,true)}
+        syncPaneAppearance();
+      }
     }
     if(previousMode!==settings.sendMode)cancelRewrite();refreshDraftTool();refreshComposerMode();refreshHint();
   }
@@ -10477,9 +10670,15 @@ const uiText = initLanguage({
         closeFilePreview();
         if(!paneHost){
           disposeSplit();splitThread=null;splitMachine='';
-          sessionStorage.removeItem('workanywhere-split-thread');setSplitOpen(false);
+          try{sessionStorage.removeItem('workanywhere-split-thread')}catch{}
+          setSplitOpen(false);
         }
         pendingPin.clear();pinnedThreads.clear();pinTurn++;pendingProjectPin.clear();pinnedProjects=[];projectPinTurn++;failedSends.clear();showListFailure(null,'');
+        threadCache.clear();machinePayloads.clear();machineNotes.clear();machineActivities.clear();machineFailures.clear();
+        machineModels.clear();machineModelsReadAt.clear();machineModelReqs.clear();archivedProjects.clear();pendingArchive.clear();
+        modelList=null;modelsReadAt=0;usageData=null;usageFailure=null;syncedSelectedMachines=null;
+        for(const k of Object.keys(permissionChoices))delete permissionChoices[k];
+        for(const k of Object.keys(effortChoices))delete effortChoices[k];
         accountPreferences=null;
       }
       if(previousAttachmentUser&&previousAttachmentUser!==data.user)resetSidebar();
@@ -10536,7 +10735,8 @@ const uiText = initLanguage({
   function queuePreference(name,value){
     if(!validPreference(name,value))return;
     if(name.startsWith('model:'))clearChangedOverrides(accountPreferences,{...accountPreferences,[name]:value});
-    accountPreferences={...accountPreferences,...localPreferences(),[name]:value};pendingPreferences[name]=value;persistPendingPreferences();
+    if(name.startsWith('thinking:'))clearChangedThinkingOverrides(accountPreferences,{...accountPreferences,[name]:value});
+    accountPreferences={...(accountPreferences||localPreferences()),[name]:value};pendingPreferences[name]=value;persistPendingPreferences();
     $('preferenceSyncStatus').textContent=uiText('正在同步…');void syncAccountPreferences();
   }
   window.queueUiLanguagePreference=lang=>{
@@ -10546,7 +10746,7 @@ const uiText = initLanguage({
   $('settingsDialog').addEventListener('change',event=>{if(event.target.checked&&preferenceChoices[event.target.name])queuePreference(event.target.name,event.target.value)});
   if(!paneHost){
     window.addEventListener('focus',()=>void syncAccountPreferences());
-    setInterval(()=>{if(!document.hidden&&($('settingsDialog')?.open||Object.keys(pendingPreferences).length||Date.now()-(window._lastBgPref||0)>=60000)){window._lastBgPref=Date.now();void syncAccountPreferences()}},10000);
+    setInterval(()=>{if(!document.hidden&&($('settingsDialog')?.open||Object.keys(pendingPreferences).length||Date.now()-(window._lastBgPref||0)>=15000)){window._lastBgPref=Date.now();void syncAccountPreferences()}},5000);
   }
 
   $('runningSummary').onclick=()=>showActivityPopup();
@@ -11957,7 +12157,7 @@ const uiText = initLanguage({
       if(sessionStorage.getItem(request.webKey)===request.model){
         const m=request.source?.machine??currentMachine;
         if(request.provider&&request.threadId&&webModel(request.provider,m))setManualModel(request.provider,m,request.threadId,request.model);
-        sessionStorage.removeItem(request.webKey);queueMicrotask(refreshModelPicker);
+        try{sessionStorage.removeItem(request.webKey)}catch{}queueMicrotask(refreshModelPicker);
       }
     }catch{}
     if(request.kind==='new'&&data?.thread_id&&request.provider&&request.model){
@@ -12049,8 +12249,12 @@ const uiText = initLanguage({
     }finally{
       // The local writer may change before the bridge sees the request.
       // Restore an unacknowledged draft without replacing new text or changing threads.
-      if(!data&&request._draftClearedOnSubmit&&submissionCurrent(request)&&submittedEditor.value===''){
-        submittedEditor.value=request.source.editorText;resizeReply();refreshComposerMode();
+      if(!data&&request._draftClearedOnSubmit&&submissionCurrent(request)){
+        if(submittedEditor.value===''){
+          submittedEditor.value=request.source.editorText;resizeReply();refreshComposerMode();
+        }else if(submittedEditor.value!==request.source.editorText){
+          submittedEditor.value=request.source.editorText+'\n'+submittedEditor.value;resizeReply();refreshComposerMode();
+        }
       }
     }
     recordAcceptedSubmission(data,request);
@@ -15421,7 +15625,7 @@ const uiText = initLanguage({
         return structuredClone({target,user,preferences:accountPreferencesSnapshot,catalog:payload.data,history,models,usage});
       },
       openAvatarSettings,
-      appearance:()=>({theme:document.documentElement.dataset.theme,messageAvatar,business:document.documentElement.classList.contains('business-mode')}),
+      appearance:()=>({theme:document.documentElement.dataset.theme,messageAvatar,business:document.documentElement.classList.contains('business-mode'),language:document.documentElement.lang}),
       id:record.id,target:()=>record.target,drafts:closedThreadDrafts,
       activate:()=>setActivePane(record.id),toggleSidebar,
       bindMenu:button=>bindSplitToggle(button,record.id,frame),
@@ -15624,10 +15828,13 @@ const uiText = initLanguage({
     document.addEventListener('pointerdown',paneHost.activate,true);
     document.addEventListener('focusin',paneHost.activate);
     function syncAppearance(){
-      const {theme,business,messageAvatar:avatar}=paneHost.appearance();
+      const {theme,business,messageAvatar:avatar,language}=paneHost.appearance();
       paintMessageAvatar(avatar);
       if(document.documentElement.dataset.theme!==theme)applyTheme(theme,false);
       if(document.documentElement.classList.contains('business-mode')!==business)applyBusinessMode(business,false);
+      if(language&&uiText.setLanguage?.(language)){
+        refreshModelPicker();renderPermission();renderQuickPermission();refreshDraftTool();refreshComposerMode();refreshHint();
+      }
     }
     syncAppearance();
     paneHost.connect({

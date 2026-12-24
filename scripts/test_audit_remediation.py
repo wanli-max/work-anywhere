@@ -284,6 +284,31 @@ class AuditRemediationTests(unittest.TestCase):
             self.assertEqual(store.get('u1'), [])
             self.assertEqual(store.set('u1', 't1', True), ['t1'])
 
+    def test_gemini_transcript_records_cache_and_invalidation(self):
+        import os as _os
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'services/bridge'))
+        import native_sessions
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / 'transcript.jsonl'
+            line1 = json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'hello'}) + '\n'
+            transcript.write_text(line1, encoding='utf-8')
+            item = {'id': 'gem-cache-test'}
+            recs1, first1 = native_sessions._gemini_transcript_records(item, transcript)
+            self.assertEqual(first1, 0)
+            self.assertEqual(len(recs1), 1)
+            # Mutating returned dict must not corrupt cached copy
+            recs1[0]['text'] = 'mutated'
+            recs2, first2 = native_sessions._gemini_transcript_records(item, transcript)
+            self.assertEqual(first2, 0)
+            self.assertEqual(recs2[0]['text'], 'hello')
+            # Appending invalidates cache via size/mtime change
+            line2 = json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'world'}) + '\n'
+            transcript.write_text(line1 + line2, encoding='utf-8')
+            st = transcript.stat()
+            _os.utime(transcript, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            recs3, _ = native_sessions._gemini_transcript_records(item, transcript)
+            self.assertEqual(len(recs3), 2)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -95,6 +95,43 @@ class PreferenceTests(unittest.TestCase):
         self.assertNotIn('visibleAgents', cleared)
         self.assertNotIn('providerMode', cleared)
         self.assertNotIn('uiLanguage', cleared)
+
+    def test_selected_agents_machines_permission_and_thinking_sync(self):
+        self.call({'theme': 'classic'})
+        patch_ok = {
+            'selectedAgents': 'claude,codex,gemini',
+            'selectedMachines': '217,218,host/other',
+            'defaultPermission': 'ask',
+            'thinking:codex:gpt-5.4': 'high',
+            'thinking:claude:claude-opus-4-6': 'max',
+        }
+        code, body = self.call(patch_ok)
+        self.assertEqual(code, 200)
+        for key, value in patch_ok.items():
+            self.assertEqual(body['settings'][key], value)
+        reloaded = PreferenceStore(self.store.directory).get('jontyhuang')['settings']
+        for key, value in patch_ok.items():
+            self.assertEqual(reloaded[key], value)
+        for bad in (
+            {'selectedAgents': 'codex,codex'},
+            {'selectedAgents': 'unknown'},
+            {'selectedAgents': 'codex,'},
+            {'selectedMachines': '217,217'},
+            {'selectedMachines': 'bad machine'},
+            {'selectedMachines': '217,'},
+            {'selectedMachines': ','.join(f'm{i}' for i in range(51))},
+            {'defaultPermission': 'root'},
+            {'thinking:other:gpt-5': 'high'},
+            {'thinking:codex:gpt-5': 'turbo'},
+            {'thinking:codex:bad model': 'high'},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.call(bad)[0], 400)
+        cleared = self.call({k: '' for k in patch_ok})[1]['settings']
+        for key in patch_ok:
+            self.assertNotIn(key, cleared)
+
+    def test_origin_and_deep_json_rejected(self):
         # Reject foreign Origin on POST and deeply nested JSON without 500.
         req_url = f'http://127.0.0.1:{self.fixture.api.server_port}/api/preferences'
         import urllib.request, urllib.error
@@ -208,6 +245,7 @@ def browser_fixture():
                     pass
             case.api.RequestHandlerClass = LabHandler
             LabHandler.allowed_origin = f'http://127.0.0.1:{case.api.server_port}'
+            LabHandler.allowed_sidebar_origin = LabHandler.allowed_origin
             tokens = {user: LabHandler.session_store.create(user, False) for user in ('jontyhuang', 'bob')}
             print(json.dumps({'port': case.api.server_port, 'sessions': tokens}), flush=True)
             for line in sys.stdin:

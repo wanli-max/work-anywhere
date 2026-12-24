@@ -19,9 +19,13 @@ DEFAULTS = {name: values[0] for name, values in CHOICES.items()}
 
 # Optional, independently patchable keys keep existing preference files valid.
 MODEL_KEY = re.compile(r'model:(codex|claude|gemini):[a-zA-Z0-9._~%!*()\x27-]{0,192}')
+THINKING_KEY = re.compile(r'thinking:(codex|claude|gemini):[a-zA-Z0-9._~%!*()\x27/:@-]{1,160}')
+THINKING_VALUES = frozenset(('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'))
+MACHINE_ID_RE = re.compile(r'^[a-zA-Z0-9._~%!*()\x27:/@-]{1,128}$')
 OPTIONAL_CHOICES = {
     'providerMode': ('', 'single', 'multi'),
     'uiLanguage': ('', 'zh-CN', 'en', 'ja'),
+    'defaultPermission': ('', 'full', 'auto', 'edits', 'ask'),
 }
 AGENT_IDS = ('codex', 'gemini', 'claude')
 
@@ -33,6 +37,16 @@ def valid_visible_agents(value):
     return bool(parts) and len(parts) == len(set(parts)) and all(part in AGENT_IDS for part in parts)
 
 
+def valid_machine_list(value):
+    if value == '':
+        return True
+    if len(value) > 1024:
+        return False
+    parts = value.split(',')
+    return (1 <= len(parts) <= 50 and len(parts) == len(set(parts))
+            and all(bool(MACHINE_ID_RE.fullmatch(part)) for part in parts))
+
+
 def valid_preference(key, value):
     if not isinstance(key, str) or not isinstance(value, str):
         return False
@@ -40,8 +54,12 @@ def valid_preference(key, value):
         return value in CHOICES[key]
     if key in OPTIONAL_CHOICES:
         return value in OPTIONAL_CHOICES[key]
-    if key == 'visibleAgents':
+    if key in ('visibleAgents', 'selectedAgents'):
         return valid_visible_agents(value)
+    if key == 'selectedMachines':
+        return valid_machine_list(value)
+    if THINKING_KEY.fullmatch(key):
+        return value in THINKING_VALUES
     return bool(MODEL_KEY.fullmatch(key) and len(value) <= 160
                 and value.isprintable() and value == value.strip())
 
@@ -78,7 +96,7 @@ class PreferenceStore:
                 return current
             settings = {**current['settings'], **patch}
             settings = {k: v for k, v in settings.items() if v}
-            if len(settings) > len(CHOICES) + 300:
+            if len(settings) > len(CHOICES) + 500:
                 raise ValueError('Too many model preferences')
             if settings == current['settings'] and current['revision']:
                 return current
@@ -216,7 +234,7 @@ class PreferenceMixin:
                     self.send_json(415, {'error': 'JSON required'})
                     return True
                 length = int(self.headers.get('Content-Length', '0'))
-                if not 1 <= length <= 2048:
+                if not 1 <= length <= 4096:
                     raise ValueError('Invalid request length')
                 payload = json.loads(self.rfile.read(length))
                 if (not isinstance(payload, dict) or set(payload) - {'settings', 'initialize'}

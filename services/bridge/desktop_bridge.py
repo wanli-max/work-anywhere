@@ -1438,7 +1438,8 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(expected, supplied)
 
     def send_json(self, code: int, data: dict) -> None:
-        body = json.dumps(normalize_message_links(data), ensure_ascii=False).encode("utf-8")
+        payload = normalize_message_links(data) if isinstance(data, dict) and ("messages" in data or data.get("role") == "assistant") else data
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         compressed = len(body) >= 512 and "gzip" in self.headers.get("Accept-Encoding", "").lower()
         if compressed:
             body = gzip.compress(body, compresslevel=4)

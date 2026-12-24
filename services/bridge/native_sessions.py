@@ -1111,7 +1111,8 @@ def _claude_history(key, path):
                 raise
             # Remember the signature only for a snapshot read exactly as it was stat'ed.
             state.stamp = stamp if end == stat.st_size else None
-        messages, weight = state.messages, state.weight
+        msg_weight = sum(4 * len(m.get('text') or '') + 256 for m in state.messages)
+        messages, weight = state.messages, state.weight + msg_weight
     _cache_history(key, state, weight)
     return messages
 
@@ -2025,8 +2026,26 @@ def _gemini_indexed_records(item):
     return records
 
 
+_GEMINI_TRANSCRIPT_CACHE = OrderedDict()  # (item_id, str(path)) -> (sig, records, first)
+_GEMINI_TRANSCRIPT_CACHE_LOCK = threading.Lock()
+_GEMINI_TRANSCRIPT_CACHE_LIMIT = 128
+
+
 def _gemini_transcript_records(item, transcript):
     """Every row of the live transcript.jsonl in file order, and the first step it holds (None when empty)."""
+    cache_key = (item['id'], str(transcript))
+    try:
+        st = transcript.stat()
+        sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        with _GEMINI_TRANSCRIPT_CACHE_LOCK:
+            _GEMINI_TRANSCRIPT_CACHE.pop(cache_key, None)
+        return [], None
+    with _GEMINI_TRANSCRIPT_CACHE_LOCK:
+        cached = _GEMINI_TRANSCRIPT_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            _GEMINI_TRANSCRIPT_CACHE.move_to_end(cache_key)
+            return [dict(r) for r in cached[1]], cached[2]
     try:
         with transcript.open(encoding='utf-8', errors='replace') as handle:
             lines = list(enumerate(handle))
@@ -2058,7 +2077,12 @@ def _gemini_transcript_records(item, transcript):
             continue
         if first is not None:
             break
-    return records, first
+    with _GEMINI_TRANSCRIPT_CACHE_LOCK:
+        _GEMINI_TRANSCRIPT_CACHE[cache_key] = (sig, records, first)
+        _GEMINI_TRANSCRIPT_CACHE.move_to_end(cache_key)
+        while len(_GEMINI_TRANSCRIPT_CACHE) > _GEMINI_TRANSCRIPT_CACHE_LIMIT:
+            _GEMINI_TRANSCRIPT_CACHE.popitem(last=False)
+    return [dict(r) for r in records], first
 
 
 HANDOFF_SEPARATOR = '\n\n---\n新消息：\n'
