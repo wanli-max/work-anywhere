@@ -410,6 +410,13 @@
     .bubble.user>.message-body.markdown{background:var(--bg);color:var(--ink);border-radius:12px;padding:12px}
     .md-page{min-width:0;padding:clamp(12px,3vw,20px);overflow-wrap:anywhere}
     .message-body .md-document>pre{margin:0;border:0;border-radius:0}
+    .md-toolbar-actions{display:inline-flex;align-items:center;gap:2px}
+    .wa-viz-stage{background:var(--bg);padding:8px 12px}
+    .wa-viz-frame{width:100%;height:260px;border:0;display:block;background:transparent}
+    .wa-viz-status{padding:14px 4px;font-size:13px;color:var(--muted)}
+    .wa-viz-source-pre{margin:0!important;border:0!important;border-radius:0!important;max-height:420px;overflow:auto}
+    .mermaid-stage{background:var(--bg);padding:14px 12px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;text-align:center}
+    .mermaid-stage svg{max-width:100%;height:auto;display:block;margin:0 auto;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif}
     @media(pointer:coarse){.md-toggle{min-height:42px}}
     .markdown code{font-size:.87em;background:var(--code-bg);color:var(--code-ink);border-radius:6px;padding:2px 6px}
     .markdown pre{max-width:100%;overflow-x:auto;white-space:pre;overflow-wrap:normal;background:var(--pre-bg);color:var(--pre-ink);border:1px solid var(--pre-line);border-radius:16px;padding:14px 18px;margin:.8em 0;line-height:1.55;scrollbar-color:var(--scrollbar) transparent}
@@ -5088,6 +5095,45 @@ const uiText = initLanguage({
       }else{token.attrSet('target','_blank');token.attrSet('rel','noopener noreferrer')}
       return linkOpen(tokens,index,options,env,self);
     };
+    const parseCodexVisualize=raw=>{
+      let payload;try{payload=JSON.parse(raw)}catch{return null}
+      const rawPath=typeof payload?.path==='string'?payload.path.trim():'';
+      const path=localTextPath(rawPath);
+      if(!path||!/\.(?:html?|svg)$/i.test(path))return null;
+      return {path,title:(typeof payload.title==='string'&&payload.title.trim())||path.split(/[\\/]/).pop()||'可视化'};
+    };
+    markdown.block.ruler.before('paragraph','codex_visualize_block',(state,startLine,endLine,silent)=>{
+      const pos=state.bMarks[startLine]+state.tShift[startLine],max=state.eMarks[startLine];
+      const line=state.src.slice(pos,max).trim();
+      if(!line.startsWith('\ue200visualize\ue202')||!line.endsWith('\ue201')||line.length>4096)return false;
+      const meta=parseCodexVisualize(line.slice(11,-1));
+      if(!meta)return false;
+      if(silent)return true;
+      const token=state.push('codex_visualize','',0);
+      token.block=true;token.map=[startLine,startLine+1];token.meta=meta;
+      state.line=startLine+1;
+      return true;
+    });
+    markdown.inline.ruler.before('text','codex_visualize',(state,silent)=>{
+      const src=state.src,pos=state.pos;
+      if(src.charCodeAt(pos)!==0xe200||!src.startsWith('\ue200visualize\ue202',pos))return false;
+      const end=src.indexOf('\ue201',pos+11);
+      if(end<0||end-pos>4096)return false;
+      const raw=src.slice(pos+11,end);
+      if(/[\r\n]/.test(raw))return false;
+      const meta=parseCodexVisualize(raw);
+      if(!meta)return false;
+      if(!silent){const token=state.push('codex_visualize','',0);token.meta=meta}
+      state.pos=end+1;
+      return true;
+    });
+    markdown.renderer.rules.codex_visualize=(tokens,index)=>{
+      const {path,title}=tokens[index].meta||{},esc=markdown.utils.escapeHtml;
+      return '<div class="md-document wa-viz-card" data-viz-path="'+esc(path||'')+'" data-viz-title="'+esc(title||'')+'">'
+        +'<div class="md-toolbar"><span class="wa-viz-title">'+esc(title||uiText('可视化'))+'</span>'
+        +'<span class="md-toolbar-actions"><button type="button" class="md-toggle wa-viz-toggle">'+esc(uiText('查看源码'))+'</button></span></div>'
+        +'<div class="wa-viz-stage"><div class="wa-viz-status">'+esc(uiText('可视化加载中…'))+'</div></div></div>';
+    };
   }
   function isImagePath(path){return /\.(?:png|jpe?g|gif|webp|svg)$/i.test(path)}
   function localTextPath(url){
@@ -5169,6 +5215,7 @@ const uiText = initLanguage({
     $('filePreviewMode').hidden=!canRender;$('filePreviewMode').textContent=filePreviewSourceMode?uiText('渲染 Markdown'):uiText('查看源码');
     if(canRender&&!filePreviewSourceMode){
       body.innerHTML=documentMarkdown.render(data.text);
+      previewMermaidFences(body);
     }else{const pre=document.createElement('pre');pre.textContent=data.text;body.append(pre)}
   }
   async function loadFilePreview(context){
@@ -6208,9 +6255,397 @@ const uiText = initLanguage({
       if(filePreviewContext===ctx&&!filePreviewCurrent(ctx))invalidateFilePreview();
     }
   }
+  // Lightweight built-in SVG renderer for Mermaid flowcharts/graphs and sequence diagrams.
+  // Keeps pages self-contained with zero CDN fetches and safe text escaping.
+  const mermaidSvgCache=new Map(),mermaidSvgCacheLimit=120;
+  function escXml(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+  function cleanMermaidLabel(raw){
+    let s=String(raw||'').trim();
+    if((s.startsWith('"')&&s.endsWith('"'))||(s.startsWith("'")&&s.endsWith("'")))s=s.slice(1,-1);
+    return s.replace(/<br\s*\/?>/gi,'\n').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+  }
+  function textVisualWidth(line){
+    let w=0;for(const ch of line)w+=ch.charCodeAt(0)>0x2e7f?13.2:7.6;
+    return w;
+  }
+  function wrapMermaidLines(label,maxPx=176){
+    const out=[];
+    for(const para of String(label||'').split('\n')){
+      const trimmed=para.trim();
+      if(!trimmed)continue;
+      if(textVisualWidth(trimmed)<=maxPx){out.push(trimmed);continue}
+      let cur='';
+      for(const ch of trimmed){
+        if(cur&&textVisualWidth(cur+ch)>maxPx){
+          const sp=cur.lastIndexOf(' ');
+          if(sp>cur.length*0.45){out.push(cur.slice(0,sp).trim());cur=cur.slice(sp+1)+ch}
+          else{out.push(cur);cur=ch}
+        }else cur+=ch;
+      }
+      if(cur)out.push(cur);
+    }
+    return out.length?out:[''];
+  }
+  function parseMermaidNodeExpr(expr){
+    const s=expr.trim();
+    const shapes=[
+      [/^([A-Za-z0-9_.-]+)\s*\(\[([\s\S]+?)\]\)$/, 'stadium'],
+      [/^([A-Za-z0-9_.-]+)\s*\[\(([\s\S]+?)\)\]$/, 'db'],
+      [/^([A-Za-z0-9_.-]+)\s*\(\(([\s\S]+?)\)\)$/, 'circle'],
+      [/^([A-Za-z0-9_.-]+)\s*\{\{([\s\S]+?)\}\}$/, 'diamond'],
+      [/^([A-Za-z0-9_.-]+)\s*\{([\s\S]+?)\}$/, 'diamond'],
+      [/^([A-Za-z0-9_.-]+)\s*\[([\s\S]+?)\]$/, 'rect'],
+      [/^([A-Za-z0-9_.-]+)\s*\(([\s\S]+?)\)$/, 'round'],
+    ];
+    for(const [re,shape] of shapes){
+      const m=re.exec(s);
+      if(m)return {id:m[1],label:cleanMermaidLabel(m[2]),shape,defined:true};
+    }
+    const bare=/^([A-Za-z0-9_.-]+)$/.exec(s);
+    if(bare)return {id:bare[1],label:bare[1],shape:'rect',defined:false};
+    return null;
+  }
+  function renderMermaidSequenceSvg(lines){
+    const actors=[],actorSet=new Set(),msgs=[];
+    const addActor=(id,label)=>{if(!actorSet.has(id)){actorSet.add(id);actors.push({id,label:label||id})}};
+    for(const raw of lines.slice(1)){
+      const line=raw.trim();
+      if(!line||line.startsWith('%%')||/^(?:autonumber|note\b|loop\b|alt\b|else\b|opt\b|par\b|and\b|end\b|activate\b|deactivate\b)/i.test(line))continue;
+      const pm=/^(?:participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i.exec(line);
+      if(pm){addActor(pm[1],cleanMermaidLabel(pm[2]||pm[1]));continue}
+      const mm=/^([A-Za-z0-9_.-]+)\s*(--?>>?|--?x|--?\)|->)\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
+      if(mm){addActor(mm[1]);addActor(mm[3]);msgs.push({from:mm[1],to:mm[3],dashed:mm[2].startsWith('--'),label:cleanMermaidLabel(mm[4])})}
+    }
+    if(!actors.length||!msgs.length)return '';
+    const colW=160,padX=28,topY=22,boxH=38,rowH=48;
+    const width=Math.max(320,padX*2+actors.length*colW);
+    const height=topY+boxH+24+msgs.length*rowH+boxH+22;
+    const xOf=id=>padX+actors.findIndex(a=>a.id===id)*colW+colW/2;
+    const parts=[`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Mermaid Sequence Diagram">`];
+    parts.push(`<defs><marker id="mm-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5Z" fill="var(--accent)"/></marker></defs>`);
+    for(const a of actors){
+      const cx=xOf(a.id),w=Math.min(colW-18,Math.max(84,textVisualWidth(a.label)+24));
+      parts.push(`<line x1="${cx}" y1="${topY+boxH}" x2="${cx}" y2="${height-topY-boxH}" stroke="var(--line-strong)" stroke-dasharray="4 4" stroke-width="1.2"/>`);
+      for(const y of [topY,height-topY-boxH]){
+        parts.push(`<rect x="${cx-w/2}" y="${y}" width="${w}" height="${boxH}" rx="9" fill="var(--card)" stroke="var(--line-strong)" stroke-width="1.4"/>`);
+        parts.push(`<text x="${cx}" y="${y+boxH/2+4.5}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">${escXml(a.label)}</text>`);
+      }
+    }
+    msgs.forEach((m,idx)=>{
+      const y=topY+boxH+34+idx*rowH,x1=xOf(m.from),x2=xOf(m.to),dash=m.dashed?' stroke-dasharray="5 3"':'';
+      if(x1===x2){
+        parts.push(`<path d="M${x1} ${y} C${x1+46} ${y},${x1+46} ${y+22},${x1+2} ${y+22}" fill="none" stroke="var(--accent)" stroke-width="1.5"${dash} marker-end="url(#mm-arr)"/>`);
+        if(m.label)parts.push(`<text x="${x1+42}" y="${y+14}" font-size="12" fill="var(--ink-2)">${escXml(m.label)}</text>`);
+      }else{
+        const dx=x2>x1?-4:4;
+        parts.push(`<line x1="${x1}" y1="${y}" x2="${x2+dx}" y2="${y}" stroke="var(--accent)" stroke-width="1.5"${dash} marker-end="url(#mm-arr)"/>`);
+        if(m.label){
+          const mx=(x1+x2)/2,lw=Math.min(Math.abs(x2-x1)+60,textVisualWidth(m.label)+14);
+          parts.push(`<rect x="${mx-lw/2}" y="${y-18}" width="${lw}" height="16" rx="4" fill="var(--bg)" opacity="0.92"/>`);
+          parts.push(`<text x="${mx}" y="${y-6}" text-anchor="middle" font-size="12" fill="var(--ink-2)">${escXml(m.label)}</text>`);
+        }
+      }
+    });
+    parts.push('</svg>');
+    return parts.join('');
+  }
+  function renderMermaidSvg(source){
+    const raw=String(source||'').trim();
+    if(!raw)return '';
+    const cached=mermaidSvgCache.get(raw);
+    if(cached!==undefined)return cached;
+    const lines=raw.split(/\r?\n/);
+    const header=lines[0].trim();
+    if(/^sequenceDiagram\b/i.test(header)){
+      const svg=renderMermaidSequenceSvg(lines);
+      if(svg){mermaidSvgCache.set(raw,svg);if(mermaidSvgCache.size>mermaidSvgCacheLimit)mermaidSvgCache.delete(mermaidSvgCache.keys().next().value)}
+      return svg;
+    }
+    const hm=/^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\b/i.exec(header);
+    if(!hm)return '';
+    const dir=hm[1].toUpperCase(),horiz=dir==='LR'||dir==='RL',rev=dir==='BT'||dir==='RL';
+    const nodes=new Map(),edges=[],subgraphs=[],sgStack=[],classDefs=new Map(),nodeClasses=new Map();
+    const ensureNode=(parsed,inSg)=>{
+      if(!parsed)return null;
+      let cur=nodes.get(parsed.id);
+      if(!cur){
+        cur={id:parsed.id,label:parsed.label,shape:parsed.shape,order:nodes.size,subgraph:inSg||null};
+        nodes.set(parsed.id,cur);
+      }else if(parsed.defined){
+        cur.label=parsed.label;cur.shape=parsed.shape;
+      }
+      return cur;
+    };
+    const edgeRe=/(<-->|-->|-.->|==>|---)(?:\|([^|]*)\|)?|--\s+([^-\n][^\n]*?)\s+-->/;
+    for(let i=1;i<lines.length;i++){
+      const line=lines[i].replace(/%%.*$/,'').trim();
+      if(!line||/^direction\s+/i.test(line)||/^style\s+/i.test(line)||/^linkStyle\s+/i.test(line))continue;
+      if(/^end$/i.test(line)){sgStack.pop();continue}
+      const sgm=/^subgraph\s+(?:([A-Za-z0-9_.-]+)\s*\[([\s\S]+?)\]|"([^"]+)"|([A-Za-z0-9_.-]+)(?:\s+(.+))?)$/i.exec(line);
+      if(sgm){
+        const sgId=sgm[1]||sgm[4]||('sg_'+subgraphs.length);
+        const sgTitle=cleanMermaidLabel(sgm[2]||sgm[3]||sgm[5]||sgId);
+        const sg={id:sgId,title:sgTitle,parent:sgStack[sgStack.length-1]?.id||null,nodes:new Set()};
+        subgraphs.push(sg);sgStack.push(sg);continue;
+      }
+      const cdm=/^classDef\s+([A-Za-z0-9_-]+)\s+(.+)$/i.exec(line);
+      if(cdm){
+        const style={};
+        for(const kv of cdm[2].split(',')){
+          const [k,v]=kv.split(':').map(x=>x.trim());
+          if(['fill','stroke','color'].includes(k)&&/^#[0-9a-f]{3,8}$/i.test(v))style[k]=v;
+        }
+        classDefs.set(cdm[1],style);continue;
+      }
+      const cm=/^class\s+([A-Za-z0-9_.,\s-]+?)\s+([A-Za-z0-9_-]+)$/i.exec(line);
+      if(cm){
+        for(const id of cm[1].split(',').map(x=>x.trim()).filter(Boolean))nodeClasses.set(id,cm[2]);
+        continue;
+      }
+      const curSg=sgStack[sgStack.length-1]||null;
+      const parts=[];let rest=line,m;
+      while((m=edgeRe.exec(rest))){
+        parts.push({node:rest.slice(0,m.index).trim(),op:m[1]||'-->',label:cleanMermaidLabel(m[2]||m[3]||'')});
+        rest=rest.slice(m.index+m[0].length);
+      }
+      parts.push({node:rest.trim(),op:null,label:''});
+      if(parts.length===1){
+        const n=ensureNode(parseMermaidNodeExpr(parts[0].node),curSg?.id);
+        if(n&&curSg)curSg.nodes.add(n.id);
+      }else{
+        for(let p=0;p<parts.length-1;p++){
+          const leftGroup=parts[p].node.split('&').map(x=>x.trim()).filter(Boolean);
+          const rightGroup=parts[p+1].node.split('&').map(x=>x.trim()).filter(Boolean);
+          const leftNodes=leftGroup.map(x=>{const n=ensureNode(parseMermaidNodeExpr(x),curSg?.id);if(n&&curSg&&n.subgraph===curSg.id)curSg.nodes.add(n.id);return n}).filter(Boolean);
+          const rightNodes=rightGroup.map(x=>{const n=ensureNode(parseMermaidNodeExpr(x),curSg?.id);if(n&&curSg&&n.subgraph===curSg.id)curSg.nodes.add(n.id);return n}).filter(Boolean);
+          for(const a of leftNodes)for(const b of rightNodes){
+            edges.push({from:a.id,to:b.id,op:parts[p].op,label:parts[p].label,back:false});
+          }
+        }
+      }
+    }
+    if(!nodes.size)return '';
+    for(const n of nodes.values()){
+      n.lines=wrapMermaidLines(n.label,n.shape==='diamond'?140:182);
+      const maxW=Math.max(48,...n.lines.map(textVisualWidth));
+      if(n.shape==='diamond'){
+        n.w=Math.max(108,Math.ceil(maxW+48));
+        n.h=Math.max(54,n.lines.length*18+30);
+      }else if(n.shape==='circle'){
+        const d=Math.max(58,Math.ceil(Math.max(maxW+22,n.lines.length*18+22)));
+        n.w=d;n.h=d;
+      }else{
+        n.w=Math.max(88,Math.ceil(maxW+28));
+        n.h=Math.max(38,n.lines.length*18+18);
+      }
+    }
+    const adj=new Map();for(const id of nodes.keys())adj.set(id,[]);
+    edges.forEach((e,idx)=>adj.get(e.from)?.push({to:e.to,idx}));
+    const state=new Map();
+    const dfs=u=>{
+      state.set(u,1);
+      for(const {to,idx} of (adj.get(u)||[])){
+        const st=state.get(to)||0;
+        if(st===1)edges[idx].back=true;
+        else if(st===0)dfs(to);
+      }
+      state.set(u,2);
+    };
+    const inDeg=new Map();for(const id of nodes.keys())inDeg.set(id,0);
+    for(const e of edges)inDeg.set(e.to,(inDeg.get(e.to)||0)+1);
+    const roots=[...nodes.values()].sort((a,b)=>(inDeg.get(a.id)-inDeg.get(b.id))||(a.order-b.order));
+    for(const n of roots)if(!state.get(n.id))dfs(n.id);
+    const layer=new Map();for(const id of nodes.keys())layer.set(id,0);
+    for(let pass=0;pass<nodes.size;pass++){
+      let changed=false;
+      for(const e of edges){
+        if(e.back||e.from===e.to)continue;
+        const next=(layer.get(e.from)||0)+1;
+        if(next>(layer.get(e.to)||0)){layer.set(e.to,next);changed=true}
+      }
+      if(!changed)break;
+    }
+    const maxLayer=Math.max(0,...layer.values());
+    const layers=Array.from({length:maxLayer+1},()=>[]);
+    for(const n of nodes.values()){
+      const rk=rev?(maxLayer-layer.get(n.id)):layer.get(n.id);
+      n.layer=rk;layers[rk].push(n);
+    }
+    const posIndex=new Map();
+    const refreshPos=()=>layers.forEach(arr=>arr.forEach((n,idx)=>posIndex.set(n.id,idx)));
+    layers.forEach(arr=>arr.sort((a,b)=>((a.subgraph||'').localeCompare(b.subgraph||''))||(a.order-b.order)));
+    refreshPos();
+    const preds=new Map(),succs=new Map();
+    for(const id of nodes.keys()){preds.set(id,[]);succs.set(id,[])}
+    for(const e of edges)if(!e.back&&e.from!==e.to){preds.get(e.to).push(e.from);succs.get(e.from).push(e.to)}
+    for(let iter=0;iter<2;iter++){
+      for(let l=1;l<layers.length;l++){
+        layers[l].sort((a,b)=>{
+          const pa=preds.get(a.id),pb=preds.get(b.id);
+          const ba=pa.length?pa.reduce((s,id)=>s+posIndex.get(id),0)/pa.length:posIndex.get(a.id);
+          const bb=pb.length?pb.reduce((s,id)=>s+posIndex.get(id),0)/pb.length:posIndex.get(b.id);
+          return (ba-bb)||(a.order-b.order);
+        });
+        refreshPos();
+      }
+      for(let l=layers.length-2;l>=0;l--){
+        layers[l].sort((a,b)=>{
+          const sa=succs.get(a.id),sb=succs.get(b.id);
+          const ba=sa.length?sa.reduce((s,id)=>s+posIndex.get(id),0)/sa.length:posIndex.get(a.id);
+          const bb=sb.length?sb.reduce((s,id)=>s+posIndex.get(id),0)/sb.length:posIndex.get(b.id);
+          return (ba-bb)||(a.order-b.order);
+        });
+        refreshPos();
+      }
+    }
+    const gapCross=24,gapMain=52,pad=28;
+    const backEdges=edges.filter(e=>e.back);
+    const backLaneSpace=backEdges.length?24+backEdges.length*22:0;
+    const hasSgTitle=subgraphs.some(sg=>sg.nodes.size>0);
+    const mainSizes=layers.map(arr=>Math.max(40,...arr.map(n=>horiz?n.w:n.h)));
+    const crossSizes=layers.map(arr=>arr.reduce((s,n)=>s+(horiz?n.h:n.w),0)+Math.max(0,arr.length-1)*gapCross);
+    const maxCross=Math.max(200,...crossSizes);
+    let mainPos=pad+(hasSgTitle&&!horiz?18:0);
+    layers.forEach((arr,l)=>{
+      const total=crossSizes[l];
+      let crossPos=pad+(maxCross-total)/2;
+      for(const n of arr){
+        if(horiz){
+          n.x=mainPos+(mainSizes[l]-n.w)/2;
+          n.y=crossPos;
+          crossPos+=n.h+gapCross;
+        }else{
+          n.x=crossPos;
+          n.y=mainPos+(mainSizes[l]-n.h)/2;
+          crossPos+=n.w+gapCross;
+        }
+      }
+      mainPos+=mainSizes[l]+gapMain;
+    });
+    const contentW=horiz?(mainPos-gapMain+pad):(maxCross+pad*2+backLaneSpace);
+    const contentH=horiz?(maxCross+pad*2+backLaneSpace+(hasSgTitle?18:0)):(mainPos-gapMain+pad);
+    const uid='mm'+Math.random().toString(36).slice(2,8);
+    const parts=[`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.ceil(contentW)} ${Math.ceil(contentH)}" width="${Math.ceil(contentW)}" height="${Math.ceil(contentH)}" role="img" aria-label="Mermaid Flowchart">`];
+    parts.push(`<defs>`
+      +`<marker id="${uid}-a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5Z" fill="var(--muted)"/></marker>`
+      +`<marker id="${uid}-b" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 1.5L9 5L0 8.5Z" fill="var(--accent)"/></marker>`
+      +`</defs>`);
+    for(const sg of subgraphs){
+      const members=[...sg.nodes].map(id=>nodes.get(id)).filter(Boolean);
+      if(!members.length)continue;
+      const minX=Math.min(...members.map(n=>n.x))-14,minY=Math.min(...members.map(n=>n.y))-30;
+      const maxX=Math.max(...members.map(n=>n.x+n.w))+14,maxY=Math.max(...members.map(n=>n.y+n.h))+14;
+      parts.push(`<rect x="${minX}" y="${minY}" width="${maxX-minX}" height="${maxY-minY}" rx="12" fill="var(--surface)" stroke="var(--line-strong)" stroke-dasharray="5 3" stroke-width="1.2"/>`);
+      parts.push(`<text x="${minX+12}" y="${minY+18}" font-size="12" font-weight="600" fill="var(--ink-2)">${escXml(sg.title)}</text>`);
+    }
+    let backIdx=0;
+    const edgeLabels=[];
+    for(const e of edges){
+      const a=nodes.get(e.from),b=nodes.get(e.to);if(!a||!b)continue;
+      const dashed=e.op==='-.->'?' stroke-dasharray="5 3"':e.back?' stroke-dasharray="4 3"':'';
+      const sw=e.op==='==>'?'2.2':'1.4';
+      const stroke=e.back?'var(--accent)':'var(--muted)';
+      const markerEnd=e.op==='---'?'':` marker-end="url(#${uid}-${e.back?'b':'a'})"`;
+      const markerStart=e.op==='<-->'?` marker-start="url(#${uid}-a)"`:'';
+      let d,lx,ly;
+      if(e.back){
+        const lane=backIdx++;
+        if(horiz){
+          const x1=a.x+a.w/2,y1=a.y+a.h,x2=b.x+b.w/2,y2=b.y+b.h;
+          const cy=maxCross+pad+16+lane*20;
+          d=`M${x1} ${y1} C${x1} ${cy},${x2} ${cy},${x2} ${y2+3}`;
+          lx=(x1+x2)/2;ly=cy-4;
+        }else{
+          const x1=a.x+a.w,y1=a.y+a.h/2,x2=b.x+b.w,y2=b.y+b.h/2;
+          const cx=maxCross+pad+14+lane*20;
+          d=`M${x1} ${y1} C${cx} ${y1},${cx} ${y2},${x2+3} ${y2}`;
+          lx=cx-4;ly=(y1+y2)/2;
+        }
+      }else if(horiz){
+        const x1=a.x+a.w,y1=a.y+a.h/2,x2=b.x,y2=b.y+b.h/2,mx=(x1+x2)/2;
+        d=`M${x1} ${y1} C${mx} ${y1},${mx} ${y2},${x2-3} ${y2}`;
+        lx=mx;ly=(y1+y2)/2;
+      }else{
+        const x1=a.x+a.w/2,y1=a.y+a.h,x2=b.x+b.w/2,y2=b.y,my=(y1+y2)/2;
+        d=`M${x1} ${y1} C${x1} ${my},${x2} ${my},${x2} ${y2-3}`;
+        lx=(x1+x2)/2;ly=my;
+      }
+      parts.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashed}${markerStart}${markerEnd}/>`);
+      if(e.label)edgeLabels.push({x:lx,y:ly,text:e.label});
+    }
+    for(const n of nodes.values()){
+      const cls=classDefs.get(nodeClasses.get(n.id))||{};
+      const fill=cls.fill||(n.shape==='diamond'?'var(--accent-soft)':'var(--card)');
+      const stroke=cls.stroke||(n.shape==='diamond'?'var(--accent)':'var(--line-strong)');
+      const color=cls.color||(n.shape==='diamond'?'var(--on-accent-soft)':'var(--ink)');
+      const cx=n.x+n.w/2,cy=n.y+n.h/2;
+      if(n.shape==='diamond'){
+        parts.push(`<polygon points="${cx},${n.y} ${n.x+n.w},${cy} ${cx},${n.y+n.h} ${n.x},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`);
+      }else if(n.shape==='circle'){
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="${n.w/2}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`);
+      }else{
+        const rx=n.shape==='stadium'?n.h/2:(n.shape==='round'?16:10);
+        parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`);
+      }
+      const startY=cy-((n.lines.length-1)*18)/2+4.5;
+      n.lines.forEach((line,idx)=>{
+        parts.push(`<text x="${cx}" y="${startY+idx*18}" text-anchor="middle" font-size="13" font-weight="${n.shape==='diamond'?'600':'500'}" fill="${color}">${escXml(line)}</text>`);
+      });
+    }
+    for(const lbl of edgeLabels){
+      const lw=Math.max(26,textVisualWidth(lbl.text)+12);
+      parts.push(`<rect x="${lbl.x-lw/2}" y="${lbl.y-10}" width="${lw}" height="20" rx="6" fill="var(--bg)" stroke="var(--line)" stroke-width="0.9"/>`);
+      parts.push(`<text x="${lbl.x}" y="${lbl.y+4}" text-anchor="middle" font-size="11.5" fill="var(--ink-2)">${escXml(lbl.text)}</text>`);
+    }
+    parts.push('</svg>');
+    const svg=parts.join('');
+    mermaidSvgCache.set(raw,svg);
+    if(mermaidSvgCache.size>mermaidSvgCacheLimit)mermaidSvgCache.delete(mermaidSvgCache.keys().next().value);
+    return svg;
+  }
+  function openSvgLightbox(svgMarkup,title){
+    const ctx=beginFilePreview({kind:'mermaid',path:'',name:title||'Mermaid',thread:selectedThread?.id||'',machine:currentMachine});
+    fileDownloadState();
+    $('filePreviewMode').hidden=true;$('filePreviewRefresh').disabled=true;$('filePreviewDownload').disabled=true;filePreviewData=null;
+    const cs=getComputedStyle(document.documentElement);
+    const v=(k,d)=>(cs.getPropertyValue(k)||'').trim()||d;
+    const resolved=svgMarkup.replace(/var\((--[a-z0-9-]+)\)/gi,(_,k)=>v(k,'#666'));
+    const stage=document.createElement('div');stage.className='file-image-stage';
+    const blob=new Blob([resolved],{type:'image/svg+xml;charset=utf-8'});
+    const url=URL.createObjectURL(blob);ctx.objectUrl=url;
+    const img=document.createElement('img');img.alt=title||'Mermaid';img.src=url;
+    img.onload=()=>{fileImageScale=1;$('fileImageZoom').hidden=false;applyFileImageZoom()};
+    stage.append(img);$('filePreviewBody').replaceChildren(stage);
+  }
+  function previewMermaidFences(root){
+    for(const code of root.querySelectorAll('pre > code[class^="language-"]')){
+      if(!/^language-mermaid$/i.test(code.className))continue;
+      const src=code.textContent,svg=renderMermaidSvg(src);
+      if(!svg)continue;
+      const source=code.parentElement,panel=document.createElement('section');
+      panel.className='md-document mermaid-document';
+      const bar=document.createElement('div');bar.className='md-toolbar';
+      const title=document.createElement('span');title.textContent='Mermaid';
+      const actions=document.createElement('span');actions.className='md-toolbar-actions';
+      const zoom=document.createElement('button');zoom.type='button';zoom.className='md-toggle';zoom.textContent=uiText('放大查看');
+      const toggle=document.createElement('button');toggle.type='button';toggle.className='md-toggle';toggle.textContent=uiText('查看源码');
+      actions.append(zoom,toggle);bar.append(title,actions);panel.append(bar);
+      const stage=document.createElement('div');stage.className='mermaid-stage';
+      stage.innerHTML=svg;
+      source.replaceWith(panel);
+      panel.append(stage);
+      zoom.onclick=()=>openSvgLightbox(svg,'Mermaid');
+      toggle.onclick=()=>{
+        const showSource=stage.parentElement===panel;
+        panel.lastElementChild.replaceWith(showSource?source:stage);
+        toggle.textContent=showSource?uiText('查看图表'):uiText('查看源码');
+      };
+    }
+  }
   // Only explicitly labelled Markdown fences become previews. Keep the original
   // pre node for source view; an inner example is ordinary, non-recursive code.
   function previewMarkdownFences(root){
+    previewMermaidFences(root);
     for(const code of root.querySelectorAll('pre > code[class^="language-"]')){
       if(!/^language-(?:md|markdown|text\/markdown)$/i.test(code.className))continue;
       const source=code.parentElement,panel=document.createElement('section');
@@ -6359,10 +6794,107 @@ const uiText = initLanguage({
   function messageAssets(assets){
     return (Array.isArray(assets)?assets:[]).filter(a=>a&&/^[0-9a-f]{32}$/.test(a.id)&&['image','file'].includes(a.kind)).map(a=>({id:a.id,kind:a.kind,name:String(a.name||uiText('附件')),mime_type:String(a.mime_type||''),size:Number(a.size)||0,sha256:String(a.sha256||''),...(a.delivery==='file_tool'?{delivery:'file_tool'}:{}),...(typeof a.unavailable==='string'&&a.unavailable?{unavailable:a.unavailable.slice(0,200)}:{})}));
   }
+  const vizFrames=new Map();let vizFrameSeq=0;
+  function vizThemeCss(){
+    const cs=getComputedStyle(document.documentElement);
+    const v=(k,d)=>(cs.getPropertyValue(k)||'').trim()||d;
+    const dark=document.documentElement.dataset.theme==='gemini-dark';
+    return ':root{'
+      +'--background:'+v('--bg',dark?'#131314':'#ffffff')+';'
+      +'--foreground:'+v('--ink',dark?'#e3e3e3':'#1f1f1f')+';'
+      +'--muted-foreground:'+v('--muted',dark?'#9aa0a6':'#5f6368')+';'
+      +'--border:'+v('--line',dark?'#333537':'#dadce0')+';'
+      +'--viz-series-1:'+(dark?'#8ab4f8':'#0b57d0')+';'
+      +'--viz-series-2:'+(dark?'#fbbf24':'#d97706')+';'
+      +'--viz-series-3:'+(dark?'#2dd4bf':'#0f766e')+';'
+      +'--viz-series-4:'+(dark?'#c084fc':'#7c3aed')+';'
+      +'--font-size-base:13px;}'
+      +'body{margin:0;padding:8px 4px;background:var(--background);color:var(--foreground);font:var(--font-size-base)/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC",sans-serif;}'
+      +'h3{margin:0 0 4px;font-size:15px;font-weight:600;color:var(--foreground)}'
+      +'.text-small{font-size:12px}.text-muted{color:var(--muted-foreground)}.tabular-nums{font-variant-numeric:tabular-nums}'
+      +'.form-label{display:block;margin:8px 0 4px;font-size:13px;color:var(--foreground)}'
+      +'.form-range{width:100%;accent-color:var(--viz-series-1)}';
+  }
+  function syncVizThemes(){
+    const css=vizThemeCss();
+    for(const [id,frame] of vizFrames){
+      if(!frame.isConnected){vizFrames.delete(id);continue}
+      try{frame.contentWindow?.postMessage({type:'wa-viz-theme',css},'*')}catch{}
+    }
+  }
+  window.addEventListener('message',event=>{
+    const msg=event.data;
+    if(!msg||msg.type!=='wa-viz-height'||typeof msg.id!=='string')return;
+    const frame=vizFrames.get(msg.id);
+    if(!frame||!frame.isConnected){vizFrames.delete(msg.id);return}
+    if(event.source!==frame.contentWindow)return;
+    const h=Math.max(140,Math.min(1400,Math.ceil(Number(msg.height)||0)));
+    if(h)frame.style.height=h+'px';
+  });
+  function buildVizSrcdoc(html,vizId){
+    const safeId=JSON.stringify(vizId);
+    return '<!doctype html><html><head><meta charset="utf-8">'
+      +'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\';">'
+      +'<style id="wa-viz-theme">'+vizThemeCss()+'</style>'
+      +'<script>window.openai={widgetState:null,setWidgetState:function(){return Promise.resolve()}};'
+      +'window.addEventListener("message",function(e){if(e.data&&e.data.type==="wa-viz-theme"&&typeof e.data.css==="string"){var s=document.getElementById("wa-viz-theme");if(s)s.textContent=e.data.css}});'
+      +'<\/script></head><body>'+html
+      +'<script>(function(){var id='+safeId+';function report(){var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);if(h>0)parent.postMessage({type:"wa-viz-height",id:id,height:h+12},"*")}window.addEventListener("load",report);if(window.ResizeObserver&&document.body)new ResizeObserver(report).observe(document.body);setTimeout(report,60);setTimeout(report,300)})();<\/script>'
+      +'</body></html>';
+  }
+  function loadVisualizationCard(card,{thread,machine,streaming}){
+    const path=card.dataset.vizPath||'';
+    const identity=JSON.stringify([thread,machine,streaming,path]);
+    if(card._vizIdentity===identity)return;
+    card._vizIdentity=identity;
+    const stage=card.querySelector('.wa-viz-stage'),toggle=card.querySelector('.wa-viz-toggle');
+    if(!stage)return;
+    const setStatus=text=>{const div=document.createElement('div');div.className='wa-viz-status';div.textContent=text;stage.replaceChildren(div)};
+    if(streaming){setStatus(uiText('等待生成完成后加载可视化…'));return}
+    if(String(machine||'').startsWith('team-')){setStatus(uiText('共享会话暂不支持交互式可视化，请在来源会话打开'));if(toggle)toggle.hidden=true;return}
+    if(!path||/^\/\/(?![a-z]:)/i.test(path)||/^\/(?:api|assets)(?:\/|$)/i.test(path)){setStatus(uiText('此可视化路径不可读取'));if(toggle)toggle.hidden=true;return}
+    const run=async()=>{
+      if(!card.isConnected||card._vizIdentity!==identity)return;
+      setStatus(uiText('可视化加载中…'));
+      try{
+        const data=await api('/api/codex/threads/'+encodeURIComponent(thread)+'/file?path='+encodeURIComponent(path),{machine});
+        if(!card.isConnected||card._vizIdentity!==identity)return;
+        if(typeof data?.text!=='string')throw new Error(uiText('可视化内容为空'));
+        const vizId='viz-'+(++vizFrameSeq);
+        const frame=document.createElement('iframe');
+        frame.className='wa-viz-frame';
+        frame.setAttribute('sandbox','allow-scripts');
+        frame.setAttribute('referrerpolicy','no-referrer');
+        frame.title=card.dataset.vizTitle||data.name||uiText('可视化');
+        frame.srcdoc=buildVizSrcdoc(data.text,vizId);
+        vizFrames.set(vizId,frame);
+        const pre=document.createElement('pre');pre.className='wa-viz-source-pre';
+        const code=document.createElement('code');code.textContent=data.text;pre.append(code);
+        stage.replaceChildren(frame);
+        if(toggle){
+          toggle.hidden=false;toggle.textContent=uiText('查看源码');
+          toggle.onclick=()=>{
+            const showingFrame=frame.parentElement===stage;
+            stage.replaceChildren(showingFrame?pre:frame);
+            toggle.textContent=showingFrame?uiText('查看图表'):uiText('查看源码');
+          };
+        }
+      }catch(error){
+        if(!card.isConnected||card._vizIdentity!==identity)return;
+        setStatus(fileAccessMessage(error?.message||uiText('可视化暂不可用')));
+        const retry=document.createElement('button');retry.type='button';retry.className='md-toggle';retry.textContent=uiText('重试');
+        retry.onclick=()=>{card._vizIdentity='';loadVisualizationCard(card,{thread,machine,streaming})};
+        stage.append(retry);
+      }
+    };
+    if(card.isConnected)void run();
+    else queueMicrotask(()=>{if(card.isConnected&&card._vizIdentity===identity)void run()});
+  }
   function hydrateLocalImages(node){
     if(node.dataset.role!=='assistant'||!node._assetThread)return;
     const source={thread:node._assetThread,machine:node._assetMachine,messageId:node.dataset.messageId,streaming:node.classList.contains('streaming')};
     for(const img of node.querySelectorAll('img[data-local-image-path]'))loadLocalImage(img,source);
+    for(const card of node.querySelectorAll('.wa-viz-card[data-viz-path]'))loadVisualizationCard(card,source);
   }
   function loadLocalImage(img,{thread,machine,messageId,streaming,preview=false}){
     const shared=String(machine||'').startsWith('team-');
@@ -6405,7 +6937,9 @@ const uiText = initLanguage({
       };
       img.src=url+(url.includes('?')?'&':'?')+'retry='+Date.now();
     }
-    retry.onclick=load;load();
+    retry.onclick=load;
+    if(img.isConnected)load();
+    else queueMicrotask(()=>{if(img.isConnected&&img._localIdentity===identity)load()});
   }
   function setBubbleAttachments(node,assets,threadId=selectedThread?.id||jobThreadId,machine=currentMachine){
     machine=machine||machines[0]?.id||'';
@@ -10333,6 +10867,7 @@ const uiText = initLanguage({
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content',themeColors[theme]);
     const favicon=$('favicon');if(favicon)favicon.href=theme==='classic'?favicon.dataset.classic:favicon.dataset.default;
     if(save)try{localStorage.setItem('workanywhere-theme',setting)}catch{}
+    syncVizThemes();
     syncPaneAppearance();
   }
   function applyBusinessMode(on,save=true){

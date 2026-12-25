@@ -4,6 +4,8 @@ Provides capability probing, native Goal management (thread/goal/*), native Plug
 search/details (plugin/search, plugin/installed, plugin/read), MentionUserInput
 formatting, and fast read-only SQLite goal snapshots.
 """
+from __future__ import annotations
+
 from contextlib import closing
 from functools import lru_cache
 import json
