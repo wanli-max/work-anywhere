@@ -100,6 +100,42 @@ class LocalImageHTTPTests(unittest.TestCase):
         self.case.base = original[:-36] + '00000000-0000-0000-0000-000000000000'
         self.assertEqual(self.read()[0], 404)
 
+    def test_gemini_thread_reads_own_brain_image_only(self):
+        b = self.case.b
+        fake_home = Path(self.case.root) / 'home-brain'
+        own_id = '498b5bc7-a242-490b-9ae2-b23dd5772f9c'
+        other_id = '99999999-9999-4999-8999-999999999999'
+        own_brain = fake_home / '.gemini' / b.native_sessions.GEMINI_CLI_STORE / 'brain' / own_id
+        other_brain = fake_home / '.gemini' / b.native_sessions.GEMINI_CLI_STORE / 'brain' / other_id
+        sys_dir = own_brain / '.system_generated'
+        sys_dir.mkdir(parents=True)
+        other_brain.mkdir(parents=True)
+        own_img = own_brain / 'diagram.png'
+        own_img.write_bytes(PNG)
+        other_img = other_brain / 'other.png'
+        other_img.write_bytes(PNG)
+        sys_img = sys_dir / 'internal.png'
+        sys_img.write_bytes(PNG)
+        thread = b.STATE['threads'][self.case.thread]
+        orig_provider, orig_native = thread.get('provider'), thread.get('native_id')
+        try:
+            with patch.object(b.native_sessions, 'HOME', fake_home):
+                # Non-Gemini thread cannot read Gemini brain image.
+                thread['provider'] = 'codex'
+                thread['native_id'] = own_id
+                self.assertEqual(self.read(str(own_img))[0], 403)
+                # Gemini thread can read its own brain image, but NOT another thread's or .system_generated.
+                thread['provider'] = 'gemini'
+                self.assertEqual(self.read(str(own_img))[:2], (200, PNG))
+                self.assertEqual(self.read(str(other_img))[0], 403)
+                self.assertEqual(self.read(str(sys_img))[0], 403)
+        finally:
+            thread['provider'] = orig_provider
+            if orig_native is None:
+                thread.pop('native_id', None)
+            else:
+                thread['native_id'] = orig_native
+
     def test_only_explicit_markdown_images_repaired_outside_code(self):
         text = '![图](测试 image.png) `![图](测试 image.png)` ordinary 测试 image.png'
         self.assertEqual(normalize_markdown_links('[下载](测试 image.PNG) `[代码](测试 image.PNG)`'),

@@ -10,7 +10,7 @@ MAX_BYTES = 1024 * 1024
 TEXT_SUFFIXES = {'.md', '.markdown', '.txt', '.rst', '.json', '.yaml', '.yml',
                  '.toml', '.ini', '.cfg', '.csv', '.tsv', '.py', '.js', '.ts',
                  '.tsx', '.jsx', '.css', '.html', '.sh', '.ps1', '.log'}
-PRIVATE_PARTS = {'.git', '.ssh', '.codex', '.claude', '.gemini', '.local', '.kube', '.docker', '.aws', '.config', '.azure', '.gnupg'}
+PRIVATE_PARTS = {'.git', '.ssh', '.codex', '.claude', '.gemini', '.local', '.kube', '.docker', '.aws', '.config', '.azure', '.gnupg', '.system_generated'}
 SENSITIVE_FILES = {'.env', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.credentials.json',
                    'oauth_creds.json', 'google_accounts.json', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa'}
 
@@ -110,6 +110,34 @@ def configured_preview_roots():
     return _preview_config()['roots']
 
 
+_UUID_RE = re.compile(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$')
+
+
+def gemini_artifact_roots(native_id, *, home=None, store='antigravity-cli'):
+    """Return the exact per-conversation Antigravity brain directory for one Gemini thread.
+
+    Only artifacts inside that conversation's own brain/<native_id> directory are eligible;
+    `.system_generated` logs/transcripts remain blocked via PRIVATE_PARTS, and symlinks
+    or sibling conversation directories are never granted.
+    """
+    if not isinstance(native_id, str) or not _UUID_RE.fullmatch(native_id):
+        return ()
+    if store not in ('antigravity-cli', 'antigravity'):
+        return ()
+    base = Path(home) if home is not None else Path.home()
+    brain_parent = base / '.gemini' / store / 'brain'
+    candidate = brain_parent / native_id
+    try:
+        if not candidate.is_dir() or candidate.is_symlink():
+            return ()
+        resolved = candidate.resolve(strict=True)
+        if resolved.parent != brain_parent.resolve(strict=True):
+            return ()
+        return (str(resolved),)
+    except (OSError, RuntimeError, ValueError):
+        return ()
+
+
 def _project_file_allowed(base, resolved_base, root, request, target, config=None):
     """Opt-in grants pin a project, a visible relative path and one resolved file."""
     if '..' in request.parts or any(part.lower() in PRIVATE_PARTS for part in target.parts) or _is_sensitive_name(target.name):
@@ -133,7 +161,7 @@ def _project_file_allowed(base, resolved_base, root, request, target, config=Non
 
 
 def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None, with_root=False,
-                        preview_request=False):
+                        preview_request=False, extra_roots=None):
     try:
         if not isinstance(cwd, (str, Path)) or not str(cwd) or not Path(normalize_path(str(cwd))).is_dir():
             raise PreviewError(409, '会话缺少有效的项目工作目录')
@@ -147,6 +175,9 @@ def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None,
             grants = configured_preview_roots() if allowed_roots is None else allowed_roots
             if callable(grants):
                 grants = grants()
+            if preview_request and allowed_roots is None and extra_roots:
+                extras = extra_roots() if callable(extra_roots) else extra_roots
+                grants = [*grants, *extras]
             granted = None
             # Additional grants accept absolute links only; ../ never changes a relative link's scope.
             if requested.is_absolute():
@@ -164,6 +195,18 @@ def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None,
             if granted is None:
                 raise PreviewError(403, '此文件不在当前会话项目或已授权的预览目录内')
             root = granted
+        elif preview_request and allowed_roots is None and extra_roots and requested.is_absolute():
+            rel_check = path.relative_to(root)
+            if any(part.lower() in PRIVATE_PARTS for part in rel_check.parts):
+                extras = extra_roots() if callable(extra_roots) else extra_roots
+                for entry in extras:
+                    try:
+                        candidate = Path(normalize_path(str(entry))).resolve(strict=True)
+                    except (OSError, RuntimeError, ValueError, PreviewError):
+                        continue
+                    if candidate.is_dir() and path.is_relative_to(candidate):
+                        root = candidate
+                        break
         relative = path.relative_to(root)
         if any(part.lower() in PRIVATE_PARTS for part in relative.parts) or _is_sensitive_name(path.name):
             raise PreviewError(403, '此文件不允许通过预览读取')
@@ -178,9 +221,10 @@ def resolve_scoped_path(raw_path, cwd, project_root=None, *, allowed_roots=None,
         raise PreviewError(400, '无法读取此文件路径') from None
 
 
-def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None):
+def preview_file(raw_path, cwd, project_root=None, *, allowed_roots=None, extra_roots=None):
     try:
-        path = resolve_scoped_path(raw_path, cwd, project_root, allowed_roots=allowed_roots, preview_request=True)
+        path = resolve_scoped_path(raw_path, cwd, project_root, allowed_roots=allowed_roots,
+                                   preview_request=True, extra_roots=extra_roots)
         if path.suffix.lower() not in TEXT_SUFFIXES:
             raise PreviewError(415, '暂不支持此文件类型的文本预览')
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)

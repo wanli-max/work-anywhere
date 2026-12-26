@@ -250,6 +250,48 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(out['messages'][1]['text'], '[MD](/my%20file.md)')
         self.assertEqual(data['messages'][1]['text'], '[MD](/my file.md)')
 
+    def test_gemini_artifact_roots_scopes_to_own_conversation_and_blocks_system_logs(self):
+        from file_preview import gemini_artifact_roots, MAX_BYTES
+        from forward_export import read_link
+        fake_home = self.root.parent / 'fake-home'
+        own_id = '498b5bc7-a242-490b-9ae2-b23dd5772f9c'
+        other_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        own_dir = fake_home / '.gemini' / 'antigravity-cli' / 'brain' / own_id
+        other_dir = fake_home / '.gemini' / 'antigravity-cli' / 'brain' / other_id
+        sys_dir = own_dir / '.system_generated' / 'logs'
+        sys_dir.mkdir(parents=True)
+        other_dir.mkdir(parents=True)
+        artifact = own_dir / 'report.md'
+        artifact.write_text('# Artifact OK')
+        transcript = sys_dir / 'transcript.jsonl'
+        transcript.write_text('{"secret":true}\n')
+        other_artifact = other_dir / 'other.md'
+        other_artifact.write_text('# Other secret')
+        outside = fake_home / 'outside.md'
+        outside.write_text('outside')
+        escaped = own_dir / 'escape.md'
+        escaped.symlink_to(outside)
+
+        extras = gemini_artifact_roots(own_id, home=fake_home)
+        self.assertEqual(len(extras), 1)
+        self.assertEqual(gemini_artifact_roots('../' + own_id, home=fake_home), ())
+        self.assertEqual(gemini_artifact_roots(own_id, home=fake_home, store='../other'), ())
+        with patch('file_preview.Path.home', return_value=fake_home):
+            # Own conversation artifact succeeds for preview_file and preview read_link.
+            self.assertEqual(preview_file(str(artifact), self.root, extra_roots=extras)['text'], '# Artifact OK')
+            self.assertEqual(read_link(str(artifact), self.root, None, MAX_BYTES, preview_request=True, extra_roots=extras)[1], b'# Artifact OK')
+            # Internal .system_generated logs, sibling conversation, outside symlink, and frozen export remain blocked.
+            for forbidden in (transcript, other_artifact, escaped):
+                with self.assertRaises(PreviewError) as err:
+                    preview_file(str(forbidden), self.root, extra_roots=extras)
+                self.assertEqual(err.exception.status, 403)
+            with self.assertRaises(PreviewError) as err:
+                preview_file(str(artifact), self.root, allowed_roots=[], extra_roots=extras)
+            self.assertEqual(err.exception.status, 403)
+            with self.assertRaises(PreviewError) as err:
+                read_link(str(artifact), self.root, None, MAX_BYTES, preview_request=False, extra_roots=extras)
+            self.assertEqual(err.exception.status, 403)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -168,9 +168,9 @@ def _descriptor_path(stream):
     return (descriptors / str(stream.fileno())).resolve(strict=True)
 
 
-def read_link(href, cwd, root, remaining, allowed_roots=None, frozen_root=None, *, preview_request=False):
+def read_link(href, cwd, root, remaining, allowed_roots=None, frozen_root=None, *, preview_request=False, extra_roots=None):
     path, grant = resolve_scoped_path(href, cwd, root, allowed_roots=allowed_roots, with_root=True,
-                                      preview_request=preview_request)
+                                      preview_request=preview_request, extra_roots=extra_roots)
     if frozen_root is not None and grant != Path(frozen_root):
         raise PreviewError(403, '共享项目边界已变化，请重新准备')
     if path.is_dir(): return None

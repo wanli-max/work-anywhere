@@ -1544,7 +1544,7 @@ class Handler(BaseHTTPRequestHandler):
             def image_context(tid):
                 if GEMINI.has_thread(tid):
                     item = GEMINI.get_thread(tid)
-                    return {'cwd': item.get('cwd')} if item else None
+                    return {'cwd': item.get('cwd'), 'extra_roots': file_access.gemini_artifact_roots(item.get('native_id') or tid, store='antigravity' if item.get('native_store') == 'desktop' else 'antigravity-cli')} if item else None
                 item = visible_thread(tid)
                 if not item: return None
                 cwd = item.get('cwd') or ''
@@ -1566,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not cwd or not Path(cwd).is_dir():
                         return self.send_json(403, {'error': '会话目录不可用'})
                     try:
-                        data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd)
+                        data = preview_file(parse_qs(url.query).get('path', [''])[0], cwd, extra_roots=file_access.gemini_artifact_roots((gthread or {}).get('native_id') or file_match.group(1), store='antigravity' if (gthread or {}).get('native_store') == 'desktop' else 'antigravity-cli'))
                         return self.send_json(200, data)
                     except PreviewError as error:
                         return self.send_json(error.status, {'error': str(error)})

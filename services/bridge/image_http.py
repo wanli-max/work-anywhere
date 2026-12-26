@@ -21,7 +21,7 @@ def serve_image(handler, url, context):
         requested = parse_qs(url.query).get('path', [''])[0]
         if not requested or len(requested) > 4096: raise PreviewError(400, '无效图片路径')
         result = read_link(requested, scope['cwd'], scope.get('root'), MAX_SVG_BYTES if vector else MAX_BYTES, scope.get('allowed_roots'),
-                           preview_request=True)
+                           preview_request=True, extra_roots=scope.get('extra_roots'))
         if result is None: raise PreviewError(415, '仅支持普通图片文件')
         metadata, raw = result
         if vector:

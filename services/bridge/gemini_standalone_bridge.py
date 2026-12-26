@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import url2pathname
-from file_preview import PreviewError, preview_file, normalize_message_links
+from file_preview import PreviewError, preview_file, normalize_message_links, gemini_artifact_roots
 from image_attachments import MAX_REQUEST_BYTES
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
@@ -958,7 +958,10 @@ class Handler(BaseHTTPRequestHandler):
             def image_context(tid):
                 with BRIDGE.lock:
                     item = BRIDGE.state['threads'].get(tid)
-                    return {'cwd': item.get('cwd')} if item else None
+                    if not item:
+                        return None
+                    store = 'antigravity' if item.get('native_store') == 'desktop' else 'antigravity-cli'
+                    return {'cwd': item.get('cwd'), 'extra_roots': gemini_artifact_roots(item.get('native_id') or tid, store=store)}
             if serve_asset(self, url.path, asset_store(), lambda tid: tid in BRIDGE.state['threads']): return
             if serve_image(self, url, image_context): return
             if serve_file(self, url, image_context): return

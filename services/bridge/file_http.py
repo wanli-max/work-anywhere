@@ -21,7 +21,7 @@ def serve_file(handler, url, context):
         if not requested or len(requested) > 4096:
             raise PreviewError(400, '无效文件路径')
         result = read_link(requested, scope.get('cwd'), scope.get('root'), MAX_BYTES, scope.get('allowed_roots'),
-                           preview_request=True)
+                           preview_request=True, extra_roots=scope.get('extra_roots'))
         if result is None:
             raise PreviewError(415, '仅支持下载普通文件，不支持目录')
         metadata, raw = result

@@ -37,7 +37,7 @@ import forward_delivery
 from image_attachments import MAX_REQUEST_BYTES, attachment_client_id, attachment_message_id
 from attachment_store import AttachmentStore, AttachmentError
 from attachment_http import serve_asset
-from file_preview import PreviewError, preview_file, normalize_message_links
+from file_preview import PreviewError, preview_file, normalize_message_links, gemini_artifact_roots
 import native_sessions
 import codex_native
 import claude_plugins
@@ -4430,10 +4430,15 @@ class Handler(BaseHTTPRequestHandler):
         if forward_delivery.handle(self, url.path, forward_delivery_store(), accept_forward_delivery, forward_delivery_receipt, method='GET'):
             return
         if serve_asset(self,url.path,asset_store(),lambda tid:tid in STATE['threads']):return
+        def gemini_extra_roots(item):
+            if not isinstance(item, dict) or item.get('provider') != 'gemini':
+                return ()
+            store = 'antigravity' if item.get('native_store') == 'desktop' else native_sessions.GEMINI_CLI_STORE
+            return gemini_artifact_roots(item.get('native_id'), home=native_sessions.HOME, store=store)
         def image_context(tid):
             with LOCK:
                 item = STATE['threads'].get(tid)
-                return {'cwd': item.get('cwd')} if item else None
+                return {'cwd': item.get('cwd'), 'extra_roots': gemini_extra_roots(item)} if item else None
         if serve_image(self, url, image_context): return
         if serve_file(self, url, image_context): return
         file_match = re.fullmatch(r'/threads/([0-9a-f-]{36})/file', url.path)
@@ -4444,7 +4449,8 @@ class Handler(BaseHTTPRequestHandler):
             if not item:
                 return self.send_json(404, {'error': '会话不存在'})
             try:
-                return self.send_json(200, preview_file(parse_qs(url.query).get('path', [''])[0], item.get('cwd')))
+                return self.send_json(200, preview_file(parse_qs(url.query).get('path', [''])[0], item.get('cwd'),
+                                                        extra_roots=gemini_extra_roots(item)))
             except PreviewError as exc:
                 return self.send_json(exc.status, {'error': str(exc)})
         if MULTI and url.path == '/project-directories':
