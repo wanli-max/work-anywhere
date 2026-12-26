@@ -81,6 +81,7 @@ class GeminiAcpClient:
         self._listeners = {}     # session_id -> queue.Queue
         self._sessions = {}      # session_id -> {'cwd': str, 'model': str|None, 'last_used': float}
         self._active_turns = {}  # session_id -> int count
+        self._turn_states = {}   # session_id -> active run_prompt state for mid-turn steering
         self._stderr_tail = deque(maxlen=30)
         self._closed = False
         self._unsupported_reason = None
@@ -300,6 +301,9 @@ class GeminiAcpClient:
             self._proc = None
             self._initialized = False
             self._sessions.clear()
+            for st in self._turn_states.values():
+                st['open'] = False
+            self._turn_states.clear()
             pending = list(self._pending.values())
             self._pending.clear()
             listeners = list(self._listeners.values())
@@ -313,6 +317,9 @@ class GeminiAcpClient:
             self._proc = None
             self._initialized = False
             self._sessions.clear()
+            for st in self._turn_states.values():
+                st['open'] = False
+            self._turn_states.clear()
 
     def _terminate_process(self, proc):
         if proc is None:
@@ -323,6 +330,9 @@ class GeminiAcpClient:
                 self._proc = None
                 self._initialized = False
                 self._sessions.clear()
+                for st in self._turn_states.values():
+                    st['open'] = False
+                self._turn_states.clear()
                 pending = list(self._pending.values())
                 self._pending.clear()
                 listeners = list(self._listeners.values())
@@ -518,7 +528,70 @@ class GeminiAcpClient:
             except Exception:
                 pass
 
-    def run_prompt(self, session_id, text, on_update=None, on_started=None):
+    def steer_prompt(self, session_id, text, steer_id=None):
+        """Inject a follow-up prompt into an active ACP turn on `session_id`.
+
+        Antigravity ACP performs non-destructive step-boundary steering: any in-flight
+        tool call finishes cleanly, the prior `session/prompt` hands off with `end_turn`,
+        and the new prompt is injected before the next model invocation.
+
+        Returns True once written to the live ACP stream, or False if no turn is
+        currently accepting steers (caller should queue the message instead).
+        """
+        if not session_id:
+            return False
+        with self._lock:
+            proc = self._proc
+            state = self._turn_states.get(session_id)
+            if (proc is None or proc.poll() is not None or not self._initialized
+                    or state is None or not state['open'] or state['proc'] is not proc):
+                return False
+            self._next_id += 1
+            rid = self._next_id
+            waiter = {
+                'id': rid,
+                'event': threading.Event(),
+                'response': None,
+                'error': None,
+                'queue': state['queue'],
+                'steer_id': steer_id,
+            }
+            self._pending[rid] = waiter
+            prev_latest = state['latest_rid']
+            state['rids'].add(rid)
+            if steer_id is not None:
+                state['steer_ids'][rid] = steer_id
+            state['latest_rid'] = rid
+            if session_id in self._sessions:
+                self._sessions[session_id]['last_used'] = time.monotonic()
+            turn_queue = state['queue']
+        try:
+            self._write_json(
+                proc,
+                {
+                    'jsonrpc': '2.0',
+                    'id': rid,
+                    'method': 'session/prompt',
+                    'params': {
+                        'sessionId': session_id,
+                        'prompt': [{'type': 'text', 'text': text}],
+                    },
+                },
+            )
+            turn_queue.put(('steered', steer_id))
+            return True
+        except (OSError, AcpDisconnectedError):
+            with self._lock:
+                self._pending.pop(rid, None)
+                state['rids'].discard(rid)
+                state['steer_ids'].pop(rid, None)
+                if state['latest_rid'] == rid:
+                    state['latest_rid'] = prev_latest
+                state['open'] = False
+            return False
+
+    def run_prompt(self, session_id, text, on_update=None, on_started=None,
+                   on_steered=None, on_steer_accepted=None, on_steer_rejected=None):
         """Run one turn on `session_id`, streaming updates via `on_update(update_dict)` on the caller thread."""
         self.ensure_started()
         turn_queue = queue.Queue()
@@ -530,9 +603,19 @@ class GeminiAcpClient:
                 raise AcpDisconnectedError('Gemini ACP session is no longer loaded; re-open required')
             self._next_id += 1
             rid = self._next_id
-            waiter = {'event': threading.Event(), 'response': None, 'error': None, 'queue': turn_queue}
+            waiter = {'id': rid, 'event': threading.Event(), 'response': None, 'error': None, 'queue': turn_queue, 'steer_id': None}
+            turn_state = {
+                'proc': proc,
+                'queue': turn_queue,
+                'latest_rid': rid,
+                'rids': {rid},
+                'steer_ids': {},
+                'accepted_steers': set(),
+                'open': True,
+            }
             self._pending[rid] = waiter
             self._listeners[session_id] = turn_queue
+            self._turn_states[session_id] = turn_state
             self._active_turns[session_id] = self._active_turns.get(session_id, 0) + 1
             self._sessions[session_id]['last_used'] = time.monotonic()
 
@@ -565,9 +648,54 @@ class GeminiAcpClient:
                     if callable(on_update):
                         on_update(payload)
                     continue
+                if kind == 'steered':
+                    if callable(on_steered):
+                        on_steered(payload)
+                    continue
                 if kind == 'eof':
                     raise payload
                 if kind == 'done':
+                    done_rid = payload.get('id')
+                    done_resp = payload.get('response')
+                    done_err = payload.get('error')
+                    done_steer_id = payload.get('steer_id')
+                    rejected_err = None
+                    newly_accepted = []
+                    with self._lock:
+                        turn_state['rids'].discard(done_rid)
+                        is_rpc_error = (done_err is not None) or (isinstance(done_resp, dict) and 'error' in done_resp)
+                        if done_steer_id is not None and is_rpc_error and turn_state['rids']:
+                            # Steered prompt was rejected while an earlier prompt is still running: keep earlier turn alive.
+                            turn_state['steer_ids'].pop(done_rid, None)
+                            turn_state['latest_rid'] = max(turn_state['rids'])
+                            rejected_err = done_err if done_err is not None else _extract_error_message(done_resp.get('error'))
+                            still_waiting = True
+                        else:
+                            still_waiting = (done_rid != turn_state['latest_rid']) or bool(turn_state['rids'])
+                            if still_waiting:
+                                for active_rid in list(turn_state['rids']):
+                                    sid_val = turn_state['steer_ids'].get(active_rid)
+                                    if sid_val is not None and sid_val not in turn_state['accepted_steers']:
+                                        turn_state['accepted_steers'].add(sid_val)
+                                        newly_accepted.append(sid_val)
+                            else:
+                                turn_state['open'] = False
+                                if not is_rpc_error:
+                                    stop_reason = str(((done_resp or {}).get('result') or {}).get('stopReason') or '').lower()
+                                    if stop_reason != 'cancelled':
+                                        for sid_val in turn_state['steer_ids'].values():
+                                            if sid_val is not None and sid_val not in turn_state['accepted_steers']:
+                                                turn_state['accepted_steers'].add(sid_val)
+                                                newly_accepted.append(sid_val)
+                    if rejected_err is not None:
+                        if callable(on_steer_rejected):
+                            on_steer_rejected(done_steer_id, rejected_err)
+                        continue
+                    for sid_val in newly_accepted:
+                        if callable(on_steer_accepted):
+                            on_steer_accepted(sid_val)
+                    if still_waiting:
+                        continue
                     # Drain any updates that arrived before the final response
                     while True:
                         try:
@@ -576,12 +704,17 @@ class GeminiAcpClient:
                             break
                         if k2 == 'update' and callable(on_update):
                             on_update(p2)
-                    if payload['error'] is not None:
-                        raise payload['error']
-                    return payload['response']
+                    if done_err is not None:
+                        raise done_err
+                    return done_resp
         finally:
             with self._lock:
+                turn_state['open'] = False
+                for pending_rid in list(turn_state['rids']):
+                    self._pending.pop(pending_rid, None)
                 self._pending.pop(rid, None)
+                if self._turn_states.get(session_id) is turn_state:
+                    self._turn_states.pop(session_id, None)
                 if self._listeners.get(session_id) is turn_queue:
                     self._listeners.pop(session_id, None)
                 rem = self._active_turns.get(session_id, 1) - 1

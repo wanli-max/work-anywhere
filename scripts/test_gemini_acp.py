@@ -70,7 +70,7 @@ class _FakeAcpProcess:
     """In-memory stateful fake `agy acp --stdio` server process."""
     _pid_seq = 50000
 
-    def __init__(self, *, fail_init=False, unsupported=False, unknown_sessions=None, slow_session=None):
+    def __init__(self, *, fail_init=False, unsupported=False, unknown_sessions=None, slow_session=None, reject_concurrent=False):
         _FakeAcpProcess._pid_seq += 1
         self.pid = _FakeAcpProcess._pid_seq
         self.returncode = None
@@ -81,12 +81,16 @@ class _FakeAcpProcess:
         self._unsupported = unsupported
         self._unknown_sessions = set(unknown_sessions or ())
         self._slow_session = slow_session
+        self._reject_concurrent = reject_concurrent
         self._seq = 0
         self._sessions = {}
         self._cancel_events = {}
+        self._active_prompts = {}
+        self._prompt_lock = threading.Lock()
         self.models_set = []
         self.cancelled = []
         self.closed_sessions = []
+        self.prompts_received = []
 
         if self._unsupported:
             self.stderr.push('Error: unknown command "acp" for "agy"\n')
@@ -182,44 +186,77 @@ class _FakeAcpProcess:
         if method == 'session/prompt':
             sid = params['sessionId']
             text = (params.get('prompt') or [{}])[0].get('text', '')
-            cancel_ev = threading.Event()
-            self._cancel_events[sid] = cancel_ev
+            self.prompts_received.append((sid, rid, text))
+            with self._prompt_lock:
+                existing = self._active_prompts.get(sid)
+                if existing is not None:
+                    if self._reject_concurrent:
+                        self._send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32000, 'message': 'session busy'}})
+                        return
+                    # Model Antigravity ACP 1.6.1 step-boundary steering: hand off prior rid with end_turn,
+                    # let in-flight step finish, then reply to the new steered rid.
+                    existing['steered_text'] = text
+                    existing['steered_rid'] = rid
+                    existing['steer_event'].set()
+                    return
+                cancel_ev = threading.Event()
+                steer_ev = threading.Event()
+                slot = {'rid': rid, 'cancel_event': cancel_ev, 'steer_event': steer_ev, 'steered_text': None, 'steered_rid': None}
+                self._cancel_events[sid] = cancel_ev
+                self._active_prompts[sid] = slot
 
             def worker():
-                if self._slow_session and sid == self._slow_session:
+                try:
+                    if self._slow_session and sid == self._slow_session:
+                        self._send({
+                            'jsonrpc': '2.0', 'method': 'session/update',
+                            'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-1', 'content': {'type': 'text', 'text': 'partial...'}}},
+                        })
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            if cancel_ev.is_set():
+                                self._send({'jsonrpc': '2.0', 'id': slot['steered_rid'] or rid, 'result': {'stopReason': 'cancelled'}})
+                                return
+                            if steer_ev.is_set():
+                                # Prior prompt hands off immediately while step completes.
+                                self._send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}})
+                                self._send({
+                                    'jsonrpc': '2.0', 'method': 'session/update',
+                                    'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-steered', 'content': {'type': 'text', 'text': 'steered: ' + slot['steered_text']}}},
+                                })
+                                self._send({'jsonrpc': '2.0', 'id': slot['steered_rid'], 'result': {'stopReason': 'end_turn'}})
+                                return
+                            time.sleep(0.01)
+                    # Emit a tool_call + tool_call_update + streamed assistant chunks
+                    if 'RUN_TOOL' in text:
+                        self._send({
+                            'jsonrpc': '2.0', 'method': 'session/update',
+                            'params': {'sessionId': sid, 'update': {
+                                'sessionUpdate': 'tool_call', 'toolCallId': 'call_1', 'name': 'run_command',
+                                'args': {'CommandLine': 'echo hi'}, 'status': 'in_progress', 'kind': 'execute',
+                            }},
+                        })
+                        self._send({
+                            'jsonrpc': '2.0', 'method': 'session/update',
+                            'params': {'sessionId': sid, 'update': {
+                                'sessionUpdate': 'tool_call_update', 'toolCallId': 'call_1', 'name': 'run_command',
+                                'args': {'CommandLine': 'echo hi'}, 'status': 'completed', 'kind': 'execute',
+                                'rawOutput': {'output': 'hi\n', 'exit_code': 0},
+                            }},
+                        })
                     self._send({
                         'jsonrpc': '2.0', 'method': 'session/update',
-                        'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-1', 'content': {'type': 'text', 'text': 'partial...'}}},
-                    })
-                    if cancel_ev.wait(timeout=5):
-                        self._send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'cancelled'}})
-                        return
-                # Emit a tool_call + tool_call_update + streamed assistant chunks
-                if 'RUN_TOOL' in text:
-                    self._send({
-                        'jsonrpc': '2.0', 'method': 'session/update',
-                        'params': {'sessionId': sid, 'update': {
-                            'sessionUpdate': 'tool_call', 'toolCallId': 'call_1', 'name': 'run_command',
-                            'args': {'CommandLine': 'echo hi'}, 'status': 'in_progress', 'kind': 'execute',
-                        }},
+                        'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-2', 'content': {'type': 'text', 'text': f'reply({sid[-4:]}): '}}},
                     })
                     self._send({
                         'jsonrpc': '2.0', 'method': 'session/update',
-                        'params': {'sessionId': sid, 'update': {
-                            'sessionUpdate': 'tool_call_update', 'toolCallId': 'call_1', 'name': 'run_command',
-                            'args': {'CommandLine': 'echo hi'}, 'status': 'completed', 'kind': 'execute',
-                            'rawOutput': {'output': 'hi\n', 'exit_code': 0},
-                        }},
+                        'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-2', 'content': {'type': 'text', 'text': text}}},
                     })
-                self._send({
-                    'jsonrpc': '2.0', 'method': 'session/update',
-                    'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-2', 'content': {'type': 'text', 'text': f'reply({sid[-4:]}): '}}},
-                })
-                self._send({
-                    'jsonrpc': '2.0', 'method': 'session/update',
-                    'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'messageId': 'step-2', 'content': {'type': 'text', 'text': text}}},
-                })
-                self._send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}})
+                    self._send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}})
+                finally:
+                    with self._prompt_lock:
+                        if self._active_prompts.get(sid) is slot:
+                            self._active_prompts.pop(sid, None)
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -439,6 +476,170 @@ class GeminiAcpClientTests(unittest.TestCase):
                     self.assertEqual(job3['status'], 'cancelled')
                     self.assertTrue(fake_acp.is_running(), 'stopping one Gemini turn must NOT kill the shared ACP daemon')
                     self.assertEqual(len(procs), 1)
+                finally:
+                    fake_acp.close()
+
+    def test_acp_steer_mid_turn_handoff_and_rejection(self):
+        procs = []
+        client = gemini_acp.GeminiAcpClient('/bin/agy', cwd='/tmp', popen_fn=lambda *_a, **_kw: procs.append(_FakeAcpProcess()) or procs[-1])
+        try:
+            sid = client.open_session(cwd='/tmp')
+            procs[0]._slow_session = sid
+            started = threading.Event()
+            steered_events, accepted, rejected, chunks = [], [], [], []
+            result_box = {}
+            def run():
+                result_box['resp'] = client.run_prompt(
+                    sid, 'first slow task',
+                    on_update=lambda u: chunks.append((u.get('content') or {}).get('text', '')),
+                    on_started=started.set,
+                    on_steered=steered_events.append,
+                    on_steer_accepted=accepted.append,
+                    on_steer_rejected=lambda sid_v, err: rejected.append((sid_v, err)),
+                )
+            t = threading.Thread(target=run)
+            t.start()
+            self.assertTrue(started.wait(3))
+            deadline = time.monotonic() + 3
+            while 'partial...' not in chunks and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(client.steer_prompt(sid, 'switch direction now', steer_id='msg-steer-1'))
+            t.join(timeout=5)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(result_box['resp']['result']['stopReason'], 'end_turn')
+            self.assertEqual(steered_events, ['msg-steer-1'])
+            self.assertEqual(accepted, ['msg-steer-1'])
+            self.assertEqual(rejected, [])
+            self.assertIn('steered: switch direction now', ''.join(chunks))
+            # After turn ends, steer_prompt returns False cleanly.
+            self.assertFalse(client.steer_prompt(sid, 'too late', steer_id='msg-late'))
+        finally:
+            client.close()
+
+        # Older ACP server rejecting concurrent session/prompt must notify on_steer_rejected and keep turn 1 alive.
+        procs2 = []
+        client2 = gemini_acp.GeminiAcpClient('/bin/agy', cwd='/tmp', popen_fn=lambda *_a, **_kw: procs2.append(_FakeAcpProcess(reject_concurrent=True)) or procs2[-1])
+        try:
+            sid2 = client2.open_session(cwd='/tmp')
+            procs2[0]._slow_session = sid2
+            started2 = threading.Event()
+            rejected2, chunks2 = [], []
+            box2 = {}
+            def run2():
+                box2['resp'] = client2.run_prompt(
+                    sid2, 'original task',
+                    on_update=lambda u: chunks2.append((u.get('content') or {}).get('text', '')),
+                    on_started=started2.set,
+                    on_steer_rejected=lambda mid, err: rejected2.append((mid, err)),
+                )
+            t2 = threading.Thread(target=run2)
+            t2.start()
+            self.assertTrue(started2.wait(3))
+            deadline = time.monotonic() + 3
+            while 'partial...' not in chunks2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(client2.steer_prompt(sid2, 'rejected steer', steer_id='msg-rej-1'))
+            deadline = time.monotonic() + 3
+            while not rejected2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(rejected2), 1)
+            self.assertEqual(rejected2[0][0], 'msg-rej-1')
+            self.assertIn('busy', str(rejected2[0][1]))
+            # Cancel original turn cleanly after verifying rejection didn't terminate it early.
+            client2.cancel_session(sid2)
+            t2.join(timeout=5)
+            self.assertFalse(t2.is_alive())
+            self.assertEqual(box2['resp']['result']['stopReason'], 'cancelled')
+        finally:
+            client2.close()
+
+    def test_bridge_gemini_acp_steer_and_model_switch_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tok = root / 'token'
+            tok.write_text('test-token', encoding='utf-8')
+            cfg = root / 'config.json'
+            cfg.write_text(json.dumps({
+                'project_root': str(root),
+                'project_name': 'demo',
+                'device_name': 'test',
+                'claude': '/bin/true',
+                'gemini': '/bin/agy',
+                'providers': ['gemini'],
+                'state_file': str(root / 'state.json'),
+                'token_file': str(tok),
+                'port': 0,
+            }), encoding='utf-8')
+            with patch.dict(os.environ, {'WORKANYWHERE_CONFIG': str(cfg)}):
+                spec = importlib.util.spec_from_file_location('claude_bridge_acp_steer_test', ROOT / 'services' / 'bridge' / 'claude_bridge.py')
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+
+            fake_home = root / 'home'
+            conv_dir = fake_home / '.gemini' / mod.native_sessions.GEMINI_CLI_STORE / 'conversations'
+            conv_dir.mkdir(parents=True)
+            procs = []
+            def factory(*_a, **_kw):
+                p = _FakeAcpProcess()
+                procs.append(p)
+                return p
+
+            fake_acp = gemini_acp.GeminiAcpClient('/bin/agy', cwd=str(root), popen_fn=factory, log_file=root / 'acp.log')
+            fake_acp._force_use = True
+            mod.GEMINI_ACP = fake_acp
+            models = [
+                {'id': 'default', 'name': '默认', 'provider': 'gemini'},
+                {'id': 'gemini-4-neon-high', 'name': 'Neon', 'provider': 'gemini'},
+                {'id': 'gemini-4-helium-high', 'name': 'Helium', 'provider': 'gemini'},
+            ]
+            with (patch.object(mod.native_sessions, 'HOME', fake_home),
+                  patch.object(mod, 'model_catalog', return_value=models)):
+                try:
+                    tid = '22222222-2222-4222-8222-222222222222'
+                    mod.STATE['threads'][tid] = {
+                        'id': tid, 'title': 'ACP steer test', 'provider': 'gemini',
+                        'cwd': str(root), 'model': 'gemini-4-neon-high',
+                        'resumable': False, 'messages': [], 'updated_at': time.time(),
+                    }
+                    # Pre-open session so we can mark it slow before running the bridge turn.
+                    sid = fake_acp.open_session(cwd=str(root), model='gemini-4-neon-high')
+                    (conv_dir / f'{sid}.db').write_bytes(b'')
+                    mod.STATE['threads'][tid]['native_id'] = sid
+                    mod.STATE['threads'][tid]['resumable'] = True
+                    procs[0]._slow_session = sid
+
+                    job = {
+                        'id': 'steerjob1', 'thread_id': tid, 'provider': 'gemini',
+                        'model': 'gemini-4-neon-high', 'input_text': 'first step',
+                        'status': 'running', 'created_at': time.time(),
+                    }
+                    mod.STATE['jobs']['steerjob1'] = job
+                    worker = threading.Thread(target=mod.execute, args=(job,))
+                    worker.start()
+                    deadline = time.monotonic() + 3
+                    while not mod.RUNNING.get('steerjob1', {}).get('steer') and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    # Wait until prompt 1 has actually started inside fake ACP.
+                    deadline = time.monotonic() + 3
+                    while not procs[0]._active_prompts.get(sid) and time.monotonic() < deadline:
+                        time.sleep(0.01)
+
+                    # Changing model must queue instead of steering.
+                    switched = mod.post_turn(tid, {'text': 'next with helium', 'confirmed': True, 'mode': 'steer', 'model': 'gemini-4-helium-high'})
+                    self.assertEqual(switched['status'], 'waiting')
+                    self.assertEqual(switched['steer'], 'queued')
+
+                    # Same model steers directly into the running ACP turn!
+                    steered = mod.post_turn(tid, {'text': 'focus on unit tests', 'confirmed': True, 'mode': 'steer', 'model': 'gemini-4-neon-high'})
+                    self.assertEqual(steered['status'], 'steered')
+                    worker.join(timeout=5)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(job['status'], 'completed', job.get('error'))
+                    # Delivered steer must NOT be requeued by settle_steers!
+                    waiting_texts = [j['input_text'] for j in mod.STATE['jobs'].values() if j['status'] == 'waiting']
+                    self.assertEqual(waiting_texts, ['next with helium'])
+                    assistant_texts = [m['text'] for m in mod.STATE['threads'][tid]['messages'] if m['role'] == 'assistant']
+                    self.assertTrue(any('steered: focus on unit tests' in t for t in assistant_texts), assistant_texts)
                 finally:
                     fake_acp.close()
 

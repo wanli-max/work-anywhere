@@ -1308,9 +1308,9 @@ def wait_for_claude_input(thread_id):
 def steer_running_job(thread_id, text, model, speed=None, thinking=None, permission=None, *, insert_only=False, image_paths=None, mentions=None, attachments=None, draft_text=None):
     """Put a message into the thread's running turn, like typing while the CLI works; None when that turn cannot take it.
     Called under LOCK, and only records the message: `_deliver` writes it to the CLI afterwards, outside LOCK (see
-    post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer. agy runs every message it reads as
-    a turn of its own, so Gemini turns take none. The message is kept with the job until the CLI shows that the turn
-    took it (Claude replays it, Codex adds its userMessage item)."""
+    post_turn). Claude reads it from the stdin it keeps open; Codex gets turn/steer; Gemini ACP injects a follow-up
+    session/prompt at the next step boundary (legacy stream-json Gemini turns take none and queue). The message is kept
+    with the job until the CLI shows that the turn took it."""
     running = next((j for j in STATE['jobs'].values() if j['thread_id'] == thread_id and j['status'] == 'running'), None)
     handle = RUNNING.get(running['id']) if running and not running.get('cancel_requested') else None
     running_model = (running.get('model') or 'default') if running else 'default'
@@ -3317,6 +3317,14 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
     if not sid:
         raise last_err or gemini_acp.AcpError('Failed to open Gemini ACP session')
 
+    sid_ref = [sid]
+    steer_open = [True]
+
+    def acp_steer(steer_text, message_id):
+        if not steer_open[0] or job.get('cancel_requested'):
+            return False
+        return GEMINI_ACP.steer_prompt(sid_ref[0], steer_text, steer_id=message_id)
+
     with LOCK:
         item['native_id'] = sid
         item['native_store'] = 'cli'
@@ -3326,8 +3334,8 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
         acp_handle = {
             'process': GEMINI_ACP._proc,
             'shared_process': True,
-            'interrupt': lambda s=sid: GEMINI_ACP.cancel_session(s),
-            'steer': None,
+            'interrupt': lambda: GEMINI_ACP.cancel_session(sid_ref[0]),
+            'steer': acp_steer,
             'answers': {},
             'turn_id': job['id'],
         }
@@ -3449,38 +3457,52 @@ def _run_gemini_acp_turn(job, item, thread_id, native_id, resume, cwd):
                         item['updated_at'] = time.time()
                 emit_stream_done(thread_id, msg_id, final_text=final_cmd, phase='command', role='command')
 
+    def on_steer_rejected(message_id, _err):
+        with LOCK:
+            requeue_steer(job, message_id)
+
     stderr_snapshot = deque(maxlen=20)
     resp = None
-    for prompt_attempt in range(2):
-        try:
-            resp = GEMINI_ACP.run_prompt(
-                sid,
-                job['input_text'],
-                on_update=on_update,
-                on_started=lambda: GEMINI_ACP.cancel_session(sid) if job.get('cancel_requested') else None,
-            )
-            break
-        except gemini_acp.AcpDisconnectedError as exc:
-            if prompt_attempt == 0 and not got_any_update[0] and not job.get('cancel_requested'):
-                try:
-                    sid = GEMINI_ACP.open_session(native_id=sid, cwd=cwd, model=job['model'])
-                    with LOCK:
-                        if job['id'] in RUNNING:
-                            RUNNING[job['id']]['process'] = GEMINI_ACP._proc
-                            RUNNING[job['id']]['interrupt'] = lambda s=sid: GEMINI_ACP.cancel_session(s)
-                    continue
-                except Exception:
-                    pass
-            clear_status()
-            for line in GEMINI_ACP.stderr_summary().splitlines()[-20:]:
-                stderr_snapshot.append(line)
-            if acp_active_msg_id[0]:
-                finalize_text_step()
-            for tid_k, text in list(acp_cmd_steps.items()):
-                if text.strip():
-                    with LOCK:
-                        append_message(item, {'id': f"{job['id']}:cmd:{tid_k}", 'role': 'command', 'phase': 'command', 'text': text.strip()[:4000]})
-            return {'code': 1, 'result': {'is_error': True, 'error': str(exc)}, 'last_assistant_id': last_assistant[0], 'stderr_tail': stderr_snapshot}
+    try:
+        for prompt_attempt in range(2):
+            try:
+                resp = GEMINI_ACP.run_prompt(
+                    sid_ref[0],
+                    job['input_text'],
+                    on_update=on_update,
+                    on_started=lambda: GEMINI_ACP.cancel_session(sid_ref[0]) if job.get('cancel_requested') else None,
+                    on_steered=lambda _mid: finalize_text_step(),
+                    on_steer_accepted=lambda mid: mark_steer_delivered(job, mid),
+                    on_steer_rejected=on_steer_rejected,
+                )
+                break
+            except gemini_acp.AcpDisconnectedError as exc:
+                if prompt_attempt == 0 and not got_any_update[0] and not job.get('cancel_requested'):
+                    try:
+                        sid = GEMINI_ACP.open_session(native_id=sid_ref[0], cwd=cwd, model=job['model'])
+                        sid_ref[0] = sid
+                        with LOCK:
+                            if job['id'] in RUNNING:
+                                RUNNING[job['id']]['process'] = GEMINI_ACP._proc
+                                RUNNING[job['id']]['interrupt'] = lambda: GEMINI_ACP.cancel_session(sid_ref[0])
+                        continue
+                    except Exception:
+                        pass
+                clear_status()
+                for line in GEMINI_ACP.stderr_summary().splitlines()[-20:]:
+                    stderr_snapshot.append(line)
+                if acp_active_msg_id[0]:
+                    finalize_text_step()
+                for tid_k, text in list(acp_cmd_steps.items()):
+                    if text.strip():
+                        with LOCK:
+                            append_message(item, {'id': f"{job['id']}:cmd:{tid_k}", 'role': 'command', 'phase': 'command', 'text': text.strip()[:4000]})
+                return {'code': 1, 'result': {'is_error': True, 'error': str(exc)}, 'last_assistant_id': last_assistant[0], 'stderr_tail': stderr_snapshot}
+    finally:
+        steer_open[0] = False
+        with LOCK:
+            if job['id'] in RUNNING:
+                RUNNING[job['id']]['steer'] = None
 
     clear_status()
     if acp_active_msg_id[0]:

@@ -2588,7 +2588,7 @@ SOFTWARE.
           <fieldset id="runningSendOptions" class="running-send-options hidden">
             <legend>运行中发送</legend>
             <div class="delivery-modes"><label><input type="radio" name="runningSend" value="queued"><span>排队</span></label><label><input type="radio" name="runningSend" value="steer"><span>直接插入</span></label></div>
-            <small>消息会加入当前轮次，Gemini 仍会排队。</small>
+            <small>消息会加入当前轮次，不支持插入的旧桥接会自动排队。</small>
           </fieldset>
           <fieldset id="providerModeOptions" class="running-send-options">
             <legend>侧栏 Agent</legend>
@@ -3258,7 +3258,7 @@ const uiText = initLanguage({
   "排队": ["Queue","キューに追加"],
   "立即执行": ["Run now","今すぐ実行"],
   "直接插入": ["Insert now","すぐに挿入"],
-  "消息会加入当前轮次，Gemini 仍会排队。": ["Adds your message to the current turn. Gemini always queues it.","現在のターンに追加します。Gemini ではキューに入ります。"],
+  "消息会加入当前轮次，不支持插入的旧桥接会自动排队。": ["Adds your message to the current turn; older bridges queue it automatically.","現在のターンに追加します。未対応の古いブリッジでは自動的にキューに入ります。"],
   "侧栏 Agent": ["Sidebar agents","サイドバーのエージェント"],
   "单选": ["Single","単一選択"],
   "多选": ["Multiple","複数選択"],
@@ -8356,14 +8356,14 @@ const uiText = initLanguage({
     refreshComposerMode();scheduleFoldCommands();
   }
   // 运行中发送 (Settings, CLI workspaces): 排队 (the default) keeps a message sent while a turn runs until the turn ends;
-  // 直接插入 puts it into that turn, as the official CLIs do. agy runs every message as a turn of its own, so Gemini always queues.
+  // 直接插入 puts it into that turn (Claude stdin, Codex turn/steer, Gemini ACP step-boundary steer).
   const runningSendKey='workanywhere-running-send',sendModeKey='workanywhere-send-mode',fastDeliveryKey='workanywhere-fast-delivery';
   let accountPreferences=null,accountPreferencesSnapshot=null,accountPreferencesUser='',preferenceBusy=false;const pendingPreferences={};
   function runningSend(){if(accountPreferences)return accountPreferences.runningSend;try{return localStorage.getItem(runningSendKey)==='steer'?'steer':'queued'}catch{return 'queued'}}
   function sendMode(){if(accountPreferences)return accountPreferences.sendMode;try{const v=localStorage.getItem(sendModeKey);return v==='fast'||v==='confirm'?v:(cliBridge()?'fast':'confirm')}catch{return cliBridge()?'fast':'confirm'}}
   function fastDelivery(){if(accountPreferences)return accountPreferences.fastDelivery;try{return localStorage.getItem(fastDeliveryKey)==='immediate'?'immediate':'queue'}catch{return 'queue'}}
   function fastMode(){return cliMode()&&sendMode()==='fast'}
-  function steersInto(thread){return runningSend()==='steer'&&thread?.provider!=='gemini'}
+  function steersInto(thread){return runningSend()==='steer'}
   // Claude decides at submission time whether its running process can accept input. The list may still show idle.
   function claudeCliReply(){return cliBridge()&&(selectedThread?.provider||selectedProject?.provider)==='claude'}
   function cliReplyMode(){

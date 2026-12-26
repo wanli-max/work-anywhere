@@ -1,8 +1,8 @@
 const fs=require('fs'),assert=require('assert');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 // 运行中发送 (Settings, CLI workspaces only). 排队 is the default. With 直接插入, while a turn runs the button reads 发送 and
-// Enter puts the message into that turn at once (mode 'steer'); it shows as sent right away, or as queued when the bridge
-// queued it instead. Gemini (agy cannot take a message mid-turn) and 排队 keep 排队发送 and mode 'queue'.
+// Enter puts the message into that turn at once (mode 'steer', or 'insert' for Claude); it shows as sent right away, or
+// as queued when the bridge queued it instead. 排队 keeps 排队发送 and mode 'queue'.
 (async()=>{
  const browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}),headless:true});
  try{
@@ -168,15 +168,29 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  assert.equal(posts.at(-1).body.mode,'queue');
  await page.click('#settingsButton');await page.locator('input[name="sendMode"][value="fast"]').check();await page.click('#settingsClose');
 
- // Gemini cannot take a message into a running turn: 排队发送 as before.
+ // Gemini ACP supports mid-turn steering under 直接插入 (and falls back cleanly if an older bridge queues it).
  await page.evaluate(()=>{document.querySelector('#providerSwitch [data-provider="gemini"]')?.click()});
  await open(page,gemini);await page.waitForSelector('[data-message-id="a1"]');
- await page.fill('#reply','给 Gemini 的');
- assert.equal(await sendText(page),'排队发送');
+ await page.fill('#reply','给 Gemini 的插话');
+ assert.equal(await sendText(page),'发送');
+ answer=steered(gemini,'g-1');
+ await page.click('#send');await page.waitForFunction(()=>document.querySelector('[data-message-id="local:steer:g-1"]'));
+ assert.equal(posts.at(-1).body.mode,'steer');
+ // If a non-ACP or legacy bridge queues it instead, show the queued notice cleanly.
+ answer=()=>({status:202,json:{job_id:'g'.repeat(32),thread_id:gemini,status:'waiting',steer:'queued'}});
+ await page.fill('#reply','旧桥接排队');await page.click('#send');await page.waitForFunction(()=>document.querySelector('#reply').value==='');
+ assert.equal(posts.at(-1).body.mode,'steer');
+ assert((await liveTexts(page)).some(text=>text.includes('这条消息已排队')),'queued fallback notice shown');
+
+ // 排队: today's behaviour, applied at once and kept across a reload.
+ await open(page,gemini);await page.waitForSelector('[data-message-id="a1"]');
+ await page.fill('#reply','Gemini 排队');
+ await page.click('#settingsButton');await page.locator('#runningSendOptions input[value="queued"]').check();
+ await page.click('#settingsClose');
+ assert.equal(await sendText(page),'排队发送','Gemini queues under 排队');
  await page.click('#send');await page.waitForFunction(()=>document.querySelector('#reply').value==='');
  assert.equal(posts.at(-1).body.mode,'queue');
 
- // 排队: today's behaviour, applied at once and kept across a reload.
  await open(page,busy);await page.waitForSelector('[data-message-id="a1"]');
  await page.fill('#reply','排队的');
  await page.click('#settingsButton');await page.locator('#runningSendOptions input[value="queued"]').check();
@@ -208,6 +222,6 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.close();
 
  assert.deepEqual(errors,[]);
- console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once (发送, shown as sent, or kept as a draft when insertion is unavailable; a stop preserves it); Gemini and 排队 queue; Claude uses live bridge state even with an idle listing; confirmation can steer or queue; setting kept across reload and sign-out; not on the desktop workspace');
+ console.log('PASS: 运行中发送 defaults to 排队; 直接插入 sends into the running turn at once for Claude, Codex and Gemini ACP (发送, shown as sent, or queued fallback); 排队 queues; Claude uses live bridge state even with an idle listing; confirmation can steer or queue; setting kept across reload and sign-out; not on the desktop workspace');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exitCode=1});
