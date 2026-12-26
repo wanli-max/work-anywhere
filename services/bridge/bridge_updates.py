@@ -28,7 +28,8 @@ RESIDENT = frozenset({
     'BridgeHTTPServer', '_Subscriber', 'start_workers', 'worker', 'native_monitor',
     'active_thread_monitor', 'account_monitor', 'codex_name_worker', 'preread_worker',
     'preread_next', 'save', 'fail_interrupted_jobs', 'claim_job', 'subscribe_events',
-    'unsubscribe_events', 'publish_changes', 'account_signed_in', 'trim_messages', 'prune_jobs',
+    'unsubscribe_events', 'publish_changes', 'account_signed_in', 'agent_busy', 'agent_upgraded',
+    'trim_messages', 'prune_jobs',
 })
 
 

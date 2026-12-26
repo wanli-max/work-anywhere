@@ -617,8 +617,21 @@
     #cliCode{-webkit-text-security:disc;width:100%;min-width:0;padding:12px;font-size:16px;color:var(--ink);background:var(--field-bg);border:1px solid var(--line-strong);border-radius:12px}
     #cliSubmit,#cliStart{margin-top:12px;width:100%}
     #cliCancel{display:block;margin:4px auto 0}
-    #loginNotice{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px 4px 14px}
-    #loginNotice button{margin:0;padding:6px 14px}
+    #loginNotice,#agentUpdateNotice{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px 4px 14px}
+    #loginNotice button,#agentUpdateNotice button{margin:0;padding:6px 14px;min-height:44px;flex:none}
+    .agent-notice-actions{display:flex;align-items:center;gap:6px;flex:none}
+    .agent-update-dot{width:7px;height:7px;border-radius:999px;background:var(--accent);flex:none}
+    .agent-update-badge{font-size:11px;font-weight:600;color:var(--on-accent-soft);background:var(--accent-soft);border:1px solid var(--accent);border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:middle}
+    #agentUpdatesDialog{width:min(92vw,480px)}#agentUpdatesDialog .settings-head{margin-bottom:8px}
+    #agentUpdateMachine{min-width:0;flex:1;width:auto;margin:0;min-height:44px;font-size:16px}#agentUpdatesCheck,#agentUpdatesClose{flex:none;min-height:44px}
+    #agentUpdatesClose{min-width:44px}#agentUpdatesStatus{min-height:18px;margin-top:10px}
+    .account-row[data-state="update_available"] .account-plan,.account-row[data-state="upgrading"] .account-plan,.account-row[data-state="waiting_idle"] .account-plan{color:var(--accent)}
+    .account-row[data-state="failed"] .account-plan{color:var(--danger,#c53030)}
+    #agentUpgradeConfirm{margin-top:14px;padding:14px;border:1px solid var(--line-strong);border-radius:14px;background:var(--surface)}
+    #agentUpgradeConfirm h3{margin:0;font-size:15px;font-weight:600;color:var(--ink)}
+    #agentUpgradeConfirm p{margin:8px 0 12px;font-size:13px;line-height:1.55;color:var(--ink-2)}
+    .agent-confirm-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+    .agent-confirm-actions button{min-height:44px;padding:8px 16px}
     #accountsClose{min-width:44px;min-height:44px}#accountsStatus{min-height:18px;margin-top:10px}
     .settings-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
     .settings-head h2{margin:0}
@@ -2448,7 +2461,7 @@ SOFTWARE.
 <div class="shell" id="shell">
   <aside class="sidebar" id="sidebar">
     <div class="side-top">
-      <div class="brand-row"><div class="brand"><div class="brand-name">Work <span>Anywhere</span></div></div><div class="brand-actions"><button id="feishuButton" class="feishu-button" type="button" hidden aria-label="飞书 CLI" aria-haspopup="dialog" aria-controls="feishuDialog" title="飞书 CLI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m3 6 8 5 10-7-6 16-5-7-7-7Zm7 7 11-9"/></svg><span id="feishuDot" class="feishu-dot hidden" aria-hidden="true"></span></button><button hidden id="sproutButton" class="feishu-button" type="button" aria-label="Sprout 方案验证" aria-haspopup="dialog" aria-controls="sproutVerificationDialog" title="Sprout 方案验证"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21v-9M12 15C4 15 3 10 3 5c7 0 9 3 9 10ZM12 12c0-7 4-9 9-9 0 6-3 9-9 9Z"/></svg></button><button id="planButton" class="plan-button" type="button" aria-label="计划模式" aria-haspopup="dialog" aria-controls="planDialog" title="每日/每周计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9.5 10.6 11l2.8-3"/><path d="M15 9.5h2"/><path d="M9 15h8"/></svg><span id="planBadge" class="plan-badge hidden" aria-hidden="true"></span></button><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button>
+      <div class="brand-row"><div class="brand"><div class="brand-name">Work <span>Anywhere</span></div></div><div class="brand-actions"><button id="feishuButton" class="feishu-button" type="button" hidden aria-label="飞书 CLI" aria-haspopup="dialog" aria-controls="feishuDialog" title="飞书 CLI"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m3 6 8 5 10-7-6 16-5-7-7-7Zm7 7 11-9"/></svg><span id="feishuDot" class="feishu-dot hidden" aria-hidden="true"></span></button><button hidden id="sproutButton" class="feishu-button" type="button" aria-label="Sprout 方案验证" aria-haspopup="dialog" aria-controls="sproutVerificationDialog" title="Sprout 方案验证"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21v-9M12 15C4 15 3 10 3 5c7 0 9 3 9 10ZM12 12c0-7 4-9 9-9 0 6-3 9-9 9Z"/></svg></button><button id="planButton" class="plan-button" type="button" aria-label="计划模式" aria-haspopup="dialog" aria-controls="planDialog" title="每日/每周计划模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9.5 10.6 11l2.8-3"/><path d="M15 9.5h2"/><path d="M9 15h8"/></svg><span id="planBadge" class="plan-badge hidden" aria-hidden="true"></span></button><button id="inboxButton" class="inbox-button" type="button" aria-label="站内消息" aria-haspopup="dialog" aria-controls="inboxDialog" title="收到的转发消息"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="inboxBadge" class="inbox-badge hidden" aria-hidden="true"></span></button><button id="settingsButton" class="secondary settings-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settingsDialog" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span><span id="settingsUpdateDot" class="agent-update-dot hidden" aria-hidden="true"></span></button>
         <button id="sidebarToggle" class="pane-icon-btn sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-keyshortcuts="Control+B Meta+B" aria-label="收起列表" title="收起列表 (Ctrl+B / ⌘B)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/><path class="sidebar-arrow" d="m16.5 9-3 3 3 3"/>
@@ -2505,6 +2518,7 @@ SOFTWARE.
       <div id="handoffNote" class="handoff-note hidden" role="note"><span id="handoffText"></span><button id="openContinuation" class="hidden" type="button">打开接续的会话</button></div>
       <div id="terminalNote" class="handoff-note hidden" role="note">这条会话正在终端里运行，等它结束后才能从网页续聊。输入框里的内容会保留。</div><div id="localNote" class="handoff-note hidden" role="note">其他窗口也打开了这条会话。网页会使用独立 CLI 继续执行，请避免同时发送。</div>
       <div id="loginNotice" class="handoff-note hidden" role="status"><span id="loginNoticeText"></span><button type="button" id="loginNoticeButton" aria-haspopup="dialog" aria-controls="accountsDialog">登录</button></div>
+      <div id="agentUpdateNotice" class="handoff-note hidden" role="status"><span id="agentUpdateNoticeText"></span><div class="agent-notice-actions"><button type="button" id="agentUpdateDismiss" class="secondary">稍后</button><button type="button" id="agentUpdateNoticeButton" aria-haspopup="dialog" aria-controls="agentUpdatesDialog">查看升级</button></div></div>
       <div id="composeError" class="compose-error hidden" role="alert"></div><div id="queuedInstructions" class="queued-instructions hidden" aria-label="排队中的指令" aria-live="polite"></div>
       <div id="compactStatus" class="model-status hidden" role="status">正在压缩上下文…</div>
       <div id="slashMenu" class="slash-menu hidden" role="listbox" aria-label="会话快捷指令"></div>
@@ -2604,6 +2618,7 @@ SOFTWARE.
         <h3>账号与工作区</h3>
         <div class="settings-links">
           <button id="accountSettings" class="settings-entry" type="button" aria-haspopup="dialog" aria-controls="accountsDialog"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/></svg><span><strong>账号与订阅 <span class="account-experiment">实验</span></strong><small>登录编程工具，查看订阅</small></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
+          <button id="agentUpdateSettings" class="settings-entry" type="button" aria-haspopup="dialog" aria-controls="agentUpdatesDialog"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/><path d="M5 19h14"/></svg><span><strong>编程工具版本<span id="agentUpdateBadge" class="agent-update-badge hidden">有更新</span></strong><small>自动检测最新版本，确认后后台升级</small></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
           <button id="projectPinsSettings" class="settings-entry" type="button" aria-haspopup="dialog" aria-controls="projectPinsDialog" aria-labelledby="projectPinsLabel" aria-describedby="projectPinsHint"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6m-5 0v6l-4 4v2h12v-2l-4-4V4m-2 12v5"/></svg><span><strong id="projectPinsLabel">项目置顶</strong><small id="projectPinsHint">管理侧栏中的置顶项目</small></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
           <button id="forwardSettings" class="settings-entry" type="button" aria-labelledby="forwardSettingsTitle" aria-describedby="forwardSettingsHint"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5 7 7-7 7v-4c-5 0-8 1-11 4 1-7 4-10 11-10z"/></svg><span><strong id="forwardSettingsTitle">转发消息</strong><small id="forwardSettingsHint">选择会话和消息，发给其他用户</small></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button>
           <details id="moreSettings">
@@ -2727,6 +2742,22 @@ SOFTWARE.
   <div id="accountRows" aria-label="编程工具账号"></div>
   <p id="accountsStatus" class="account-note" role="status" aria-live="polite"></p>
   <p class="account-note" id="accountsFooter">信息最多缓存 1 分钟。「未知」表示工具未提供订阅级别。</p>
+</dialog>
+<dialog id="agentUpdatesDialog" tabindex="-1" aria-labelledby="agentUpdatesTitle">
+  <div class="settings-head"><h2 id="agentUpdatesTitle">编程工具版本</h2><button id="agentUpdatesClose" class="secondary" type="button" aria-label="关闭编程工具版本">关闭</button></div>
+  <p class="account-note">自动获取已启用编程工具的最新版本；升级仅在你确认后于后台执行。</p>
+  <div class="account-device"><label for="agentUpdateMachine">机器</label><select id="agentUpdateMachine"></select><button id="agentUpdatesCheck" class="secondary" type="button">检查更新</button></div>
+  <section id="agentUpgradeConfirm" class="hidden" aria-labelledby="agentUpgradeConfirmTitle">
+    <h3 id="agentUpgradeConfirmTitle" tabindex="-1"></h3>
+    <p id="agentUpgradeConfirmText"></p>
+    <div class="agent-confirm-actions">
+      <button id="agentUpgradeConfirmCancel" type="button" class="secondary">取消</button>
+      <button id="agentUpgradeConfirmOk" type="button" class="primary">确认后台升级</button>
+    </div>
+  </section>
+  <div id="agentUpdateRows" aria-label="编程工具版本列表"></div>
+  <p id="agentUpdatesStatus" class="account-note" role="status" aria-live="polite"></p>
+  <p class="account-note" id="agentUpdatesFooter">仅提醒新版本，不会未经确认自动升级。正在运行的任务完成后才会执行升级。</p>
 </dialog>
 <dialog id="codexSettings" aria-labelledby="codexSettingsTitle">
   <div class="settings-head"><h2 id="codexSettingsTitle">Codex 会话设置</h2><button type="button" class="secondary" id="codexSettingsClose">关闭</button></div>
@@ -6838,7 +6869,7 @@ const uiText = initLanguage({
       +'<style id="wa-viz-theme">'+vizThemeCss()+'</style>'
       +'<script>window.openai={widgetState:null,setWidgetState:function(){return Promise.resolve()}};'
       +'window.addEventListener("message",function(e){if(e.data&&e.data.type==="wa-viz-theme"&&typeof e.data.css==="string"){var s=document.getElementById("wa-viz-theme");if(s)s.textContent=e.data.css}});'
-      +'<\/script></head><body>'+html
+      +'<\/script><\/head><body>'+html
       +'<script>(function(){var id='+safeId+';function report(){var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);if(h>0)parent.postMessage({type:"wa-viz-height",id:id,height:h+12},"*")}window.addEventListener("load",report);if(window.ResizeObserver&&document.body)new ResizeObserver(report).observe(document.body);setTimeout(report,60);setTimeout(report,300)})();<\/script>'
       +'</body></html>';
   }
@@ -9228,6 +9259,7 @@ const uiText = initLanguage({
   $('sessionSearch').addEventListener('keydown',event=>{if(event.key==='Escape'&&$('sessionSearch').value){event.preventDefault();$('sessionSearch').value='';renderSidebar()}});
   function renderUsage(payload,provider=selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider)){
     loginNotice(payload,provider);
+    agentUpdateNotice(payload);
     const data=payload.usageByProvider?(payload.usageByProvider[provider]||{}):payload,limits=Object.values(data.rateLimitsByLimitId||{});
       if(!limits.length&&data.rateLimits)limits.push(data.rateLimits);
     // The first 5-hour and weekly windows with a number win; scoped weekly limits (e.g. Claude · Fable) come later and are left out.
@@ -9290,7 +9322,7 @@ const uiText = initLanguage({
   // What the composer and the menu say for the tool on screen, from the machine's last answer; in the CLI workspace 读取中 before
   // its first one. Opening a session, picking a tool and switching machines all come through here (configureProvider, useMachine).
   function showUsage(provider=selectedThread?.provider||(workspaceProvider==='multi'?activeProvider:workspaceProvider)){
-    if(!usageData)$('loginNotice').classList.add('hidden');
+    if(!usageData){$('loginNotice').classList.add('hidden');$('agentUpdateNotice').classList.add('hidden');$('settingsUpdateDot').classList.add('hidden');$('agentUpdateBadge').classList.add('hidden')}
     if(usageData)renderUsage(usageData,provider);
     else if(cliBridge()){usageSaid=uiText('额度读取中');quotaPlaceholder(uiText('读取中'),usageSaid);usageNote('');$('modelButton').classList.remove('quota-warning')}
     else{$('quota').replaceChildren();$('quota').title=''}
@@ -11596,6 +11628,227 @@ const uiText = initLanguage({
     if($('accountsDialog').open)return;
     ++accountReadSequence;clearTimeout(accountReadTimer);stopLogin();
     (accountReturn?.offsetWidth?accountReturn:$('reply')).focus({preventScroll:true});
+  });
+  let agentUpdateSeq=0,agentUpdateTimer=0,agentUpdateReturn=null,pendingUpgrade=null,agentUpdateWasBusy=false;
+  const agentUpdateDismissed=new Map();
+  const agentDismissKey='workanywhere:dismissed-agent-updates';
+  function loadDismissedAgentUpdates(){
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(agentDismissKey)||'{}');
+      if(saved&&typeof saved==='object')for(const [k,v] of Object.entries(saved))if(typeof v==='string')agentUpdateDismissed.set(k,v);
+    }catch{}
+  }
+  loadDismissedAgentUpdates();
+  function saveDismissedAgentUpdates(){
+    try{sessionStorage.setItem(agentDismissKey,JSON.stringify(Object.fromEntries(agentUpdateDismissed)))}catch{}
+  }
+  function canManageAgentUpdates(machine,data){
+    return Boolean(machine&&machines.some(m=>m.id===machine&&!m.shared)&&data?.supported&&data?.canUpgrade);
+  }
+  function availableAgentUpdates(data){
+    const providers=data?.providers;
+    if(!providers||typeof providers!=='object')return [];
+    return ['codex','claude','gemini'].map(p=>providers[p]).filter(info=>info?.updateAvailable&&!['waiting_idle','upgrading'].includes(info?.upgrade?.state));
+  }
+  function agentUpdateSignature(items){
+    return items.map(i=>i.provider+':'+(i.latestVersion||'')).join(',');
+  }
+  function agentUpdateNotice(payload){
+    const machine=currentMachine||machines[0]?.id,data=payload?.agentUpdates;
+    const items=canManageAgentUpdates(machine,data)?availableAgentUpdates(data):[];
+    const hasUpdates=items.length>0;
+    $('settingsUpdateDot').classList.toggle('hidden',!hasUpdates);
+    $('agentUpdateBadge').classList.toggle('hidden',!hasUpdates);
+    const sig=agentUpdateSignature(items);
+    const dismissed=hasUpdates&&agentUpdateDismissed.get(machine)===sig;
+    const show=hasUpdates&&!dismissed;
+    $('agentUpdateNotice').classList.toggle('hidden',!show);
+    if(!show)return;
+    if(items.length===1){
+      const item=items[0],name=providerNames[item.provider]||item.provider;
+      $('agentUpdateNoticeText').textContent=name+uiText(' 有新版本 ')+item.latestVersion+(item.currentVersion?uiText('（当前 ')+item.currentVersion+'）':'');
+    }else{
+      $('agentUpdateNoticeText').textContent=items.map(i=>providerNames[i.provider]||i.provider).join('、')+uiText(' 有新版本可后台升级');
+    }
+    $('agentUpdateNoticeButton').onclick=()=>{
+      if(machine!==(currentMachine||machines[0]?.id))return;
+      openAgentUpdates(machine,$('agentUpdateNoticeButton'));
+    };
+    $('agentUpdateDismiss').onclick=()=>{
+      agentUpdateDismissed.set(machine,sig);saveDismissedAgentUpdates();
+      $('agentUpdateNotice').classList.add('hidden');
+    };
+  }
+  function clearUpgradeConfirm(){
+    pendingUpgrade=null;
+    $('agentUpgradeConfirm').classList.add('hidden');
+  }
+  function showUpgradeConfirm(machine,info){
+    const mLabel=machines.find(m=>m.id===machine)?.label||machineLabel();
+    const name=providerNames[info.provider]||info.provider;
+    pendingUpgrade={machine,provider:info.provider,latestVersion:info.latestVersion};
+    $('agentUpgradeConfirmTitle').textContent=uiText('确认后台升级 ')+name;
+    const ver=info.currentVersion&&info.latestVersion?`（${info.currentVersion} → ${info.latestVersion}）`:(info.latestVersion?`（最新 ${info.latestVersion}）`:'');
+    $('agentUpgradeConfirmText').textContent=`将在「${mLabel}」后台升级 ${name}${ver}。若该工具当前有运行中的任务，会等待任务完成后自动开始，新任务将使用新版本。`;
+    $('agentUpgradeConfirm').classList.remove('hidden');
+    $('agentUpgradeConfirmOk').disabled=false;
+    $('agentUpgradeConfirmTitle').focus({preventScroll:true});
+  }
+  function renderAgentUpdateRows(data,fallbackState='loading'){
+    const machine=$('agentUpdateMachine').value,providers=data?.providers;
+    const allowActions=canManageAgentUpdates(machine,data);
+    $('agentUpdateRows').replaceChildren(...['codex','claude','gemini'].map(provider=>{
+      const info=providers?.[provider];
+      const upgrade=info?.upgrade||{state:'idle'};
+      const row=document.createElement('section'),head=document.createElement('div'),name=document.createElement('h3'),badge=document.createElement('span');
+      let state=fallbackState,label=uiText('读取中…');
+      if(providers){
+        if(!info){state='unavailable';label=uiText('未接入')}
+        else if(upgrade.state==='waiting_idle'){state='waiting_idle';label=uiText('等待空闲…')}
+        else if(upgrade.state==='upgrading'){state='upgrading';label=uiText('后台升级中…')}
+        else if(upgrade.state==='succeeded'&&!info.updateAvailable){state='succeeded';label=uiText('已升级')}
+        else if(upgrade.state==='failed'){state='failed';label=uiText('升级失败')}
+        else if(info.checking){state='loading';label=uiText('检查中…')}
+        else if(info.updateAvailable){state='update_available';label=uiText('有新版本')}
+        else if(info.currentVersion&&info.latestVersion){state='ready';label=uiText('已是最新')}
+        else{state='unknown';label=uiText('版本未知')}
+      }else{
+        const map={loading:uiText('读取中…'),unsupported:uiText('暂不支持'),offline:uiText('无法读取'),shared:uiText('仅设备所有者可升级')};
+        label=map[fallbackState]||uiText('未知');
+      }
+      row.className='account-row';row.dataset.provider=provider;row.dataset.state=state;
+      head.className='account-row-head';name.textContent=providerNames[provider];badge.className='account-plan';badge.textContent=label;
+      const icon=providerBadge(provider);icon.setAttribute('aria-hidden','true');name.prepend(icon);
+      head.append(name,badge);row.append(head);
+      if(info){
+        const versionLine=document.createElement('p');versionLine.className='account-identity';
+        const parts=[];
+        if(info.currentVersion)parts.push(uiText('当前 ')+info.currentVersion);
+        if(info.latestVersion)parts.push(uiText('最新 ')+info.latestVersion);
+        versionLine.textContent=parts.length?parts.join(' · '):(info.checking?uiText('正在检测本地与最新版本…'):uiText('暂未读取到版本信息'));
+        row.append(versionLine);
+      }
+      const details=[];
+      if(upgrade.note&&upgrade.state!=='idle')details.push(upgrade.note);
+      else if(info?.checkError)details.push(info.checkError);
+      if(Number.isFinite(info?.checkedAt))details.push(uiText('检查于 ')+new Date(info.checkedAt*1000).toLocaleTimeString(uiText.locale(),{hour:'2-digit',minute:'2-digit'}));
+      const note=document.createElement('p');note.className='account-note';note.textContent=details.join(' · ');
+      const active=upgrade.state==='waiting_idle'||upgrade.state==='upgrading';
+      if(allowActions&&info&&(active||info.updateAvailable)){
+        const actions=document.createElement('div'),button=document.createElement('button');
+        actions.className='account-action';button.type='button';
+        if(active){
+          button.className='secondary';button.textContent=uiText('取消升级');
+          button.setAttribute('aria-label',uiText('取消升级 ')+providerNames[provider]);
+          button.onclick=()=>void postAgentUpdate(machine,{action:'cancel',provider,id:upgrade.id});
+        }else{
+          button.className='primary';button.textContent=uiText('后台升级');
+          button.setAttribute('aria-label',uiText('后台升级 ')+providerNames[provider]);
+          button.onclick=()=>showUpgradeConfirm(machine,info);
+        }
+        actions.append(note,button);row.append(actions);
+      }else if(details.length){
+        row.append(note);
+      }
+      return row;
+    }));
+  }
+  async function loadAgentUpdates(refresh=false,attempt=0){
+    clearTimeout(agentUpdateTimer);
+    const seq=++agentUpdateSeq,machine=$('agentUpdateMachine').value;
+    const isShared=machines.some(m=>m.id===machine&&m.shared);
+    if(isShared){
+      clearUpgradeConfirm();renderAgentUpdateRows(null,'shared');
+      $('agentUpdatesStatus').textContent=uiText('只有设备所有者可以查看并执行该机器的编程工具升级。');
+      $('agentUpdatesCheck').disabled=true;return;
+    }
+    if(!attempt)renderAgentUpdateRows(null,'loading');
+    $('agentUpdatesCheck').disabled=true;
+    $('agentUpdatesStatus').textContent=refresh?uiText('正在检查最新版本…'):uiText('正在读取版本状态…');
+    try{
+      const path=refresh?'/api/codex/agent-updates?refresh=1':'/api/codex/agent-updates';
+      const data=await api(path,{machine});
+      if(seq!==agentUpdateSeq||!$('agentUpdatesDialog').open)return;
+      if(!data||!data.supported||typeof data.providers!=='object'){
+        renderAgentUpdateRows(null,'unsupported');
+        $('agentUpdatesStatus').textContent=uiText('这台机器尚未支持编程工具自动版本检测，请先更新它的 Work Anywhere 桥接。');
+        return;
+      }
+      renderAgentUpdateRows(data);
+      const list=Object.values(data.providers);
+      const busy=list.some(i=>i?.checking||['waiting_idle','upgrading'].includes(i?.upgrade?.state));
+      const anySucceeded=list.some(i=>i?.upgrade?.state==='succeeded');
+      if(machine===(currentMachine||machines[0]?.id)&&usageData){
+        usageData={...usageData,agentUpdates:data};
+        usageByMachine.set(usageSlot(machine),{data:usageData,failure:null});
+        agentUpdateNotice(usageData);
+      }
+      if(busy){
+        agentUpdateWasBusy=true;
+        const upgrading=list.some(i=>['waiting_idle','upgrading'].includes(i?.upgrade?.state));
+        $('agentUpdatesStatus').textContent=upgrading?uiText('正在后台执行升级，你可以随时关闭此窗口…'):uiText('正在获取最新版本信息…');
+        if(attempt<180)agentUpdateTimer=setTimeout(()=>void loadAgentUpdates(false,attempt+1),upgrading?2000:1200);
+      }else{
+        const avail=availableAgentUpdates(data);
+        $('agentUpdatesStatus').textContent=avail.length?`发现 ${avail.length} 个工具有新版本，确认后可后台升级`:(anySucceeded?uiText('后台升级已完成，新任务将使用新版本'):uiText('已检查所有已启用编程工具的版本'));
+        if(agentUpdateWasBusy&&anySucceeded&&machine===(currentMachine||machines[0]?.id)){
+          usageByMachine.delete(usageSlot(machine));
+          void loadUsage(true);queueSync({projects:true});
+        }
+        agentUpdateWasBusy=false;
+      }
+    }catch(error){
+      if(seq!==agentUpdateSeq||!$('agentUpdatesDialog').open)return;
+      renderAgentUpdateRows(null,error.status===404?'unsupported':'offline');
+      $('agentUpdatesStatus').textContent=error.status===404?uiText('这台机器尚未支持编程工具版本检测，请更新桥接。'):(uiText('读取失败：')+(error.message||uiText('请检查机器连接')));
+    }finally{if(seq===agentUpdateSeq)$('agentUpdatesCheck').disabled=isShared}
+  }
+  async function postAgentUpdate(machine,body){
+    clearUpgradeConfirm();clearTimeout(agentUpdateTimer);
+    const seq=++agentUpdateSeq;
+    $('agentUpdatesCheck').disabled=true;
+    $('agentUpdatesStatus').textContent=body.action==='cancel'?uiText('正在取消后台升级…'):uiText('正在提交后台升级请求…');
+    try{
+      const data=await api('/api/codex/agent-updates',{machine,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(seq!==agentUpdateSeq||!$('agentUpdatesDialog').open)return;
+      renderAgentUpdateRows(data);
+      if(machine===(currentMachine||machines[0]?.id)&&usageData){
+        usageData={...usageData,agentUpdates:data};
+        usageByMachine.set(usageSlot(machine),{data:usageData,failure:null});
+        agentUpdateNotice(usageData);
+      }
+      const busy=Object.values(data.providers||{}).some(i=>i?.checking||['waiting_idle','upgrading'].includes(i?.upgrade?.state));
+      agentUpdateWasBusy=busy;
+      $('agentUpdatesStatus').textContent=body.action==='cancel'?uiText('已请求取消后台升级'):(busy?uiText('已开始后台升级，正在跟踪进度…'):uiText('状态已更新'));
+      if(busy)agentUpdateTimer=setTimeout(()=>void loadAgentUpdates(false,1),1500);
+    }catch(error){
+      if(seq!==agentUpdateSeq||!$('agentUpdatesDialog').open)return;
+      $('agentUpdatesStatus').textContent=uiText('操作失败：')+(error.message||uiText('请稍后重试'));
+    }finally{if(seq===agentUpdateSeq)$('agentUpdatesCheck').disabled=false}
+  }
+  function openAgentUpdates(machine,trigger){
+    agentUpdateReturn=trigger;clearUpgradeConfirm();agentUpdateWasBusy=false;
+    const choices=machines.length?machines:[{id:currentMachine||'',label:machineLabel()}];
+    $('agentUpdateMachine').replaceChildren(...choices.map(m=>new Option(m.label,m.id)));
+    $('agentUpdateMachine').value=machine||choices[0].id;
+    $('agentUpdatesDialog').showModal();$('agentUpdatesDialog').focus({preventScroll:true});
+    void loadAgentUpdates(false,0);
+  }
+  $('agentUpdateSettings').onclick=()=>openAgentUpdates(currentMachine,$('agentUpdateSettings'));
+  $('agentUpdateMachine').onchange=()=>{clearUpgradeConfirm();agentUpdateWasBusy=false;void loadAgentUpdates(false,0)};
+  $('agentUpdatesCheck').onclick=()=>{clearUpgradeConfirm();void loadAgentUpdates(true,0)};
+  $('agentUpdatesClose').onclick=()=>$('agentUpdatesDialog').close();
+  $('agentUpgradeConfirmCancel').onclick=()=>clearUpgradeConfirm();
+  $('agentUpgradeConfirmOk').onclick=()=>{
+    if(!pendingUpgrade)return;
+    const {machine,provider}=pendingUpgrade;
+    $('agentUpgradeConfirmOk').disabled=true;
+    void postAgentUpdate(machine,{action:'upgrade',provider,confirmed:true});
+  };
+  $('agentUpdatesDialog').addEventListener('close',()=>{
+    if($('agentUpdatesDialog').open)return;
+    ++agentUpdateSeq;clearTimeout(agentUpdateTimer);clearUpgradeConfirm();agentUpdateWasBusy=false;
+    (agentUpdateReturn?.offsetWidth?agentUpdateReturn:$('reply')).focus({preventScroll:true});
   });
   let updateRead=0,updateTimer=0,updateBusy=false;
   const updateVisible=()=>$('settingsDialog').open&&!$('prefs-updates').hidden;

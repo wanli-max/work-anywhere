@@ -743,6 +743,41 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
         return self.send_json(*bridge_request("/account-login", payload, base=machine["base"],
                                               token_file=machine["token_file"]))
 
+    def agent_updates_request(self, post=False):
+        """Read coding-agent version info or trigger a user-confirmed background upgrade on an owned device."""
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        if post:
+            if self.headers.get_all("Origin") != [ALLOWED_ORIGIN]:
+                return self.send_json(403, {"error": "升级请求来源无效"})
+            if set(query) != {"machine"} or len(query["machine"]) != 1 or not query["machine"][0]:
+                return self.send_json(400, {"error": "请先选择要升级的设备"})
+            machine, _, error = self.machine_target(query["machine"][0])
+        else:
+            machine, _, error = self.machine_target()
+        if error:
+            return self.send_json(*error)
+        if machine.get("shared_share"):
+            if post:
+                return self.send_json(403, {"error": "只有设备所有者可以升级编程工具"})
+            return self.send_json(200, {"supported": False, "canUpgrade": False, "updateAvailable": False,
+                                        "availableProviders": [], "providers": {}})
+        if not post:
+            suffix = "?refresh=1" if query.get("refresh") == ["1"] else ""
+            return self.send_json(*bridge_request("/agent-updates" + suffix, base=machine["base"],
+                                                  token_file=machine["token_file"]))
+        try:
+            if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1
+                    or not 0 < int(self.headers["Content-Length"]) <= 1024):
+                raise ValueError()
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if not isinstance(payload, dict) or not set(payload) <= {"action", "provider", "confirmed", "id"}:
+                raise ValueError()
+        except (ValueError, TypeError, RecursionError):
+            return self.send_json(400, {"error": "升级请求无效"})
+        return self.send_json(*bridge_request("/agent-updates", payload, base=machine["base"],
+                                              token_file=machine["token_file"]))
+
     def relay_settings(self, path):
         """Settings 「内网设备」: list, add or drop the devices a machine relays (?machine= picks the machine)."""
         machine, _, error = self.machine_target()
@@ -1130,6 +1165,8 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             return self.relay_settings(path)
         if path == '/api/codex/updates':
             return self.updates_request()
+        if path == "/api/codex/agent-updates":
+            return self.agent_updates_request(post=False)
         if path == "/api/codex/usage":
             m_chk, _, m_err = self.machine_target()
             if m_err:
@@ -1587,6 +1624,8 @@ class Handler(FeishuMixin, SectionMixin, PreferenceMixin, PlanMixin, SuperAgentM
             return
         if path == '/api/codex/updates':
             return self.updates_request(post=True)
+        if path == "/api/codex/agent-updates":
+            return self.agent_updates_request(post=True)
         if path == "/api/codex/account-login":
             return self.account_login()
         if path == "/api/codex/machine-name":

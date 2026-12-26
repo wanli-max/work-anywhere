@@ -12,4 +12,6 @@ ROUTES = re.compile(
 def allowed_route(method, path):
     if path == '/account-login' or re.fullmatch(r'/threads/[0-9a-f-]{36}/delete', path):
         return method == 'POST'
+    if path == '/agent-updates':
+        return method in ('GET', 'POST')
     return bool(ROUTES.fullmatch(path) or (method == 'GET' and FILE_READ.fullmatch(path)))

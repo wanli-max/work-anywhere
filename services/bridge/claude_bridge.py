@@ -49,6 +49,7 @@ import session_policy
 from claude_account import ClaudeAccount, CodexAccount, GeminiAccount, gemini_signed_out, gemini_subprocess_env
 import relays
 from cli_login import LoginManager
+from agent_updates import AgentUpdateManager
 from account_details import AccountDetails, read_codex, read_claude, read_gemini
 import subprocess
 _REAL_POPEN = subprocess.Popen
@@ -107,6 +108,35 @@ CLI_LOGIN = LoginManager({
     **({'codex': native_sessions.codex_binary} if CODEX_ACCOUNT else {}),
     **({'gemini': lambda: CONFIG['gemini']} if GEMINI_ACCOUNT and 'gemini' in ENABLED else {}),
 } if os.name == 'posix' else {}, account_signed_in)
+
+
+def agent_busy(provider):
+    with LOCK:
+        return any(
+            j['status'] == 'running' and STATE['threads'].get(j['thread_id'], {}).get('provider', 'claude') == provider
+            for j in STATE['jobs'].values()
+        )
+
+
+def agent_upgraded(provider):
+    if provider == 'claude':
+        ACCOUNT.models_at = 0
+    elif provider == 'gemini' and GEMINI_ACCOUNT is not None:
+        GEMINI_ACCOUNT.models_at = 0
+        if GEMINI_ACP is not None:
+            threading.Thread(target=GEMINI_ACP.reset, daemon=True).start()
+    elif provider == 'codex' and CODEX_ACCOUNT is not None:
+        try:
+            LIVE.current['native_sessions'].refresh_codex_models()
+        except Exception:
+            pass
+
+
+AGENT_UPDATES = AgentUpdateManager({
+    **({'claude': lambda: CONFIG['claude']} if 'claude' in ENABLED and CONFIG.get('claude') else {}),
+    **({'codex': native_sessions.codex_binary} if CODEX_ACCOUNT else {}),
+    **({'gemini': lambda: CONFIG['gemini']} if GEMINI_ACCOUNT and 'gemini' in ENABLED and CONFIG.get('gemini') else {}),
+} if os.name == 'posix' else {}, is_busy=agent_busy, on_upgraded=agent_upgraded)
 CLAUDE_COMMANDS = claude_commands.Catalog()
 MAX_WORKERS = max(1, min(8, int(CONFIG.get('max_workers', 4))))
 CODEX_OPEN_ELSEWHERE = '其他程序正在使用这条 Codex 会话。请等任务结束并退出原会话，再从网页继续。'
@@ -1103,6 +1133,10 @@ def account_monitor():
                 futures.append(pool.submit(_run_codex_aux))
             for fut in futures:
                 fut.result()
+            try:
+                AGENT_UPDATES.refresh()
+            except Exception as exc:
+                print('Agent version check failed:', type(exc).__name__, flush=True)
             time.sleep(10)
 
 
@@ -4591,6 +4625,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {'error': str(exc)})
             except codex_native.CodexRpcError as exc:
                 return self.send_json(502, {'error': str(exc)})
+        if url.path == '/agent-updates':
+            force = parse_qs(url.query).get('refresh', [''])[0] == '1'
+            return AGENT_UPDATES.handle_get(self, refresh=force)
         if CODEX_ACCOUNT is not None and url.path == '/models':
             native_sessions.refresh_codex_models()
         data = None
@@ -4611,7 +4648,8 @@ class Handler(BaseHTTPRequestHandler):
                 if GEMINI_ACCOUNT is not None:
                     usage['gemini'] = GEMINI_ACCOUNT.usage
                 data = {'usageByProvider': usage, 'accounts': ACCOUNT_DETAILS.snapshot(),
-                        'loginProviders': sorted(CLI_LOGIN.binaries)}
+                        'loginProviders': sorted(CLI_LOGIN.binaries),
+                        'agentUpdates': AGENT_UPDATES.snapshot()}
             if queue_edit.handle(self, url.path, edit_waiting_job):
                 return
             match = re.fullmatch(r'/jobs/([0-9a-f]{32})', url.path)
@@ -4647,6 +4685,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {'error': 'Forbidden'})
         if self.path == '/account-login':
             return CLI_LOGIN.handle(self)
+        if urlsplit(self.path).path == '/agent-updates':
+            return AGENT_UPDATES.handle_post(self)
         if queue_recovery.handle(self, urlsplit(self.path).path, recovery_controller, post=True): return
         if self.path == '/relays' or re.fullmatch(r'/relays/[a-z0-9-]{1,24}/remove', self.path):
             return self.relay_settings()
