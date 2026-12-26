@@ -61,6 +61,10 @@ from urllib.parse import urlsplit, parse_qs
 
 CONFIG = json.loads(Path(os.environ['WORKANYWHERE_CONFIG']).read_text(encoding='utf-8'))
 ROOT = Path(CONFIG['project_root']).resolve()
+native_sessions.CONFIGURED_PROJECT_ROOTS = tuple(dict.fromkeys(
+    p for p in [CONFIG['project_root'], *(e.get('root') for e in CONFIG.get('projects', []) if isinstance(e, dict))]
+    if isinstance(p, str) and p and Path(p).is_absolute()
+))
 STATE_FILE = Path(CONFIG['state_file'])
 TOKEN = Path(CONFIG['token_file']).read_text().strip()
 PROJECT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, str(ROOT)))

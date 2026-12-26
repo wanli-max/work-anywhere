@@ -4924,5 +4924,41 @@ for line in sys.stdin:
         finally:
             b._gemini_pool_close_all()
 
+    def test_configured_external_symlink_project_root_is_registered_for_discovery(self):
+        import sqlite3
+        import uuid
+        b = self.bridge
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as fake_home_str:
+            fake_home = Path(fake_home_str)
+            external_target = Path(outer) / 'mat_llm_real'
+            external_target.mkdir()
+            symlink_root = fake_home / 'mat_llm'
+            symlink_root.symlink_to(external_target)
+            secondary = fake_home / 'work-anywhere'
+            secondary.mkdir()
+            conv_dir = fake_home / '.gemini' / b.native_sessions.GEMINI_CLI_STORE / 'conversations'
+            conv_dir.mkdir(parents=True)
+            conv_id = str(uuid.uuid4())
+            (conv_dir / f'{conv_id}.db').write_bytes(b'')
+            sdb = fake_home / '.gemini' / b.native_sessions.GEMINI_CLI_STORE / 'conversation_summaries.db'
+            with sqlite3.connect(sdb) as db:
+                db.execute('''CREATE TABLE conversation_summaries (
+                    conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time INTEGER,
+                    status TEXT, parent_conversation_id TEXT, nesting_depth INTEGER,
+                    last_user_input_time INTEGER, source TEXT
+                )''')
+                uris = json.dumps([symlink_root.as_uri(), external_target.as_uri(), secondary.as_uri()])
+                db.execute(
+                    'INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)',
+                    (conv_id, '数据飞轮', uris, int(time.time()), 'CASCADE_RUN_STATUS_IDLE', '', 0, int(time.time()), 'cli'),
+                )
+            # Bridge registration makes the symlinked external project_root discoverable instead of falling back to secondary.
+            self.assertIn(b.CONFIG['project_root'], b.native_sessions.CONFIGURED_PROJECT_ROOTS)
+            with patch.object(b.native_sessions, 'HOME', fake_home), \
+                 patch.object(b.native_sessions, 'CONFIGURED_PROJECT_ROOTS', (str(symlink_root), str(secondary))):
+                found = {row['native_id']: row for row in b.native_sessions.gemini_discover(home=fake_home)}
+                self.assertIn(conv_id, found)
+                self.assertEqual(found[conv_id]['cwd'], str(external_target.resolve()))
+
 if __name__ == '__main__':
     unittest.main()
