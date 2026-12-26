@@ -3113,6 +3113,7 @@ function initLanguage(labels) {
     apply(document, true);
     return true;
   };
+  translate.locale = () => language;
   translate.format = (source, values) => translate(source).replace(/[{](\w+)[}]/g,
     (token, name) => Object.hasOwn(values, name) ? String(values[name]) : token);
   translate.applyLabels = apply;
@@ -11731,7 +11732,7 @@ const uiText = initLanguage({
       const details=[];
       if(upgrade.note&&upgrade.state!=='idle')details.push(upgrade.note);
       else if(info?.checkError)details.push(info.checkError);
-      if(Number.isFinite(info?.checkedAt))details.push(uiText('检查于 ')+new Date(info.checkedAt*1000).toLocaleTimeString(uiText.locale(),{hour:'2-digit',minute:'2-digit'}));
+      if(Number.isFinite(info?.checkedAt))details.push(uiText('检查于 ')+new Date(info.checkedAt*1000).toLocaleTimeString(document.documentElement.lang,{hour:'2-digit',minute:'2-digit'}));
       const note=document.createElement('p');note.className='account-note';note.textContent=details.join(' · ');
       const active=upgrade.state==='waiting_idle'||upgrade.state==='upgrading';
       if(allowActions&&info&&(active||info.updateAvailable)){
