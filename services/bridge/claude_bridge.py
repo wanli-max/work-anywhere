@@ -115,6 +115,9 @@ GEMINI_LOGIN_HINT = re.compile(r"run 'agy' to log in|please sign in", re.I)
 STOP_GRACE = 10  # seconds a stopped task gets to exit before it is killed
 STEER_CONFIRM_WAIT = 5  # seconds a message sent into a running Codex turn waits for Codex to take it
 STEER_ANSWER_WAIT = 3  # seconds a Codex task whose turn is over still waits for answers to turn/steer
+GOAL_INTERRUPTED_CONTINUATION_GRACE = 15.0  # seconds to wait after an interrupted turn before releasing an idle Goal runner
+GOAL_COMPLETED_CONTINUATION_GRACE = 90.0  # bounded wait between completed Goal turns before releasing an idle app-server
+GOAL_OWNER_EXIT_GRACE = 0.5  # brief readback window after owner-RPC Goal pause/clear before closing stdin
 # job id -> {'process': Popen, 'interrupt': callable or None, 'steer': callable or None}, for stopping a task and
 # for putting a message into its turn
 RUNNING = {}
@@ -1671,6 +1674,7 @@ def execute(job):
     compact_error = None
     last_assistant_id = None
     steer_calls = {}  # Codex turn/steer request id -> (message id, Event set once Codex has answered)
+    goal_calls = {}  # Codex thread/goal/* owner-RPC request id -> receipt dict
     try:
         if provider == 'gemini' and gemini_commands.parse(job['input_text']):
             expected = gemini_commands.validate(job['input_text'], item,
@@ -1828,11 +1832,43 @@ def execute(job):
                 'capabilities': {'experimentalApi': True}}})
             send_rpc({'method': 'initialized'})
             codex_thread_id, turn_id = native_id, None
-            goal_state = {'goal': item.get('goal'), 'awaiting_continuation': False, 'check_due': None}
+            goal_state = {
+                'goal': item.get('goal'),
+                'awaiting_continuation': False,
+                'check_due': None,
+                'continuation_deadline': None,
+                'last_turn_status': None,
+                'rpc_open': False,
+                'exit_due': None,
+                'used_owner_rpc': False,
+            }
             steer_lock = threading.Lock()  # held while a steer is written, so none goes to the stdin closed below
-            calls_lock = threading.Lock()  # for steer_state and steer_calls; never held while writing
+            calls_lock = threading.Lock()  # for steer_state, steer_calls, interrupt_calls, and goal_calls; never held while writing
             steer_state = {'open': False, 'next': 100}  # turn/steer request ids start above the fixed ones
             interrupt_calls = {}
+            def goal_rpc(method, params, timeout=12.0):
+                receipt = {'event': threading.Event(), 'reply': None, 'error': None}
+                with calls_lock:
+                    if not goal_state['rpc_open']:
+                        raise codex_native.CodexRpcError('Owned connection unavailable; readback required, no competing writer started')
+                    call = steer_state['next']
+                    steer_state['next'] += 1
+                    goal_state['used_owner_rpc'] = True
+                    goal_calls[call] = receipt
+                try:
+                    send_rpc({'id': call, 'method': method, 'params': params})
+                except (OSError, ValueError) as exc:
+                    with calls_lock:
+                        goal_calls.pop(call, None)
+                        goal_state['rpc_open'] = False
+                    raise codex_native.CodexRpcError('Native send failed; operation result may be unknown') from exc
+                if not receipt['event'].wait(timeout):
+                    with calls_lock:
+                        goal_calls.pop(call, None)
+                    raise codex_native.CodexRpcError('Native response timed out; read back before retrying')
+                if receipt['error'] is not None:
+                    raise receipt['error']
+                return receipt['reply']
             def request_current_interrupt(target):
                 receipt = {'event': threading.Event()}
                 with calls_lock:
@@ -1887,6 +1923,14 @@ def execute(job):
             # Codex's output is read on a thread of its own, so the wait for answers to turn/steer can end: the
             # app-server stays up for more requests once the turn is over.
             codex_out = queue.Queue()
+            _WAKE = object()
+            def wake_codex():
+                try:
+                    codex_out.put_nowait(_WAKE)
+                except Exception:
+                    pass
+            with LOCK:
+                handle['wake'] = wake_codex
             def read_codex():
                 try:
                     for out_line in process.stdout:
@@ -1897,25 +1941,57 @@ def execute(job):
             threading.Thread(target=read_codex, daemon=True).start()
             def codex_lines():
                 while True:
-                    if compact_deadline and time.monotonic() >= compact_deadline:
+                    now_m = time.monotonic()
+                    if compact_deadline and now_m >= compact_deadline:
                         raise RuntimeError('未能确认压缩结果，请刷新会话核对后再试')
-                    deadlines = [t for t in (answers_due, goal_state['check_due'], compact_deadline) if t is not None]
-                    timeout = max(0.05, min(deadlines) - time.monotonic()) if deadlines else None
+                    if goal_state['exit_due'] is not None and now_m >= goal_state['exit_due']:
+                        with calls_lock:
+                            pending_goal = bool(goal_calls)
+                            steers_left = bool(steer_calls)
+                        if not pending_goal and not steers_left:
+                            return
+                    if goal_state['awaiting_continuation'] and (
+                            job.get('cancel_requested')
+                            or (goal_state['continuation_deadline'] is not None and now_m >= goal_state['continuation_deadline'])):
+                        with calls_lock:
+                            pending_goal = bool(goal_calls)
+                        if not pending_goal:
+                            return
+                    deadlines = [t for t in (answers_due, goal_state['check_due'], goal_state['continuation_deadline'], goal_state['exit_due'], compact_deadline) if t is not None]
+                    timeout = max(0.01, min(deadlines) - now_m) if deadlines else None
                     try:
                         line = codex_out.get(timeout=timeout)
                     except queue.Empty:
                         now_m = time.monotonic()
                         if answers_due is not None and now_m >= answers_due:
                             return  # unanswered in time: the task ends, and those messages wait for the next turn
+                        if goal_state['exit_due'] is not None and now_m >= goal_state['exit_due']:
+                            with calls_lock:
+                                pending_goal = bool(goal_calls)
+                                steers_left = bool(steer_calls)
+                            if not pending_goal and not steers_left:
+                                return
+                        if goal_state['awaiting_continuation'] and (
+                                job.get('cancel_requested')
+                                or (goal_state['continuation_deadline'] is not None and now_m >= goal_state['continuation_deadline'])):
+                            with calls_lock:
+                                pending_goal = bool(goal_calls)
+                            if not pending_goal:
+                                return
                         if goal_state['check_due'] is not None and now_m >= goal_state['check_due']:
                             goal_state['check_due'] = None
                             if job.get('cancel_requested'):
-                                return
+                                with calls_lock:
+                                    pending_goal = bool(goal_calls)
+                                if not pending_goal:
+                                    return
                             # Re-check authoritative goal status on the persistent app-server connection.
                             try:
                                 send_rpc({'id': 8, 'method': 'thread/goal/get', 'params': {'threadId': codex_thread_id}})
                             except OSError:
                                 return
+                        continue
+                    if line is _WAKE:
                         continue
                     if line is None:
                         return
@@ -1975,6 +2051,34 @@ def execute(job):
                     if answers_due is not None and not steers_left:
                         break
                     continue
+                with calls_lock:
+                    goal_call = goal_calls.pop(event.get('id'), None) if 'method' not in event else None
+                if goal_call is not None:
+                    if 'error' in event:
+                        err = event['error']
+                        msg = str(err.get('message') or err) if isinstance(err, dict) else str(err)
+                        code_err = err.get('code') if isinstance(err, dict) else None
+                        goal_call['error'] = codex_native.CodexRpcError(msg, code_err)
+                    else:
+                        res = event.get('result')
+                        goal_call['reply'] = res if isinstance(res, dict) else {}
+                        if goal_state['awaiting_continuation']:
+                            if 'cleared' in goal_call['reply']:
+                                goal_state['goal'] = None
+                                goal_state['awaiting_continuation'] = False
+                                goal_state['check_due'] = None
+                                goal_state['continuation_deadline'] = None
+                                goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                            elif 'goal' in goal_call['reply']:
+                                updated_goal = codex_native.normalize_goal(goal_call['reply'].get('goal'))
+                                goal_state['goal'] = updated_goal
+                                if not updated_goal or updated_goal.get('status') != 'active':
+                                    goal_state['awaiting_continuation'] = False
+                                    goal_state['check_due'] = None
+                                    goal_state['continuation_deadline'] = None
+                                    goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                    goal_call['event'].set()
+                    continue
                 if event.get('id') == 1:
                     if 'error' in event:
                         result = {'is_error': True, 'error': str(event['error'].get('message') or event['error'])}
@@ -2015,8 +2119,13 @@ def execute(job):
                         result = {'is_error': True, 'error': 'Codex 未返回新会话 ID，消息未发送'}
                         break
                     codex_thread_id = returned_id or codex_thread_id
+                    with calls_lock:
+                        goal_state['rpc_open'] = True
                     with LOCK:
                         item['native_id'] = codex_thread_id
+                        handle['goal_rpc'] = goal_rpc
+                        handle['goal_ready'] = True
+                        handle['codex_thread_id'] = codex_thread_id
                         if job['model'] == 'default' and event['result'].get('model'):
                             item['model'] = event['result']['model']
                         save({})
@@ -2084,14 +2193,25 @@ def execute(job):
                         item['goal'] = g
                         save({'projects': True, 'history': True}, thread_ids={thread_id})
                     if g and g.get('status') == 'active' and not job.get('cancel_requested'):
-                        # Keep persistent app-server alive while native Goal stays active across turns.
+                        # Keep persistent app-server alive for a bounded window while native Goal awaits continuation.
                         goal_state['awaiting_continuation'] = True
-                        goal_state['check_due'] = time.monotonic() + 12.0
+                        now_m = time.monotonic()
+                        goal_state['check_due'] = now_m + 12.0
+                        if goal_state['continuation_deadline'] is None:
+                            grace = (GOAL_INTERRUPTED_CONTINUATION_GRACE
+                                     if goal_state['last_turn_status'] == 'interrupted'
+                                     else GOAL_COMPLETED_CONTINUATION_GRACE)
+                            goal_state['continuation_deadline'] = now_m + grace
                         continue
                     goal_state['awaiting_continuation'] = False
                     goal_state['check_due'] = None
+                    goal_state['continuation_deadline'] = None
                     with calls_lock:
                         steers_left = bool(steer_calls)
+                        pending_goal = bool(goal_calls)
+                    if pending_goal:
+                        goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                        continue
                     if not steers_left:
                         break
                     answers_due = time.monotonic() + STEER_ANSWER_WAIT
@@ -2123,7 +2243,13 @@ def execute(job):
                     if goal_state['awaiting_continuation'] and (not g or g.get('status') != 'active'):
                         goal_state['awaiting_continuation'] = False
                         goal_state['check_due'] = None
-                        break
+                        goal_state['continuation_deadline'] = None
+                        with calls_lock:
+                            keep_open = bool(goal_calls) or goal_state['used_owner_rpc']
+                        if keep_open:
+                            goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                        else:
+                            break
                     continue
                 if method == 'thread/goal/cleared' and params.get('threadId') in (None, codex_thread_id):
                     goal_state['goal'] = None
@@ -2134,7 +2260,13 @@ def execute(job):
                     if goal_state['awaiting_continuation']:
                         goal_state['awaiting_continuation'] = False
                         goal_state['check_due'] = None
-                        break
+                        goal_state['continuation_deadline'] = None
+                        with calls_lock:
+                            keep_open = bool(goal_calls) or goal_state['used_owner_rpc']
+                        if keep_open:
+                            goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                        else:
+                            break
                     continue
                 if method == 'turn/started' and params.get('threadId') in (None, codex_thread_id):
                     new_turn_id = (params.get('turn') or {}).get('id')
@@ -2142,6 +2274,9 @@ def execute(job):
                         turn_id = new_turn_id
                         goal_state['awaiting_continuation'] = False
                         goal_state['check_due'] = None
+                        goal_state['continuation_deadline'] = None
+                        goal_state['exit_due'] = None
+                        goal_state['last_turn_status'] = None
                         interrupt = {'id': 4, 'method': 'turn/interrupt', 'params': {'threadId': codex_thread_id, 'turnId': turn_id}}
                         with calls_lock:
                             steer_state['open'] = True
@@ -2251,10 +2386,12 @@ def execute(job):
                     with calls_lock:
                         steer_state['open'] = False
                         steers_left = bool(steer_calls)
+                        pending_goal = bool(goal_calls)
                     if compact_id:
                         if not result['is_error'] and not compact_completed:
                             result = {'is_error': True, 'error': '未收到 Codex 的压缩完成记录，请刷新会话核对'}
                         break
+                    goal_state['last_turn_status'] = status
                     has_active_goal = (
                         (status == 'completed' or (status == 'interrupted' and ended_id and request.get('turn_id') == ended_id))
                         and not job.get('cancel_requested')
@@ -2266,6 +2403,9 @@ def execute(job):
                         # Do not mistake a single completed turn for Goal completion: verify via thread/goal/get.
                         send_rpc({'id': 8, 'method': 'thread/goal/get', 'params': {'threadId': codex_thread_id}})
                         continue
+                    if pending_goal:
+                        goal_state['exit_due'] = time.monotonic() + GOAL_OWNER_EXIT_GRACE
+                        continue
                     if not steers_left:
                         break
                     answers_due = time.monotonic() + STEER_ANSWER_WAIT  # read on until Codex has answered the steer requests still out
@@ -2275,6 +2415,16 @@ def execute(job):
                     result = {'is_error': True, 'error': str(err_obj.get('message') if isinstance(err_obj, dict) else err_obj)}
             with steer_lock, calls_lock:  # waits for a steer being written
                 steer_state['open'] = False
+                goal_state['rpc_open'] = False
+                pending_goals = list(goal_calls.values())
+                goal_calls.clear()
+            with LOCK:
+                handle['goal_ready'] = False
+                handle['goal_rpc'] = None
+                handle['wake'] = None
+            for receipt in pending_goals:
+                receipt['error'] = codex_native.CodexRpcError('Native connection closed; operation result may be unknown')
+                receipt['event'].set()
             try:
                 process.stdin.close()
             except OSError:
@@ -2944,6 +3094,10 @@ def execute(job):
             save({'projects': True, 'history': True, 'jobs': True}, thread_ids={thread_id})
         for _, confirmed in list(steer_calls.values()):
             confirmed.set()  # steer requests Codex never answered: theirs are settled above
+        for receipt in list(goal_calls.values()):
+            if receipt.get('error') is None and receipt.get('reply') is None:
+                receipt['error'] = codex_native.CodexRpcError('Native connection closed; operation result may be unknown')
+            receipt['event'].set()
 
 
 def codex_error(text):
@@ -3745,6 +3899,9 @@ def stop_thread(thread_id):
     _gemini_pool_discard(thread_id)
     if handle:
         interrupt_job(handle)
+        wake = handle.get('wake')
+        if wake:
+            wake()
     return {'stopped': running['id'] if running else None, 'cancelled': [text for _, text in sorted(cancelled, key=lambda c: c[0])],
             **({'withdrawn': withdrawn} if withdrawn else {})}
 
@@ -3964,31 +4121,75 @@ def goal_controller(tid):
     with LOCK: item = dict(STATE['threads'].get(tid) or {})
     if not item: raise KeyError(tid)
     if item.get('provider') != 'codex': raise ValueError('Goal requires Codex')
-    native_id = item.get('native_id', tid)
-    def runtime():
+    def active_owner():
         with LOCK:
             current = STATE['threads'].get(tid, {})
+            native_id = current.get('native_id', tid)
             jobs = [j for j in STATE['jobs'].values() if j['thread_id'] == tid]
-            running = any(j['status'] == 'running' for j in jobs)
+            running_job = next((j for j in jobs if j['status'] == 'running'), None)
             pending = any(j['status'] == 'waiting' for j in jobs)
             external = bool(current.get('external_active'))
-        opened = external or (not running and native_sessions.codex_thread_open(native_id))
-        return {'state': 'running' if running or external else 'idle', 'writer_busy': bool(opened), 'pending': pending}
+            handle = RUNNING.get(running_job['id']) if running_job else None
+            proc = handle.get('process') if handle else None
+            alive = bool(handle and (proc is None or proc.poll() is None))
+            owned = bool(running_job and alive)
+            rpc = handle.get('goal_rpc') if (owned and handle.get('goal_ready')) else None
+            owner_tid = (handle.get('codex_thread_id') if owned else None) or native_id
+        return {
+            'native_id': owner_tid,
+            'running': running_job is not None,
+            'pending': pending,
+            'external': external,
+            'owned': owned,
+            'controllable': bool(owned and rpc is not None and not external),
+            'rpc': rpc,
+        }
+    def runtime():
+        info = active_owner()
+        opened = info['external'] or (not info['running'] and native_sessions.codex_thread_open(info['native_id']))
+        return {
+            'state': 'running' if info['running'] or info['external'] else 'idle',
+            'writer_busy': bool(opened),
+            'pending': info['pending'],
+            'controllable': info['controllable'],
+            'control_source': 'bridge_owner' if info['owned'] else 'external_or_unowned',
+        }
+    unowned = object()
+    def owner_rpc(method, params):
+        info = active_owner()
+        if not info['owned']:
+            return unowned
+        if not info['controllable'] or info['rpc'] is None:
+            raise codex_native.CodexRpcError('Owned connection unavailable; readback required, no competing writer started')
+        result = info['rpc'](method, {'threadId': info['native_id'], **params})
+        if not isinstance(result, dict):
+            raise codex_native.CodexRpcError('Invalid owner receipt; no competing fallback permitted')
+        return result
     def read():
-        result = codex_native.get_goal(native_sessions.codex_binary(), native_id)
+        info = active_owner()
+        res = owner_rpc('thread/goal/get', {})
+        result = ({'goal': codex_native.normalize_goal(res.get('goal'))}
+                  if res is not unowned else codex_native.get_goal(native_sessions.codex_binary(), info['native_id']))
         if not result.get('warning') and 'goal' in result:
             with LOCK:
                 if tid in STATE['threads']: STATE['threads'][tid]['goal'] = result['goal']
         return result
     def write(fields):
-        result = codex_native.set_goal(native_sessions.codex_binary(), native_id, **fields)
+        info = active_owner()
+        rpc_params = {'origin': 'user', **{('tokenBudget' if k == 'token_budget' else k): v for k, v in fields.items()}}
+        res = owner_rpc('thread/goal/set', rpc_params)
+        result = ({'goal': codex_native.normalize_goal(res.get('goal'))}
+                  if res is not unowned else codex_native.set_goal(native_sessions.codex_binary(), info['native_id'], **fields))
         with LOCK:
             if tid in STATE['threads']:
                 STATE['threads'][tid]['goal'] = result.get('goal')
                 save({'projects': True, 'history': True}, thread_ids={tid})
         return result
     def clear():
-        result = codex_native.clear_goal(native_sessions.codex_binary(), native_id)
+        info = active_owner()
+        res = owner_rpc('thread/goal/clear', {'origin': 'user'})
+        result = ({'cleared': bool(res.get('cleared', True))}
+                  if res is not unowned else codex_native.clear_goal(native_sessions.codex_binary(), info['native_id']))
         if result.get('cleared'):
             with LOCK:
                 if tid in STATE['threads']:

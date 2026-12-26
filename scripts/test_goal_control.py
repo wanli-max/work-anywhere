@@ -192,6 +192,7 @@ class DesktopGoalTests(unittest.TestCase):
         self.kind = 'idle'; self.calls = []
         def write(binary, tid, **fields):
             self.calls.append(fields); self.goal.update(fields); return {'goal': self.goal.copy()}
+        self._orig_visible_thread = self.b.visible_thread
         for name, value in (
             ('visible_thread', lambda tid: {'id': tid, 'cwd': str(self.case.root), 'status': {'type': self.kind}}),
             ('GOAL_RUNNERS', {}), ('stop_thread', None)):
@@ -346,6 +347,237 @@ for line in sys.stdin:
             self.assertTrue(runner['ready'])
             self.assertEqual(session.call('test/stats', {})['starts'], 1)
             launch.assert_called_once()
+
+    def test_unowned_runtime_invalidates_stale_thread_cache(self):
+        import time
+        tid = desktop_fixture.THREAD
+        stale_entry = {'id': tid, 'cwd': str(self.case.root), 'status': {'type': 'active'}}
+        fresh_entry = {'id': tid, 'cwd': str(self.case.root), 'status': {'type': 'idle'}}
+        snapshots = []
+        def fake_snapshot(include_cwd=False):
+            snapshots.append(include_cwd)
+            with self.b.THREAD_CACHE_LOCK:
+                self.b.THREAD_CACHE[tid] = dict(fresh_entry)
+                self.b.THREAD_CACHE_AT = time.monotonic()
+            return {'projects': [{'threads': [dict(fresh_entry)]}]}
+        with (patch.object(self.b, 'visible_thread', self._orig_visible_thread),
+              patch.object(self.b, 'threads_snapshot', side_effect=fake_snapshot)):
+            with self.b.THREAD_CACHE_LOCK:
+                self.b.THREAD_CACHE[tid] = dict(stale_entry)
+                self.b.THREAD_CACHE_AT = time.monotonic() - (self.b.GOAL_CACHE_MAX_AGE + 1.0)
+            ctrl = self.b.goal_controller(tid)
+            rt = ctrl.runtime()
+            self.assertEqual(rt['state'], 'idle')
+            self.assertEqual(len(snapshots), 1)
+            # Immediate back-to-back check within GOAL_CACHE_MAX_AGE reuses fresh snapshot.
+            rt2 = ctrl.runtime()
+            self.assertEqual(rt2['state'], 'idle')
+            self.assertEqual(len(snapshots), 1)
+
+
+class CLIOwnerGoalTests(unittest.TestCase):
+    def _start_codex_worker(self, f, goal_box, *, emit_notification_first=True):
+        import queue
+        b = f.bridge
+        tid, job = f._codex_job()
+        job['goal_mode'] = True
+        sent = []
+        output = queue.Queue()
+        def on_send(msg):
+            sent.append(msg)
+            mid = msg.get('id')
+            method = msg.get('method')
+            params = msg.get('params') or {}
+            if method == 'initialize':
+                output.put({'id': mid, 'result': {}})
+            elif method in ('thread/resume', 'thread/start'):
+                output.put({'id': mid, 'result': {'thread': {'id': 'codex-t'}}})
+            elif method == 'turn/start':
+                output.put({'id': mid, 'result': {'turn': {'id': 'turn-1'}}})
+            elif method == 'turn/interrupt':
+                output.put({'id': mid, 'result': {}})
+            elif method == 'thread/goal/get':
+                output.put({'id': mid, 'result': {'goal': copy.deepcopy(goal_box['goal'])}})
+            elif method == 'thread/goal/set':
+                if goal_box['goal'] is None:
+                    goal_box['goal'] = {'threadId': 'codex-t', 'objective': '', 'status': 'active', 'tokenBudget': None}
+                for src, dst in (('objective', 'objective'), ('status', 'status'), ('tokenBudget', 'tokenBudget')):
+                    if src in params:
+                        goal_box['goal'][dst] = params[src]
+                if emit_notification_first:
+                    output.put({'method': 'thread/goal/updated', 'params': {'threadId': 'codex-t', 'goal': copy.deepcopy(goal_box['goal'])}})
+                output.put({'id': mid, 'result': {'goal': copy.deepcopy(goal_box['goal'])}})
+            elif method == 'thread/goal/clear':
+                goal_box['goal'] = None
+                if emit_notification_first:
+                    output.put({'method': 'thread/goal/cleared', 'params': {'threadId': 'codex-t'}})
+                output.put({'id': mid, 'result': {'cleared': True}})
+        class SyntheticStdin:
+            def __init__(self): self.closed = False
+            def write(self, data):
+                if self.closed: raise OSError('closed')
+                for line in data.splitlines():
+                    if line.strip(): on_send(json.loads(line))
+            def flush(self): pass
+            def close(self):
+                self.closed = True
+                output.put(None)
+        class SyntheticStdout:
+            def __iter__(self):
+                while True:
+                    item = output.get()
+                    if item is None: break
+                    yield json.dumps(item) + '\n'
+        class SyntheticProc:
+            def __init__(self):
+                self.stdin = SyntheticStdin(); self.stdout = SyntheticStdout(); self.stderr = None
+                self.pid = 424242; self._code = None
+            def poll(self): return self._code
+            def wait(self, timeout=None):
+                self._code = 0; return 0
+            def terminate(self):
+                self._code = 0; output.put(None)
+            def kill(self):
+                self._code = -9; output.put(None)
+        proc = SyntheticProc()
+        return b, tid, job, proc, output, sent
+
+    def test_running_codex_goal_mutations_use_owned_rpc_without_competing_writer(self):
+        import test_claude_bridge as cli_fixture
+        f = cli_fixture.BridgeTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        goal_box = {'goal': {'threadId': 'codex-t', 'objective': 'cli running goal', 'status': 'active', 'tokenBudget': None}}
+        b, tid, job, proc, output, sent = self._start_codex_worker(f, goal_box)
+        with (patch.object(b.native_sessions, 'codex_binary', return_value='synthetic-codex'),
+              patch.object(b.native_sessions, 'codex_thread_open', return_value=False),
+              patch.object(b.subprocess, 'Popen', return_value=proc),
+              patch.object(b.codex_native, 'get_goal', side_effect=AssertionError('competing reader')),
+              patch.object(b.codex_native, 'set_goal', side_effect=AssertionError('competing writer')),
+              patch.object(b.codex_native, 'clear_goal', side_effect=AssertionError('competing clearer'))):
+            worker = f._run_in_thread(job)
+            try:
+                f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('goal_ready') and b.RUNNING.get(job['id'], {}).get('turn_id') == 'turn-1')
+                ctrl = b.goal_controller(tid)
+                snap = ctrl.snapshot()
+                self.assertEqual(snap['runtime']['state'], 'running')
+                self.assertTrue(snap['runtime']['controllable'])
+                self.assertEqual(snap['runtime']['control_source'], 'bridge_owner')
+                code, paused = ctrl.mutate({'operation_id': uuid.uuid4().hex, 'expected_revision': snap['revision'], 'status': 'paused'})
+                self.assertEqual(code, 200, paused)
+                self.assertEqual(paused['goal']['status'], 'paused')
+                self.assertTrue(worker.is_alive())
+                self.assertEqual(b.RUNNING[job['id']]['turn_id'], 'turn-1')
+                code, resumed = ctrl.mutate({'operation_id': uuid.uuid4().hex, 'expected_revision': paused['revision'],
+                                             'objective': 'edited mid-turn', 'status': 'active', 'start': True})
+                self.assertEqual(code, 200, resumed)
+                self.assertFalse(resumed['started'])
+                self.assertEqual(resumed['goal']['objective'], 'edited mid-turn')
+                code, cleared = ctrl.mutate({'operation_id': uuid.uuid4().hex, 'expected_revision': resumed['revision']}, clear=True)
+                self.assertEqual(code, 200, cleared)
+                self.assertIsNone(cleared['goal'])
+                # Finishing turn-1 now exits cleanly because the goal was cleared.
+                output.put({'method': 'turn/completed', 'params': {'threadId': 'codex-t', 'turn': {'id': 'turn-1', 'status': 'completed'}}})
+                worker.join(5); self.assertFalse(worker.is_alive())
+                self.assertEqual(job['status'], 'completed')
+                self.assertEqual(len([m for m in sent if m.get('method') == 'turn/start']), 1)
+            finally:
+                output.put(None); worker.join(5)
+
+    def test_unready_owned_codex_refuses_competing_fallback(self):
+        import test_claude_bridge as cli_fixture
+        from unittest.mock import Mock
+        f = cli_fixture.BridgeTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        b = f.bridge
+        tid, job = f._codex_job()
+        job['status'] = 'running'
+        proc = Mock(); proc.poll.return_value = None
+        b.RUNNING[job['id']] = {'process': proc, 'goal_ready': False, 'goal_rpc': None}
+        self.addCleanup(b.RUNNING.pop, job['id'], None)
+        with (patch.object(b.native_sessions, 'codex_thread_open', return_value=False),
+              patch.object(b.codex_native, 'get_goal', side_effect=AssertionError('competing reader')),
+              patch.object(b.codex_native, 'set_goal', side_effect=AssertionError('competing writer'))):
+            ctrl = b.goal_controller(tid)
+            snap = ctrl.snapshot()
+            self.assertFalse(snap['verified'])
+            self.assertFalse(snap['runtime']['controllable'])
+            self.assertEqual(snap['runtime']['control_source'], 'bridge_owner')
+            code, data = ctrl.mutate({'operation_id': uuid.uuid4().hex, 'status': 'paused'})
+            self.assertEqual(code, 409)
+            self.assertEqual(data['code'], 'goal_writer_busy')
+
+    def test_interrupted_goal_turn_without_continuation_exits_after_grace_and_preserves_queue(self):
+        import test_claude_bridge as cli_fixture
+        f = cli_fixture.BridgeTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        goal_box = {'goal': {'threadId': 'codex-t', 'objective': 'interrupted active goal', 'status': 'active', 'tokenBudget': None}}
+        b, tid, job, proc, output, sent = self._start_codex_worker(f, goal_box)
+        with (patch.object(b, 'GOAL_INTERRUPTED_CONTINUATION_GRACE', 0.25),
+              patch.object(b.native_sessions, 'codex_binary', return_value='synthetic-codex'),
+              patch.object(b.native_sessions, 'codex_thread_open', return_value=False),
+              patch.object(b.subprocess, 'Popen', return_value=proc)):
+            worker = f._run_in_thread(job)
+            try:
+                f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('turn_id') == 'turn-1')
+                queued = f.submit(tid, text='queued after interrupt', mode='queue')
+                b.interrupt_current_turn(tid, {'job_id': job['id'], 'turn_id': 'turn-1'})
+                output.put({'method': 'turn/completed', 'params': {'threadId': 'codex-t', 'turn': {'id': 'turn-1', 'status': 'interrupted'}}})
+                # No turn/started ever arrives; bridge must release the idle app-server after grace.
+                worker.join(3)
+                self.assertFalse(worker.is_alive(), 'interrupted goal runner must not hang forever awaiting continuation')
+                self.assertEqual(job['status'], 'cancelled')
+                self.assertEqual(b.STATE['jobs'][queued['job_id']]['status'], 'waiting')
+                self.assertEqual(b.goal_controller(tid).runtime()['state'], 'idle')
+            finally:
+                output.put(None); worker.join(5)
+
+    def test_pausing_goal_during_awaiting_continuation_succeeds_and_exits_cleanly(self):
+        import test_claude_bridge as cli_fixture
+        f = cli_fixture.BridgeTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        goal_box = {'goal': {'threadId': 'codex-t', 'objective': 'pause while awaiting', 'status': 'active', 'tokenBudget': None}}
+        b, tid, job, proc, output, sent = self._start_codex_worker(f, goal_box, emit_notification_first=True)
+        with (patch.object(b, 'GOAL_INTERRUPTED_CONTINUATION_GRACE', 15.0),
+              patch.object(b, 'GOAL_OWNER_EXIT_GRACE', 0.1),
+              patch.object(b.native_sessions, 'codex_binary', return_value='synthetic-codex'),
+              patch.object(b.native_sessions, 'codex_thread_open', return_value=False),
+              patch.object(b.subprocess, 'Popen', return_value=proc)):
+            worker = f._run_in_thread(job)
+            try:
+                f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('turn_id') == 'turn-1')
+                b.interrupt_current_turn(tid, {'job_id': job['id'], 'turn_id': 'turn-1'})
+                output.put({'method': 'turn/completed', 'params': {'threadId': 'codex-t', 'turn': {'id': 'turn-1', 'status': 'interrupted'}}})
+                f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('turn_id') is None)
+                f._wait_for(lambda: any(row.get('id') == 8 for row in sent))
+                ctrl = b.goal_controller(tid)
+                code, paused = ctrl.mutate({'operation_id': uuid.uuid4().hex, 'status': 'paused'})
+                self.assertEqual(code, 200, paused)
+                self.assertTrue(paused['verified'])
+                self.assertEqual(paused['goal_source'], 'native')
+                self.assertEqual(paused['goal']['status'], 'paused')
+                worker.join(3)
+                self.assertFalse(worker.is_alive(), 'pausing goal while awaiting continuation must release worker promptly')
+                self.assertEqual(job['status'], 'cancelled')
+            finally:
+                output.put(None); worker.join(5)
+
+    def test_stop_thread_wakes_awaiting_continuation_immediately(self):
+        import test_claude_bridge as cli_fixture
+        f = cli_fixture.BridgeTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        goal_box = {'goal': {'threadId': 'codex-t', 'objective': 'stop while awaiting', 'status': 'active', 'tokenBudget': None}}
+        b, tid, job, proc, output, sent = self._start_codex_worker(f, goal_box)
+        with (patch.object(b, 'GOAL_INTERRUPTED_CONTINUATION_GRACE', 15.0),
+              patch.object(b.native_sessions, 'codex_binary', return_value='synthetic-codex'),
+              patch.object(b.native_sessions, 'codex_thread_open', return_value=False),
+              patch.object(b.subprocess, 'Popen', return_value=proc)):
+            worker = f._run_in_thread(job)
+            try:
+                f._wait_for(lambda: b.RUNNING.get(job['id'], {}).get('turn_id') == 'turn-1')
+                b.interrupt_current_turn(tid, {'job_id': job['id'], 'turn_id': 'turn-1'})
+                output.put({'method': 'turn/completed', 'params': {'threadId': 'codex-t', 'turn': {'id': 'turn-1', 'status': 'interrupted'}}})
+                f._wait_for(lambda: any(row.get('id') == 8 for row in sent))
+                b.stop_thread(tid)
+                worker.join(2)
+                self.assertFalse(worker.is_alive(), 'stop_thread must wake awaiting_continuation without waiting 12-15s')
+                self.assertEqual(job['status'], 'cancelled')
+            finally:
+                output.put(None); worker.join(5)
 
 
 class GoalHTTPTests(unittest.TestCase):

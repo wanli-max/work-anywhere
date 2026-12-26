@@ -1361,16 +1361,24 @@ def export_forward(thread_id, payload):
                                 allow_local_links=payload.get('allow_local_links') is not False)
 
 
+GOAL_CACHE_MAX_AGE = 1.5
+
+
 def goal_controller(tid):
     if GEMINI.has_thread(tid): raise ValueError('Goal requires Codex')
     thread = visible_thread(tid)
     if not thread: raise KeyError(tid)
     def runtime():
-        current = visible_thread(tid) or {}
-        kind = (current.get('status') or {}).get('type')
         with GOAL_RUNNERS_LOCK:
             runner = GOAL_RUNNERS.get(tid)
             owned = bool(runner and not runner['stop'].is_set() and (runner.get('proc') is None or runner['proc'].poll() is None))
+        if not owned:
+            global THREAD_CACHE_AT
+            with THREAD_CACHE_LOCK:
+                if THREAD_CACHE_AT and time.monotonic() - THREAD_CACHE_AT >= GOAL_CACHE_MAX_AGE:
+                    THREAD_CACHE_AT = 0.0
+        current = visible_thread(tid) or {}
+        kind = (current.get('status') or {}).get('type')
         with JOBS_LOCK:
             jobs = [j for j in JOBS.values() if j.get('thread_id') == tid]
             running = any(j.get('status') == 'running' for j in jobs)
