@@ -13315,7 +13315,7 @@ const uiText = initLanguage({
     const reply=$('reply');if(reply.value===record.body.text){reply.value='';resizeReply();refreshComposerMode()}
     queueSync({jobs:true,history:true});
   }
-  const submissionRecoveries=new Set(), restoredSubmissionScopes=new Set();
+  const submissionRecoveries=new Set(), restoredSubmissionScopes=new Set(), submissionRecoveryRestarts=new Set();
   let submissionReceiptPoll=null;
   function scheduleSubmissionReceiptPoll(scope,restart=false,knownQueued=false){
     if(currentSubmissionScope()?.key!==scope.key||document.hidden)return;
@@ -13340,7 +13340,11 @@ const uiText = initLanguage({
   }
   async function recoverSavedSubmission(onlyOnce=false,restartPoll=false){
     const scope=currentSubmissionScope();
-    if(!scope||submissionRecoveries.has(scope.key)||(onlyOnce&&restoredSubmissionScopes.has(scope.key)))return;
+    if(!scope||(onlyOnce&&restoredSubmissionScopes.has(scope.key)))return;
+    if(submissionRecoveries.has(scope.key)){
+      if(restartPoll)submissionRecoveryRestarts.add(scope.key);
+      return;
+    }
     submissionRecoveries.add(scope.key);
     try{
       const records=savedSubmissions(scope);
@@ -13353,14 +13357,18 @@ const uiText = initLanguage({
       for(const [index,record] of records.entries()){
         if(currentSubmissionScope()?.key!==scope.key)return;
         const receipt=await readSubmissionReceipt(scope,record);
-        if(index===records.length-1)lastState=receipt?.state;
+        if(index===records.length-1)lastState=receipt?.state||record.state;
         applySubmissionReceipt(scope,record,receipt,index===records.length-1);
         if(!(['cancelled','rejected'].includes(receipt?.state)||
           (receipt?.state==='native_received'&&receipt.native_item_id&&receipt.native_turn_id)))pendingReceipt=true;
       }
-      if(pendingReceipt)scheduleSubmissionReceiptPoll(scope,onlyOnce||restartPoll,lastState==='queued');
+      if(pendingReceipt&&!submissionRecoveryRestarts.has(scope.key))scheduleSubmissionReceiptPoll(scope,onlyOnce||restartPoll,lastState==='queued');
     }catch{if(currentSubmissionScope()?.key===scope.key)showSubmissionReceipt('无法恢复原发送记录，请先核对原会话。')}
-    finally{submissionRecoveries.delete(scope.key)}
+    finally{
+      submissionRecoveries.delete(scope.key);
+      if(submissionRecoveryRestarts.delete(scope.key)&&currentSubmissionScope()?.key===scope.key&&!document.hidden)
+        void recoverSavedSubmission(false,true);
+    }
   }
   async function prepareOrdinarySubmission(request,body){
     if(request.kind!=='reply'||request.provider!=='codex'||!body.text.trim()||body.images||body.files||body.mentions)return null;
@@ -14161,7 +14169,7 @@ const uiText = initLanguage({
       startEvents(true);
     }
   },2500);
-  window.addEventListener('online',()=>{if(!document.hidden){cancelSuspendedReads();streamNeedCatchup=true;startEvents(true);queueSync({projects:true,history:true,jobs:true})}});
+  window.addEventListener('online',()=>{if(!document.hidden){cancelSuspendedReads();streamNeedCatchup=true;startEvents(true);queueSync({projects:true,history:true,jobs:true});void recoverSavedSubmission(false,true)}});
   // Back from the background: ask for new content now instead of after the stream reconnects; streamNeedCatchup stays set, so the stream syncs once more when it opens.
   function resumeEvents(){
     if(document.hidden||authRedirecting)return;
@@ -14176,7 +14184,7 @@ const uiText = initLanguage({
     }
   });
   window.addEventListener('pagehide',()=>{cancelSuspendedReads();eventStream?.close();eventStream=null;streamNeedCatchup=true});
-  window.addEventListener('pageshow',()=>resumeEvents());
+  window.addEventListener('pageshow',event=>{resumeEvents();if(event.persisted&&!document.hidden)void recoverSavedSubmission(false,true)});
   // Resume handlers must cancel stale reads before preferences issue a new GET.
   window.addEventListener('online',()=>void syncAccountPreferences());
   window.addEventListener('pageshow',()=>void syncAccountPreferences());
